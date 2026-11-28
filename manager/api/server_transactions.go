@@ -234,10 +234,6 @@ func analysisView(txn *store.Transaction) (idleStartedAt *time.Time, idleS, char
 	return analysis.IdleStartedAt, &analysis.IdleS, &analysis.ChargingS, analysis.AveragePowerW
 }
 
-// energyRegisterMeasurand is the measurand of the energy meter reading that the meter
-// start and stop values are read from when the store does not have them.
-const energyRegisterMeasurand = "Energy.Active.Import.Register"
-
 // transactionView derives the API fields, preferring the enriched store fields and
 // falling back to the first/last sample for transactions that do not have them
 // (older records, or a store that does not keep the details).
@@ -284,26 +280,28 @@ func transactionView(txn *store.Transaction) (start time.Time, stop *time.Time, 
 	return start, stop, meterStart, meterStop
 }
 
-// firstEnergyRegisterReading returns the first energy register sample of the meter values.
+// firstEnergyRegisterReading returns the first reading of the energy register of the
+// connector in the meter values, in Wh (store.MeterValue.EnergyRegisterWh).
 func firstEnergyRegisterReading(meterValues []store.MeterValue) (int, bool) {
 	for _, mv := range meterValues {
-		for _, sv := range mv.SampledValues {
-			if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-				return int(sv.Value), true
-			}
+		if wh, ok := mv.EnergyRegisterWh(); ok {
+			return int(wh), true
 		}
 	}
 	return 0, false
 }
 
-// lastEnergyRegisterReading returns the last energy register sample of the meter values.
+// lastEnergyRegisterReading returns the last reading of the energy register of the
+// connector in the meter values, in Wh (store.SampledValue.EnergyRegisterWh, rounded
+// with store.RoundWh).
 func lastEnergyRegisterReading(meterValues []store.MeterValue) (int, bool) {
 	for i := len(meterValues) - 1; i >= 0; i-- {
 		sampledValues := meterValues[i].SampledValues
 		for j := len(sampledValues) - 1; j >= 0; j-- {
-			sv := sampledValues[j]
-			if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-				return int(sv.Value), true
+			if reading, ok := sampledValues[j].EnergyRegisterWh(); ok {
+				if wh, ok := store.RoundWh(reading); ok {
+					return int(wh), true
+				}
 			}
 		}
 	}

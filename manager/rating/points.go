@@ -6,21 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
-// Values of the fields of a sampled value (the same in OCPP 1.6 and 2.0.1) that say that
-// it is a reading of the energy register of the connector.
-const (
-	measurandEnergyRegister = "Energy.Active.Import.Register"
-	locationOutlet          = "Outlet"
-	contextTransactionEnd   = "Transaction.End"
-	unitWh                  = "Wh"
-	unitKWh                 = "kWh"
-)
+// contextTransactionEnd is the context of a sampled value (the same in OCPP 1.6 and
+// 2.0.1) that was taken at the end of the transaction.
+const contextTransactionEnd = "Transaction.End"
 
 // meterValuesPageSize is the number of meter values that LoadEnergyPoints asks the meter
 // values store for at a time.
@@ -35,10 +28,9 @@ const meterValuesPageSize = 1000
 // such a query (store.ErrNotImplemented) adds nothing. The first reading is the meter
 // start at the start of the transaction, when both are known.
 //
-// A sampled value is a reading when its measurand is Energy.Active.Import.Register (or
-// absent: that is the default of OCPP), it is not of one phase, and it was measured at
-// the outlet (or says nothing about where). kWh is converted to Wh and the multiplier is
-// applied; a value in another unit is not used.
+// Which sampled value is a reading, and what it reads in Wh, is the rule of
+// store.SampledValue.EnergyRegisterWh: the register of the connector, not of one phase
+// or of another place than the outlet, with kWh and the multiplier converted to Wh.
 //
 // A value of the end of the transaction that is lower than the meter start is not used:
 // it is not a reading, but the energy of the transaction, which the transactions of
@@ -120,7 +112,7 @@ func appendEnergyPoints(points []EnergyPoint, tx *store.Transaction, meterValues
 			continue
 		}
 		for _, sv := range meterValue.SampledValues {
-			wh, ok := registerWh(sv)
+			wh, ok := sv.EnergyRegisterWh()
 			if !ok {
 				continue
 			}
@@ -132,34 +124,4 @@ func appendEnergyPoints(points []EnergyPoint, tx *store.Transaction, meterValues
 		}
 	}
 	return points
-}
-
-// registerWh returns the reading of the energy register of the connector that a sampled
-// value holds, in Wh; ok is false for any other sampled value.
-func registerWh(sv store.SampledValue) (wh float64, ok bool) {
-	if sv.Measurand != nil && *sv.Measurand != measurandEnergyRegister {
-		return 0, false
-	}
-	if sv.Phase != nil {
-		return 0, false
-	}
-	if sv.Location != nil && *sv.Location != locationOutlet {
-		return 0, false
-	}
-
-	wh = sv.Value
-	if unit := sv.UnitOfMeasure; unit != nil {
-		switch unit.Unit {
-		case "", unitWh:
-		case unitKWh:
-			wh *= 1000
-		default:
-			return 0, false
-		}
-		wh *= math.Pow10(unit.Multipler)
-	}
-	if math.IsNaN(wh) || math.IsInf(wh, 0) {
-		return 0, false
-	}
-	return wh, true
 }

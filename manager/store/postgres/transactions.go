@@ -34,10 +34,6 @@ func (s *Store) Transactions(ctx context.Context) ([]*store.Transaction, error) 
 	return result, nil
 }
 
-// energyRegisterMeasurand is the measurand of the energy meter reading that is used to
-// derive the meter start and stop values of a transaction.
-const energyRegisterMeasurand = "Energy.Active.Import.Register"
-
 // FindTransaction retrieves a transaction by charge station ID and transaction ID.
 // Transaction ids are only unique per charge station: a transaction with the same id
 // on another charge station is not found.
@@ -84,14 +80,14 @@ func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId strin
 	return s.toStoreTransaction(ctx, &txn)
 }
 
-// energyRegisterValue returns the energy meter reading (Wh) of a meter value, if it has one.
+// energyRegisterValue returns the energy register of the connector that a meter value
+// holds, in whole Wh, for the meter start and the meter stop of a transaction; NULL for a
+// meter value without a reading of it. What a reading is, its conversion to Wh (a charge
+// station may report kWh, or with a multiplier) and its rounding are the rule of
+// store.MeterValue.EnergyRegisterWh.
 func energyRegisterValue(mv *store.MeterValue) pgtype.Int8 {
-	for _, sv := range mv.SampledValues {
-		if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-			return pgtype.Int8{Int64: int64(sv.Value), Valid: true}
-		}
-	}
-	return pgtype.Int8{}
+	wh, ok := mv.EnergyRegisterWh()
+	return pgtype.Int8{Int64: wh, Valid: ok}
 }
 
 // CreateTransaction creates a new transaction with initial meter values. It returns an

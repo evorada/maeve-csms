@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
+	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 )
 
 func TestTransaction_CreateAndFind(t *testing.T) {
@@ -336,6 +337,67 @@ func TestTransaction_CreateDerivesStartFromFirstMeterValue(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Nil(t, got.MeterStartWh)
+}
+
+func TestTransactionEnergyRegister(t *testing.T) {
+	storetest.TestTransactionEnergyRegister(t, emptyTestStore)
+}
+
+// The meter start and the meter stop are kept in columns of the transaction, in whole Wh:
+// a charge station that reports its register in kWh, or with a multiplier, does not get
+// the number of its reading there.
+func TestTransaction_MeterStartAndStopColumnsAreInWh(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+	columns := func(transactionId string) (meterStart, meterStop, energyWh *int64) {
+		t.Helper()
+		require.NoError(t, testPool.QueryRow(ctx, `SELECT meter_start, meter_stop, energy_wh FROM transactions WHERE charge_station_id = 'cs001' AND id = $1`,
+			transactionId).Scan(&meterStart, &meterStop, &energyWh))
+		return meterStart, meterStop, energyWh
+	}
+	reading := func(timestamp string, samples ...store.SampledValue) []store.MeterValue {
+		return []store.MeterValue{{Timestamp: timestamp, SampledValues: samples}}
+	}
+	register := func(value float64, unit string, multiplier int) store.SampledValue {
+		return store.SampledValue{
+			Measurand:     ptr("Energy.Active.Import.Register"),
+			UnitOfMeasure: &store.UnitOfMeasure{Unit: unit, Multipler: multiplier},
+			Value:         value,
+		}
+	}
+
+	// in kWh: 12.5 kWh at the start, 23.5 kWh at the end
+	require.NoError(t, testStore.CreateTransaction(ctx, "cs001", "kwh", "TOKEN001", "RFID",
+		reading("2026-11-28T10:00:00Z", register(12.5, "kWh", 0)), 0, false))
+	meterStart, meterStop, _ := columns("kwh")
+	assert.Equal(t, ptr(int64(12_500)), meterStart)
+	assert.Nil(t, meterStop)
+	require.NoError(t, testStore.EndTransaction(ctx, "cs001", "kwh", "TOKEN001", "RFID",
+		reading("2026-11-28T11:00:00Z", register(23.5, "kWh", 0)), 1))
+	meterStart, meterStop, energyWh := columns("kwh")
+	assert.Equal(t, ptr(int64(12_500)), meterStart)
+	assert.Equal(t, ptr(int64(23_500)), meterStop)
+	assert.Nil(t, energyWh, "the energy is written with the details of a transaction, not with its end")
+
+	// with a multiplier, next to the reading of a phase, and rounded to the nearest Wh
+	phase := register(0.4, "kWh", 0)
+	phase.Phase = ptr("L1")
+	require.NoError(t, testStore.CreateTransaction(ctx, "cs001", "multiplier", "TOKEN001", "RFID",
+		reading("2026-11-28T10:00:00Z", phase, register(0.9995, "Wh", 3)), 0, false))
+	require.NoError(t, testStore.EndTransaction(ctx, "cs001", "multiplier", "TOKEN001", "RFID",
+		reading("2026-11-28T11:00:00Z", phase, register(201, "kWh", -2)), 1))
+	meterStart, meterStop, _ = columns("multiplier")
+	assert.Equal(t, ptr(int64(1000)), meterStart)
+	assert.Equal(t, ptr(int64(2010)), meterStop)
+
+	// only the reading of a phase: the register of the connector is not known
+	require.NoError(t, testStore.CreateTransaction(ctx, "cs001", "phase", "TOKEN001", "RFID",
+		reading("2026-11-28T10:00:00Z", phase), 0, false))
+	require.NoError(t, testStore.EndTransaction(ctx, "cs001", "phase", "TOKEN001", "RFID",
+		reading("2026-11-28T11:00:00Z", phase), 1))
+	meterStart, meterStop, _ = columns("phase")
+	assert.Nil(t, meterStart)
+	assert.Nil(t, meterStop)
 }
 
 func TestTransaction_SameIdOnTwoStations(t *testing.T) {

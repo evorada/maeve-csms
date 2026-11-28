@@ -212,6 +212,98 @@ func TestRating_StopTransaction(t *testing.T) {
 	requireNoOpenTransaction(t)
 }
 
+// An OCPP 2.0.1 charge station may report its energy register in kWh, or with a
+// multiplier, next to the readings of its phases: the transaction is priced on its energy
+// in Wh, and its row has the meter start and the meter stop in Wh. They were once the
+// numbers of the readings, and 11 kWh were priced as 11 Wh.
+func TestRating_TransactionEventInKWh(t *testing.T) {
+	ctx := context.Background()
+	f := newTariffSelectionFixture(t)
+	clk := clockTest.NewFakePassiveClock(analysisTestStart)
+	service := newTestSessions(clk)
+	handler := ocpp201.TransactionEventHandler{
+		Store:            testStore,
+		TokenAuthService: &services.OcppTokenAuthService{Clock: clk, TokenStore: testStore, OrgResolver: f.orgs, Registry: testStore},
+		TariffSelector:   f.selector,
+		OrgResolver:      f.orgs,
+		Clock:            clk,
+		Analyzer:         service.Analyzer,
+		Sessions:         service,
+	}
+	// event sends an event of a transaction at EVSE 1 with the sampled values, at the
+	// minute of the transaction
+	event := func(eventType types201.TransactionEventEnumType, transactionId string, seqNo, minute int, sampled ...types201.SampledValueType) *float64 {
+		t.Helper()
+		clk.SetTime(analysisTestStart.Add(time.Duration(minute) * time.Minute))
+		connector := 1
+		resp, err := handler.HandleCall(ctx, tariffSelectionStation, &types201.TransactionEventRequestJson{
+			EventType: eventType, TriggerReason: types201.TriggerReasonEnumTypeMeterValuePeriodic, Timestamp: analysisTestMinute(minute),
+			SeqNo: seqNo, Evse: &types201.EVSEType{Id: 1, ConnectorId: &connector},
+			TransactionInfo: types201.TransactionType{TransactionId: transactionId},
+			MeterValue:      []types201.MeterValueType{{Timestamp: analysisTestMinute(minute), SampledValue: sampled}},
+		})
+		require.NoError(t, err)
+		return resp.(*types201.TransactionEventResponseJson).TotalCost
+	}
+	register := func(value float64, unit string, multiplier int) types201.SampledValueType {
+		return types201.SampledValueType{
+			Measurand:     ptr(types201.MeasurandEnumTypeEnergyActiveImportRegister),
+			UnitOfMeasure: &types201.UnitOfMeasureType{Unit: unit, Multiplier: multiplier},
+			Value:         value,
+		}
+	}
+	// the register of one phase, which is not the register of the connector
+	ofPhase := func(kWh float64) types201.SampledValueType {
+		sampled := register(kWh, "kWh", 0)
+		sampled.Phase = ptr(types201.PhaseEnumTypeL1)
+		return sampled
+	}
+
+	// 100 kWh at the start, 105.5 kWh after half an hour, 111 kWh at the end after an hour.
+	// The tariff of the connector is 0.30 per kWh with 21% VAT.
+	for _, tc := range []struct {
+		transactionId       string
+		start, update, stop []types201.SampledValueType
+	}{
+		{
+			transactionId: "kwh",
+			start:         []types201.SampledValueType{ofPhase(33.3), register(100, "kWh", 0)},
+			update:        []types201.SampledValueType{ofPhase(35.1), register(105.5, "kWh", 0)},
+			stop:          []types201.SampledValueType{ofPhase(37), register(111, "kWh", 0)},
+		},
+		{
+			transactionId: "multiplier",
+			start:         []types201.SampledValueType{register(100, "Wh", 3)},
+			update:        []types201.SampledValueType{register(1055, "Wh", 2)},
+			stop:          []types201.SampledValueType{register(0.111, "kWh", 3)},
+		},
+	} {
+		t.Run(tc.transactionId, func(t *testing.T) {
+			assert.Nil(t, event(types201.TransactionEventEnumTypeStarted, tc.transactionId, 0, 0, tc.start...))
+			assert.Nil(t, event(types201.TransactionEventEnumTypeUpdated, tc.transactionId, 1, 30, tc.update...))
+			// the cost so far, of 5.5 kWh: 1.65, and 1.9965 with VAT
+			got := readCostColumns(t, tariffSelectionStation, tc.transactionId)
+			assert.Equal(t, ptr("1.6500"), got.exclVat)
+			assert.Equal(t, ptr("2.0000"), got.inclVat)
+			assert.Equal(t, ptr(false), got.final)
+
+			// the final cost, of 11 kWh: 3.30, and 3.993 with VAT
+			assert.Equal(t, ptr(3.99), event(types201.TransactionEventEnumTypeEnded, tc.transactionId, 2, 60, tc.stop...))
+			got = readCostColumns(t, tariffSelectionStation, tc.transactionId)
+			assert.Equal(t, ptr("3.3000"), got.exclVat)
+			assert.Equal(t, ptr("3.9900"), got.inclVat)
+			assert.Equal(t, ptr(true), got.final)
+
+			stored, err := testStore.FindTransactionSummary(ctx, tariffSelectionStation, tc.transactionId)
+			require.NoError(t, err)
+			require.NotNil(t, stored)
+			assert.Equal(t, ptr(int64(100_000)), stored.MeterStartWh)
+			assert.Equal(t, ptr(int64(111_000)), stored.MeterStopWh)
+			requireNoOpenTransaction(t)
+		})
+	}
+}
+
 // An OCPP 2.0.1 transaction is rated with its Updated events and with its Ended event,
 // whose answer has the total cost with VAT.
 func TestRating_TransactionEvent(t *testing.T) {

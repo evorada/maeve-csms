@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 )
 
 func makePtr[T any](t T) *T {
@@ -37,6 +38,15 @@ func NewMeterValues(energyReactiveExportValue float64) []store.MeterValue {
 			},
 		},
 	}
+}
+
+// The in-memory store does not keep the meter start and the meter stop of a transaction
+// that is created and ended with meter values: it gives the meter values back with their
+// unit.
+func TestTransactionEnergyRegister(t *testing.T) {
+	storetest.TestTransactionEnergyRegister(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
 }
 
 func TestFindTransactionDoesNotExist(t *testing.T) {

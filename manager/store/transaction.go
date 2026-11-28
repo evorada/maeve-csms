@@ -145,6 +145,85 @@ type UnitOfMeasure struct {
 	Multipler int    `firestore:"multipler"`
 }
 
+// Values of the fields of a sampled value (the same in OCPP 1.6 and 2.0.1) that say that
+// it is a reading of the energy register of the connector.
+const (
+	measurandEnergyRegister = "Energy.Active.Import.Register"
+	locationOutlet          = "Outlet"
+	unitWh                  = "Wh"
+	unitKWh                 = "kWh"
+)
+
+// EnergyRegisterWh returns the reading of the energy register of the connector that the
+// sampled value holds, in Wh; ok is false for any other sampled value. This is the one
+// rule for reading the register from what a charge station sampled: the meter start and
+// the meter stop of a transaction (MeterValue.EnergyRegisterWh) and the readings that a
+// transaction is rated with follow it.
+//
+// A sampled value is a reading when its measurand is Energy.Active.Import.Register (or
+// absent: that is the default of OCPP), it is not of one phase, and it was measured at
+// the outlet (or says nothing about where). kWh is converted to Wh and the multiplier (a
+// power of ten) is applied; a value in another unit is not used.
+func (sv SampledValue) EnergyRegisterWh() (wh float64, ok bool) {
+	if sv.Measurand != nil && *sv.Measurand != measurandEnergyRegister {
+		return 0, false
+	}
+	if sv.Phase != nil {
+		return 0, false
+	}
+	if sv.Location != nil && *sv.Location != locationOutlet {
+		return 0, false
+	}
+
+	wh = sv.Value
+	if unit := sv.UnitOfMeasure; unit != nil {
+		switch unit.Unit {
+		case "", unitWh:
+		case unitKWh:
+			wh *= 1000
+		default:
+			return 0, false
+		}
+		wh *= math.Pow10(unit.Multipler)
+	}
+	if math.IsNaN(wh) || math.IsInf(wh, 0) {
+		return 0, false
+	}
+	return wh, true
+}
+
+// EnergyRegisterWh returns the energy register of the connector at the time of the meter
+// value, in whole Wh (RoundWh): the first of its sampled values that is a reading of the
+// register (SampledValue.EnergyRegisterWh). ok is false for a meter value without one.
+func (mv MeterValue) EnergyRegisterWh() (wh int64, ok bool) {
+	for _, sv := range mv.SampledValues {
+		reading, ok := sv.EnergyRegisterWh()
+		if !ok {
+			continue
+		}
+		if wh, ok := RoundWh(reading); ok {
+			return wh, true
+		}
+	}
+	return 0, false
+}
+
+// RoundWh returns an energy in Wh as the whole number of Wh that the records of a
+// transaction keep: the nearest Wh, a half away from zero, so 0.9995 kWh is 1000 Wh and
+// not 999. ok is false for a value that is not a number or too large for an int64.
+//
+// The energy is taken to the thousandth of a Wh first, because the conversion of a
+// float64 leaves a noise far below that (2.01 kWh is 2009.9999999999998 Wh, 16.0005 kWh
+// is 16000.499999999998 Wh), which must neither be cut off nor turn a half down.
+func RoundWh(wh float64) (whole int64, ok bool) {
+	rounded := math.Round(math.Round(wh*1000) / 1000)
+	// NaN fails both comparisons
+	if rounded >= math.MinInt64 && rounded < math.MaxInt64 {
+		return int64(rounded), true
+	}
+	return 0, false
+}
+
 // TransactionStore stores the charging transactions.
 //
 // A transaction is identified by (chargeStationId, transactionId) in every backend:

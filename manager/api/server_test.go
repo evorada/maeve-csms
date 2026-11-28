@@ -1725,6 +1725,106 @@ func TestTransactionsFallBackToSamples(t *testing.T) {
 	}
 }
 
+// TestTransactionsReadTheEnergyRegisterInWh covers the meter start and the meter stop of
+// a transaction without stored details when the charge station does not report its
+// register in plain Wh at the outlet: they are in Wh, read with the rule of
+// store.SampledValue.EnergyRegisterWh.
+func TestTransactionsReadTheEnergyRegisterInWh(t *testing.T) {
+	register := func(value float64, unit string, multiplier int) store.SampledValue {
+		return store.SampledValue{
+			Measurand:     ptr("Energy.Active.Import.Register"),
+			UnitOfMeasure: &store.UnitOfMeasure{Unit: unit, Multipler: multiplier},
+			Value:         value,
+		}
+	}
+	ofPhase := func(sv store.SampledValue, phase string) store.SampledValue {
+		sv.Phase = &phase
+		return sv
+	}
+	at := func(sv store.SampledValue, location string) store.SampledValue {
+		sv.Location = &location
+		return sv
+	}
+
+	tests := []struct {
+		name           string
+		first, last    []store.SampledValue
+		wantMeterStart int
+		wantMeterStop  *int
+	}{
+		{
+			name:           "kWh",
+			first:          []store.SampledValue{register(12.5, "kWh", 0)},
+			last:           []store.SampledValue{register(23.5, "kWh", 0)},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "a multiplier",
+			first:          []store.SampledValue{register(12.5, "Wh", 3)},
+			last:           []store.SampledValue{register(2350, "Wh", 1)},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "no measurand",
+			first:          []store.SampledValue{{UnitOfMeasure: &store.UnitOfMeasure{Unit: "kWh"}, Value: 12.5}},
+			last:           []store.SampledValue{{Value: 23_500}},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			// the readings of the phases and of the inlet are not the register of the outlet
+			name: "the phases and the inlet next to the outlet",
+			first: []store.SampledValue{
+				ofPhase(register(4.1, "kWh", 0), "L1"), at(register(98_765.4, "kWh", 0), "Inlet"), at(register(12.5, "kWh", 0), "Outlet"),
+			},
+			last: []store.SampledValue{
+				at(register(23.5, "kWh", 0), "Outlet"), at(register(98_776.4, "kWh", 0), "Inlet"), ofPhase(register(7.8, "kWh", 0), "L3"),
+			},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "rounded to the nearest Wh",
+			first:          []store.SampledValue{register(0.9995, "kWh", 0)},
+			last:           []store.SampledValue{register(2.01, "kWh", 0)},
+			wantMeterStart: 1000,
+			wantMeterStop:  intRef(2010),
+		},
+		{
+			name:  "only the phases and the inlet: no register of the connector",
+			first: []store.SampledValue{ofPhase(register(4.1, "kWh", 0), "L1"), at(register(98_765.4, "kWh", 0), "Inlet")},
+			last:  []store.SampledValue{ofPhase(register(7.8, "kWh", 0), "L1"), at(register(98_776.4, "kWh", 0), "Inlet")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, r, engine, _ := setupServer(t)
+			defer server.Close()
+			registerStation(t, engine, "cs001")
+			ctx := context.Background()
+
+			require.NoError(t, engine.CreateTransaction(ctx, "cs001", "tx001", "MYRFIDTAG", "ISO14443",
+				[]store.MeterValue{{Timestamp: "2026-11-28T10:00:00Z", SampledValues: tt.first}}, 0, false))
+			require.NoError(t, engine.EndTransaction(ctx, "cs001", "tx001", "MYRFIDTAG", "ISO14443",
+				[]store.MeterValue{{Timestamp: "2026-11-28T11:00:00Z", SampledValues: tt.last}}, 1))
+
+			gotList := new(api.TransactionList)
+			getJson(t, r, "/cs/cs001/transactions", gotList)
+			require.Len(t, gotList.Transactions, 1)
+			assert.Equal(t, tt.wantMeterStart, gotList.Transactions[0].MeterStart)
+			assert.Equal(t, tt.wantMeterStop, gotList.Transactions[0].MeterStop)
+
+			gotDetail := new(api.TransactionDetail)
+			getJson(t, r, "/cs/cs001/transaction/tx001", gotDetail)
+			assert.Equal(t, tt.wantMeterStart, gotDetail.MeterStart)
+			assert.Equal(t, tt.wantMeterStop, gotDetail.MeterStop)
+		})
+	}
+}
+
 func intRef(v int) *int {
 	return &v
 }
