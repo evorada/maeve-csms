@@ -37,7 +37,9 @@ import (
 // cost so far with an Updated event, not more often than its interval allows, and the
 // final cost with the Ended event, whose answer has it as the total cost, with VAT. The
 // cost is stored with the transaction. A rating that fails or takes too long is logged:
-// the event is answered as ever, an Ended event without a total cost.
+// the event is answered as ever, an Ended event without a total cost. With the final cost
+// Sessions has the CDR of the transaction made, in the time of that rating; a CDR that is
+// not made then is made later, by the job that makes the missing ones.
 type TransactionEventHandler struct {
 	Store            store.Engine
 	TokenAuthService services.TokenAuthService

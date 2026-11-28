@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	clocktest "k8s.io/utils/clock/testing"
 )
@@ -234,6 +235,40 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"to_org_id":"0193b2c4-0000-7000-8000-0000000000b2","location_id":null,"location_moved":false,"evses_moved":0,` +
 				`"connectors_moved":0,"cleared_tariff_refs":[],"actor":"svc:platform","reason":null}`,
 		},
+		"cdr.created": {
+			payload: events.CdrCreatedData{
+				CdrId: "0193b2c6-0000-7000-8000-0000000000c1", OcpiId: "0193b2c600007000800000000000c1", FinancialType: "DEBIT",
+				PartyRef: ptr("cpo-1"), CountryCode: ptr("ES"), PartyId: ptr("CCM"),
+				StationKey: "k7f2.CP001", StationId: "CP001", TransactionId: "0193b2c4-0000-7000-8000-00000000aaaa",
+				LocationId: ptr("0193b2c4-0000-7000-8000-000000000001"), EvseUid: ptr("0193b2c4-0000-7000-8000-000000000002"),
+				StartDateTime: payloadTime, EndDateTime: payloadTime.Add(160 * time.Minute),
+				Token:    events.CdrToken{Uid: "04A1B2C3", Type: "RFID", ContractId: "ES-ABC-C00000001-X", CountryCode: "ES", PartyId: "ABC"},
+				Currency: "EUR", TotalCost: money.Price{ExclVat: 5_8000, InclVat: 7_0200}, TotalEnergyKwh: 11, TotalParkingTimeH: 1.6667,
+			},
+			want: `{"cdr_id":"0193b2c6-0000-7000-8000-0000000000c1","ocpi_id":"0193b2c600007000800000000000c1","revision":0,` +
+				`"financial_type":"DEBIT","credit_reference_id":null,"party_ref":"cpo-1","country_code":"ES","party_id":"CCM",` +
+				`"station_key":"k7f2.CP001","station_id":"CP001","transaction_id":"0193b2c4-0000-7000-8000-00000000aaaa",` +
+				`"location_id":"0193b2c4-0000-7000-8000-000000000001","evse_uid":"0193b2c4-0000-7000-8000-000000000002",` +
+				`"start_date_time":"2026-11-27T10:30:00Z","end_date_time":"2026-11-27T13:10:00Z",` +
+				`"token":{"uid":"04A1B2C3","type":"RFID","contract_id":"ES-ABC-C00000001-X","country_code":"ES","party_id":"ABC"},` +
+				`"currency":"EUR","total_cost":{"excl_vat":5.8,"incl_vat":7.02},"total_energy_kwh":11,"total_parking_time_h":1.6667,"unpriced":false}`,
+		},
+		"cdr.created of a credit CDR of a session at a place that is not known": {
+			payload: events.CdrCreatedData{
+				CdrId: "0193b2c6-0000-7000-8000-0000000000c2", OcpiId: "0193b2c600007000800000000000c2", Revision: 2, FinancialType: "CREDIT",
+				CreditReferenceId: ptr("0193b2c6-0000-7000-8000-0000000000c1"),
+				StationKey:        "k7f2.CP001", StationId: "CP001", TransactionId: "17",
+				StartDateTime: payloadTime, EndDateTime: payloadTime,
+				Token:    events.CdrToken{Uid: "DEADBEEF", Type: "RFID", ContractId: "DEADBEEF"},
+				Currency: "EUR", TotalCost: money.Price{ExclVat: -5_8000, InclVat: -7_0200}, Unpriced: true,
+			},
+			want: `{"cdr_id":"0193b2c6-0000-7000-8000-0000000000c2","ocpi_id":"0193b2c600007000800000000000c2","revision":2,` +
+				`"financial_type":"CREDIT","credit_reference_id":"0193b2c6-0000-7000-8000-0000000000c1","party_ref":null,"country_code":null,"party_id":null,` +
+				`"station_key":"k7f2.CP001","station_id":"CP001","transaction_id":"17","location_id":null,"evse_uid":null,` +
+				`"start_date_time":"2026-11-27T10:30:00Z","end_date_time":"2026-11-27T10:30:00Z",` +
+				`"token":{"uid":"DEADBEEF","type":"RFID","contract_id":"DEADBEEF","country_code":"","party_id":""},` +
+				`"currency":"EUR","total_cost":{"excl_vat":-5.8,"incl_vat":-7.02},"total_energy_kwh":0,"total_parking_time_h":0,"unpriced":true}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -261,12 +296,12 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 16)
+	assert.Len(t, events.AllTypes, 17)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
-		"station.approval_failed", "station.rejected", "station.transferred",
+		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

@@ -18,7 +18,8 @@
 // tracker emits station.connected and station.disconnected, the OCPP 1.6 handlers
 // connector.status_changed and session.started, session.updated and session.completed,
 // the API location.updated for every change of a location, an EVSE or a connector, and
-// station.decommissioned.
+// station.decommissioned, and the CDR generator cdr.created, in the transaction that
+// stores the CDR.
 //
 // # The envelope
 //

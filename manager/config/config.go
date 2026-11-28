@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/subnova/slog-exporter/slogtrace"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
@@ -77,7 +78,13 @@ type Config struct {
 	ChargeStationCertProviderService services.ChargeStationCertificateProvider
 	// Sessions works out what the transactions cost and stores it with them.
 	Sessions *sessions.Service
-	OcpiApi  ocpi.Api
+	// CdrGenerator makes the CDR of a transaction when it has ended. It is nil when the
+	// storage has no CDR store (Firestore).
+	CdrGenerator *cdrs.Generator
+	// CdrSweeper makes the CDRs of the ended transactions that have none. It is nil when
+	// CdrGenerator is.
+	CdrSweeper *cdrs.Sweeper
+	OcpiApi    ocpi.Api
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -357,6 +364,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	cdrSettings, err := parseCdrConfig(&cfg.Cdr, &cfg.TariffService)
+	if err != nil {
+		return nil, err
+	}
+
 	c.AuthVerifier, err = getAuthVerifier(ctx, &cfg.Api.Auth, c.DefaultOrgId)
 	if err != nil {
 		return nil, err
@@ -491,6 +503,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// a transaction is rated with its tariff: its cost so far while it runs, its final
 	// cost when it ends
 	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
+	// a transaction whose final cost was worked out gets its CDR, and a job makes the CDRs
+	// that are missing
+	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver)
+	if c.CdrGenerator != nil {
+		c.Sessions.Cdrs = c.CdrGenerator
+	}
 
 	if cfg.Ocpp.Ocpp16Enabled {
 		c.Ocpp16Handler = ocpp16.NewRouter(c.MsgEmitter,

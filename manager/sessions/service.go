@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/events"
@@ -58,6 +59,46 @@ type Pending struct {
 	MeterStopWh *int64
 }
 
+// FinalRating is the final rating of an ended transaction with what it was worked out
+// from: what the CDR of the transaction records.
+type FinalRating struct {
+	// Transaction is the transaction as it was read for the rating, with the meter values
+	// that are stored with it.
+	Transaction *store.Transaction
+	// Tariff is the tariff version that the transaction was rated with: the version that
+	// was stored with the transaction when it started or, for a transaction without a
+	// tariff, the price of the manager for such transactions, which has no tariff id. It
+	// is nil for a transaction without a price.
+	Tariff *store.TariffVersion
+	// Session is what the price was worked out from.
+	Session *rating.Session
+	// Result is the price. For a transaction without a price it holds what happened (the
+	// energy, the times, the charging periods) at no cost, and for a transaction that
+	// could not be rated only what its record says.
+	Result *rating.Result
+	// Unpriced is true for a transaction without a price: it has no tariff, and the
+	// manager has no price for such transactions.
+	Unpriced bool
+	// NotRated says why a transaction was not rated: its record does not describe a
+	// session that a price can be worked out for. It is empty for a transaction that was
+	// rated.
+	NotRated string
+}
+
+// The reasons for which an ended transaction is not rated (FinalRating.NotRated).
+const (
+	NotRatedEndsBeforeStart = "the transaction ends before its start"
+	NotRatedStartNotKnown   = "the start of the transaction is not known"
+)
+
+// CdrGenerator makes the CDRs of the transactions that End has rated.
+type CdrGenerator interface {
+	// GenerateAtEnd makes the CDR of a transaction that has just ended. final is the
+	// rating that End worked out; it is nil for a transaction without a price, which End
+	// does not read in full.
+	GenerateAtEnd(ctx context.Context, chargeStationId, transactionId string, final *FinalRating) error
+}
+
 // Service rates the transactions of the store.
 //
 // A transaction is rated with the tariff version that was stored with it when it started
@@ -91,6 +132,9 @@ type Service struct {
 	// RunningEvery is the least time between two ratings of a transaction that runs
 	// (RunningCost, UpdateRunningCost). 0 rates with every call.
 	RunningEvery time.Duration
+	// Cdrs makes the CDR of a transaction when End has worked out its final cost. Nil: End
+	// makes no CDR.
+	Cdrs CdrGenerator
 
 	mu sync.Mutex
 	// lastRunning is when the cost so far of a transaction was last worked out, by
@@ -113,47 +157,132 @@ func (s *Service) Rate(ctx context.Context, chargeStationId, transactionId strin
 // RateWith is Rate for a transaction of which a message that is not stored yet tells
 // more: the transaction is rated as it will be with pending.
 func (s *Service) RateWith(ctx context.Context, chargeStationId, transactionId string, final bool, pending Pending) (*rating.Result, *rating.Session, error) {
-	result, session, err := s.rate(ctx, chargeStationId, transactionId, final, pending)
+	rated, err := s.rate(ctx, chargeStationId, transactionId, final, pending)
 	if err != nil {
 		return nil, nil, fmt.Errorf("rate transaction %s/%s: %w", chargeStationId, transactionId, err)
 	}
-	return result, session, nil
+	if rated == nil {
+		return nil, nil, nil
+	}
+	return rated.Result, rated.Session, nil
 }
 
-func (s *Service) rate(ctx context.Context, chargeStationId, transactionId string, final bool, pending Pending) (*rating.Result, *rating.Session, error) {
+// rate works out what the transaction costs, and returns the price with what it was
+// worked out from; nil for a transaction without a price, and for one that has ended when
+// its cost so far is asked for.
+func (s *Service) rate(ctx context.Context, chargeStationId, transactionId string, final bool, pending Pending) (*FinalRating, error) {
 	// the tariff first, from the transaction without its meter values: a transaction
 	// without a price is not read in full
 	summary, err := s.Transactions.FindTransactionSummary(ctx, chargeStationId, transactionId)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if summary == nil {
-		return nil, nil, store.ErrNotFound
+		return nil, store.ErrNotFound
 	}
 	if !final && hasEnded(summary) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	tariffId, version, err := s.tariffVersion(ctx, summary)
 	if err != nil || version == nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	stored, err := s.Transactions.FindTransaction(ctx, chargeStationId, transactionId)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if stored == nil {
-		return nil, nil, store.ErrNotFound
+		return nil, store.ErrNotFound
 	}
-	session, err := s.session(ctx, withPending(stored, pending), final)
+	transaction := withPending(stored, pending)
+	session, err := s.session(ctx, transaction, final)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	result, err := s.Rater.Rate(tariffId, version, *session)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return result, session, nil
+	return &FinalRating{Transaction: transaction, Tariff: version, Session: session, Result: result}, nil
+}
+
+// RateFinal works out the final rating of an ended transaction for its CDR, from what is
+// stored of it, in a database transaction of Tx, and stores nothing. Unlike Rate it has a
+// result for every ended transaction:
+//
+//   - a transaction without a price is rated with a tariff without prices, which gives
+//     what happened (the energy, the times, the charging periods) at no cost (Unpriced);
+//   - a transaction whose record does not describe a session that can be rated (it ends
+//     before its start, or its start is not known) is not rated, and the result holds only
+//     what the record says: its energy (NotRated says why).
+//
+// A transaction that does not exist is store.ErrNotFound, one that has not ended, or
+// whose end has no time, is store.ErrInvalidState. Any other error is one of a store or
+// of the rating: the transaction can be rated later.
+func (s *Service) RateFinal(ctx context.Context, chargeStationId, transactionId string) (*FinalRating, error) {
+	var final *FinalRating
+	rate := func(ctx context.Context) (err error) {
+		final, err = s.rateFinal(ctx, chargeStationId, transactionId)
+		return err
+	}
+	var err error
+	if s.Tx != nil {
+		err = s.Tx.RunInTx(ctx, rate)
+	} else {
+		err = rate(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("rate transaction %s/%s: %w", chargeStationId, transactionId, err)
+	}
+	return final, nil
+}
+
+func (s *Service) rateFinal(ctx context.Context, chargeStationId, transactionId string) (*FinalRating, error) {
+	stored, err := s.Transactions.FindTransaction(ctx, chargeStationId, transactionId)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, store.ErrNotFound
+	}
+	start, stop, startKnown := rating.TransactionTimes(stored)
+	if stop == nil {
+		return nil, fmt.Errorf("the transaction has not ended: %w", store.ErrInvalidState)
+	}
+	tariffId, version, err := s.tariffVersion(ctx, stored)
+	if err != nil {
+		return nil, err
+	}
+	final := &FinalRating{Transaction: stored, Tariff: version, Unpriced: version == nil}
+	if version == nil {
+		// what happened, at no cost
+		version = &store.TariffVersion{}
+	}
+
+	switch {
+	case !startKnown:
+		final.NotRated = NotRatedStartNotKnown
+		start = *stop
+	case stop.Before(start):
+		final.NotRated = NotRatedEndsBeforeStart
+	}
+	if final.NotRated != "" {
+		final.Session = &rating.Session{Start: start, Stop: stop, TotalEnergyWh: totalEnergyWh(stored)}
+		final.Result = &rating.Result{Currency: version.Currency, TariffId: tariffId, TariffVersion: version.Version, Final: true}
+		if energy := final.Session.TotalEnergyWh; energy != nil {
+			final.Result.TotalEnergyWh, _ = store.RoundWh(*energy)
+		}
+		return final, nil
+	}
+
+	if final.Session, err = s.session(ctx, stored, true); err != nil {
+		return nil, err
+	}
+	if final.Result, err = s.Rater.Rate(tariffId, version, *final.Session); err != nil {
+		return nil, err
+	}
+	return final, nil
 }
 
 // hasEnded reports whether the record of a transaction says that it has ended.
@@ -504,18 +633,58 @@ func (s *Service) PreviewEnd(ctx context.Context, chargeStationId, transactionId
 // without one the Analyzer works it out. The rating gets at most RatingTimeout, runs in a
 // database transaction of Tx (when it fails nothing of it is stored), and a rating that
 // panics gives an error.
+//
+// After that Cdrs (when there is one) makes the CDR of the transaction, from the rating
+// that End has just done, in what is left of the same RatingTimeout: End takes no longer
+// with a CDR than without one. Nothing of that changes what End returns: a CDR that could
+// not be made is logged, and whoever sweeps the transactions without a CDR makes it
+// later. A transaction whose rating failed gets no CDR here.
 func (s *Service) End(ctx context.Context, chargeStationId, transactionId string) (*rating.Result, error) {
 	s.forgetRunning(runningKey(chargeStationId, transactionId))
-	return s.bounded(ctx, chargeStationId, transactionId, true, func(ctx context.Context) (*rating.Result, error) {
-		result, _, err := s.RateWith(ctx, chargeStationId, transactionId, true, Pending{})
-		if err != nil || result == nil {
+	// one deadline for the final cost and for the CDR
+	ctx, cancel := context.WithTimeout(ctx, RatingTimeout)
+	defer cancel()
+
+	var final *FinalRating
+	result, err := s.bounded(ctx, chargeStationId, transactionId, true, func(ctx context.Context) (*rating.Result, error) {
+		final = nil
+		rated, err := s.rate(ctx, chargeStationId, transactionId, true, Pending{})
+		if err != nil {
+			return nil, fmt.Errorf("rate transaction %s/%s: %w", chargeStationId, transactionId, err)
+		}
+		if rated == nil {
+			return nil, nil
+		}
+		if err := s.StoreCost(ctx, chargeStationId, transactionId, rated.Result); err != nil {
 			return nil, err
 		}
-		if err := s.StoreCost(ctx, chargeStationId, transactionId, result); err != nil {
-			return nil, err
-		}
-		return result, nil
+		final = rated
+		return rated.Result, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	s.generateCdr(ctx, chargeStationId, transactionId, final)
+	return result, nil
+}
+
+// generateCdr has the CDR of a transaction made whose final cost End has worked out. A
+// CDR that could not be made is logged, and so is a generator that panics. A storage
+// backend without CDRs (store.ErrNotImplemented) is not an error.
+func (s *Service) generateCdr(ctx context.Context, chargeStationId, transactionId string, final *FinalRating) {
+	if s.Cdrs == nil {
+		return
+	}
+	logAttrs := []any{slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionId)}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("failed to generate the CDR of an ended transaction, it is generated later", append(logAttrs, "panic", r)...)
+		}
+	}()
+	err := s.Cdrs.GenerateAtEnd(ctx, chargeStationId, transactionId, final)
+	if err != nil && !errors.Is(err, store.ErrNotImplemented) {
+		slog.Error("failed to generate the CDR of an ended transaction, it is generated later", append(logAttrs, "err", err)...)
+	}
 }
 
 // bounded runs a rating with at most RatingTimeout, in a database transaction of Tx when

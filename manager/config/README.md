@@ -77,6 +77,8 @@ Configuration is defined in TOML.
 | commands      | remote_start_window         | string | How long after an OCPP 1.6 charge station accepted a remote start the transaction it began is waited for, e.g. "5m" (the default). The transaction that the station starts for the idTag (and the connector, when the command names one) is linked in the `progress` of the command (`transaction_started`); after the window the progress is `no_transaction`. Each change of the progress emits `command.progress` |
 | commands      | remote_stop_window          | string | How long after an OCPP 1.6 charge station accepted a remote stop the end of the transaction is waited for, e.g. "2m" (the default): `transaction_stopped` with the stop reason, else `stop_not_confirmed` |
 | commands      | availability_window         | string | How long after an OCPP 1.6 charge station accepted a change of availability the connector status it asks for is waited for, e.g. "2m" (the default): `applied` once the station reports it, else `not_applied`. A change that the station scheduled (it waits for the running transaction to end) has no window |
+| cdr           | finalize_delay              | string | How long after its end a transaction gets its CDR, e.g. "0s" (the default): the CDR is made when the transaction ends. With a delay, e.g. "15m", the CDR is made by the job `cdr-sweep` once the transaction has ended for longer than that, with the meter values that came in until then (a charge station that was offline sends them late). See [the CDR of a transaction](#the-cdr-of-a-transaction). No CDRs are made with Firestore storage |
+| cdr           | sweep_interval              | string | Pause between two runs of the job `cdr-sweep`, which makes the CDRs of the ended transactions that have none, e.g. "1m" (the default). It is also the time after which a transaction whose CDR could not be made is tried again first |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -363,8 +365,8 @@ ensure_stream = true  # local development only
 The manager runs its periodic work as named jobs: `sync-settings`, `sync-certificates`
 and `sync-triggers` (send what is pending to the charge stations, every `sync_interval`),
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
-(when the relay is enabled), `outbox-purge`, `commands-sweep` and `commands-purge` (these
-three not with Firestore storage). A job runs
+(when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
+`cdr-sweep` (these four not with Firestore storage). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -641,6 +643,72 @@ with it (`idle_detection`); what it does not set comes from these settings.
 
 The analysis never holds up or fails the answer to the charge station: when it takes more than 2 seconds, or
 fails, that is logged and the transaction has no analysis. With Firestore no transaction is analysed.
+
+#### The CDR of a transaction
+
+Every transaction that has ended gets a charge detail record (CDR): what the session is charged, with where and
+for whom it took place. A session without energy, or one that costs nothing, gets one too. A CDR is written once
+and never changed (the table refuses every update), and an event `cdr.created` is stored with it in the same
+database transaction. A CDR holds:
+
+* the price of the final rating of the transaction (see [the cost of a transaction](#the-cost-of-a-transaction)):
+  the total and its parts (start fee, energy, charging time, parking time) without and with VAT, the energy, the
+  duration with its charging and its idle time, the charging periods, the price breakdown, and what the price was
+  worked out from, so that the session can be rated again later;
+* the tariff version that the session was rated with, as it was: a tariff that changes later changes no CDR. A
+  session that was rated with `fallback_energy_price_per_kwh` has that price as its tariff;
+* the location, the EVSE and the connector of the asset model, and the party of the location with its OCPI
+  country code and party id. A session at a charge station without an EVSE for it has the location of the charge
+  station (remark `no EVSE in the asset model`), and one at a charge station without a place has none (remark
+  `no asset mapping`);
+* the token of the org with the UID of the session (type, contract id, issuer) and its token group. A token that
+  the token store does not have is recorded by its UID, as `RFID` for what was held against a reader, `APP_USER`
+  for a token of type `Central`, and `OTHER` for anything else;
+* how the session was authorised: `WHITELIST` for a transaction that the charge station reported as offline,
+  `COMMAND` when a remote start began it, `AUTH_REQUEST` otherwise;
+* the serial number of the meter that the charge station reported, and the meter start and stop.
+
+A CDR belongs to the org of its transaction, and its event is emitted there. That stays so when the charge
+station has moved to another org before the CDR is made: the location, the EVSE and the connector are records
+of the new org by then, so the CDR has no location and no party (remark `the charge station belongs to another
+org now: no location`), and keeps the token and the tariff version of the org of the session.
+
+A transaction without a tariff, when `fallback_energy_price_per_kwh` is not set, has no price: its CDR says what
+happened at no cost and is marked `unpriced`, in the currency `fallback_currency`. A transaction that cannot be
+rated because its record does not describe a session (it ends before its start, which is how a stop of a
+transaction is recorded that the manager never saw start; or its start is not known) gets a CDR without costs
+too, marked `unpriced`, whose remark starts with `not rated:` and gives the reason. The costs of an unpriced CDR
+are not a price.
+
+The CDR is made when the transaction ends (`finalize_delay = "0s"`), from the rating that gives the transaction
+its final cost, and within the 2 seconds that this rating has: the answer to the charge station takes no longer
+with a CDR than without one. A CDR that cannot be made then is logged, and the job `cdr-sweep` makes it: every
+`sweep_interval` it takes the ended transactions that have no CDR, the one that ended first first, at most 100
+in a run. A transaction whose CDR cannot be made is logged and tried again after `sweep_interval`, then after
+twice as long each time, an hour at most; the runs pass over it in the meantime, so the other transactions get
+their CDRs. With a `finalize_delay` every CDR is made by that job. When the manager first runs with CDRs, the job
+makes the CDRs of the ended transactions that the storage already has. With Firestore storage no CDRs are made.
+
+The `cdr.created` event (subject `cpms.cdr.created.<org_id>`, resource `urn:cpms:<org_id>:cdr/<cdr_id>`):
+
+| Field            | Description |
+|------------------|-------------|
+| `cdr_id`, `ocpi_id` | The id of the CDR and its OCPI id (the id without hyphens) |
+| `revision`, `financial_type`, `credit_reference_id` | 0, `DEBIT` and null for the CDR of an ended transaction |
+| `party_ref`, `country_code`, `party_id` | The party of the location, and its OCPI ids; null when they are not known |
+| `station_key`, `station_id`, `transaction_id` | The charge station and the id that the transaction is stored with |
+| `location_id`, `evse_uid` | The location and the EVSE of the asset model; null when they are not known |
+| `start_date_time`, `end_date_time` | The start and the end of the session |
+| `token`          | `uid`, `type`, `contract_id` and the issuer, `country_code` and `party_id` (empty for a token that is not stored) |
+| `currency`, `total_cost` | The currency, and the total as `excl_vat` and `incl_vat` |
+| `total_energy_kwh`, `total_parking_time_h` | The energy in kWh and the idle time in hours |
+| `unpriced`       | `true` when the cost of zero is not a price |
+
+```toml
+[cdr]
+finalize_delay = "0s"
+sweep_interval = "1m"
+```
 
 ### Root certificate provider
 

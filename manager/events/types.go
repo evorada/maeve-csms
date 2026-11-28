@@ -27,6 +27,7 @@ const (
 	TypeStationApprovalFailed  = "station.approval_failed"
 	TypeStationRejected        = "station.rejected"
 	TypeStationTransferred     = "station.transferred"
+	TypeCdrCreated             = "cdr.created"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -36,6 +37,7 @@ const (
 	ResourceSession   = "session"   // id: the id that the transaction is stored with
 	ResourceCommand   = "command"   // id: command id
 	ResourceLocation  = "location"  // id: asset location id
+	ResourceCdr       = "cdr"       // id: CDR id
 )
 
 // AllTypes lists every type of the catalogue.
@@ -56,6 +58,7 @@ var AllTypes = []string{
 	TypeStationApprovalFailed,
 	TypeStationRejected,
 	TypeStationTransferred,
+	TypeCdrCreated,
 }
 
 // The changes that a location.updated event reports.

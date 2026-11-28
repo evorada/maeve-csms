@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
@@ -36,6 +37,7 @@ type BaseConfig struct {
 	Events                    EventsConfig                    `mapstructure:"events" toml:"events"`
 	Connectivity              ConnectivityConfig              `mapstructure:"connectivity" toml:"connectivity"`
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
+	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -160,6 +162,10 @@ var DefaultConfig = BaseConfig{
 		RemoteStartWindow:    commands.DefaultRemoteStartWindow.String(),
 		RemoteStopWindow:     commands.DefaultRemoteStopWindow.String(),
 		AvailabilityWindow:   commands.DefaultAvailabilityWindow.String(),
+	},
+	Cdr: CdrConfig{
+		FinalizeDelay: "0s",
+		SweepInterval: cdrs.DefaultSweepInterval.String(),
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

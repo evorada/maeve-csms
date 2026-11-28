@@ -302,3 +302,50 @@ type StationTransferredData struct {
 	Actor             string   `json:"actor"`
 	Reason            *string  `json:"reason"`
 }
+
+// CdrToken is the token of a session in the CDR events: its UID in clear (the events stay
+// on the internal NATS), its OCPI type and contract id, and the party that issued it,
+// which is empty for a token that the token store does not have.
+type CdrToken struct {
+	Uid         string `json:"uid"`
+	Type        string `json:"type"` // AD_HOC_USER | APP_USER | OTHER | RFID
+	ContractId  string `json:"contract_id"`
+	CountryCode string `json:"country_code"`
+	PartyId     string `json:"party_id"`
+}
+
+// CdrCreatedData is the payload of cdr.created: a CDR was stored, which never changes
+// afterwards. It is emitted in the org of the CDR, which is the org of its transaction,
+// also when the charge station has moved to another org since.
+//
+// Revision is 0 and FinancialType "DEBIT" for the first CDR of a transaction;
+// CreditReferenceId is the CDR that a credit CDR takes back, and null otherwise.
+// PartyRef is the party of the org that the location of the session belongs to, and
+// CountryCode and PartyId its OCPI ids; LocationId and EvseUid are the location and the
+// EVSE in the asset model. All five are null when they are not known. TotalCost is the
+// total without and with VAT in Currency, TotalEnergyKwh the energy and
+// TotalParkingTimeH the idle time in hours, to 4 decimals. Unpriced says that the cost of
+// zero is not a price: the session had no tariff, or could not be rated.
+type CdrCreatedData struct {
+	CdrId             string      `json:"cdr_id"`
+	OcpiId            string      `json:"ocpi_id"`
+	Revision          int         `json:"revision"`
+	FinancialType     string      `json:"financial_type"` // "DEBIT" | "CREDIT"
+	CreditReferenceId *string     `json:"credit_reference_id"`
+	PartyRef          *string     `json:"party_ref"`
+	CountryCode       *string     `json:"country_code"`
+	PartyId           *string     `json:"party_id"`
+	StationKey        string      `json:"station_key"`
+	StationId         string      `json:"station_id"`
+	TransactionId     string      `json:"transaction_id"`
+	LocationId        *string     `json:"location_id"`
+	EvseUid           *string     `json:"evse_uid"`
+	StartDateTime     time.Time   `json:"start_date_time"`
+	EndDateTime       time.Time   `json:"end_date_time"`
+	Token             CdrToken    `json:"token"`
+	Currency          string      `json:"currency"`
+	TotalCost         money.Price `json:"total_cost"`
+	TotalEnergyKwh    float64     `json:"total_energy_kwh"`
+	TotalParkingTimeH float64     `json:"total_parking_time_h"`
+	Unpriced          bool        `json:"unpriced"`
+}

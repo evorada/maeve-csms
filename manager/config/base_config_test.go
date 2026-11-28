@@ -173,6 +173,10 @@ func TestParseConfig(t *testing.T) {
 			AvailabilityWindow:   "90s",
 			TTL:                  map[string]string{"Reset": "10m", "ChangeConfiguration": "24h"},
 		},
+		Cdr: config.CdrConfig{
+			FinalizeDelay: "15m",
+			SweepInterval: "30s",
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

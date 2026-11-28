@@ -51,6 +51,10 @@ last_seen_write_interval = "1m"
 stale_after = "10m"
 sweep_interval = "15s"
 
+[cdr]
+finalize_delay = "15m"
+sweep_interval = "30s"
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

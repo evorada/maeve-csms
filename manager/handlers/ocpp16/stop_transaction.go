@@ -40,6 +40,9 @@ import (
 // after the analysis, from what is stored then, which is the final cost that is stored
 // with the transaction. The answer never depends on it either: a rating that fails or
 // takes too long is logged, and the event or the transaction is left without a cost.
+// With the final cost Sessions has the CDR of the transaction made, in the time of that
+// rating; a CDR that is not made then is made later, by the job that makes the missing
+// ones.
 type StopTransactionHandler struct {
 	Clock      clock.PassiveClock
 	TokenStore store.TokenStore
@@ -149,7 +152,8 @@ func (s StopTransactionHandler) previewCost(ctx context.Context, chargeStationId
 
 // rate works out the final cost of the transaction that has just ended and stores it with
 // the transaction, in a database transaction of its own, after the one that stored the
-// end and after the analysis. Nothing here fails the stop.
+// end and after the analysis; the session service then has the CDR of the transaction
+// made. Nothing here fails the stop.
 func (s StopTransactionHandler) rate(ctx context.Context, chargeStationId, transactionId string) {
 	if s.Sessions == nil {
 		return
