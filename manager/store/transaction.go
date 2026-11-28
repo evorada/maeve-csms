@@ -278,6 +278,13 @@ type TransactionStore interface {
 	// transaction that does not exist is ErrNotFound; a cost that CheckTransactionCost
 	// refuses is not stored. Firestore returns ErrNotImplemented.
 	SetTransactionCost(ctx context.Context, chargeStationId, transactionId string, cost TransactionCost) error
+	// ListEndedTransactionsWithoutCdr returns the transactions that ended before
+	// endedBefore and have no CDR (CdrStore), without their meter values, the one that
+	// ended first first (then by charge station and transaction id): at most limit of
+	// them, after the first offset. A transaction that was ended without a time (a store
+	// that keeps none, and no meter value to tell it from) is not listed: nothing says
+	// when its session was. Firestore returns ErrNotImplemented.
+	ListEndedTransactionsWithoutCdr(ctx context.Context, endedBefore time.Time, offset, limit int) ([]*Transaction, error)
 }
 
 // CheckTransactionTariff checks what SetTransactionTariff is given: a source, and a

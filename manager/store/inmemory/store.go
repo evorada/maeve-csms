@@ -96,6 +96,8 @@ type Store struct {
 	// the token groups by the canonical text of their id; the tokens of a group name it
 	// (Token.TokenGroupId)
 	tokenGroups map[string]*store.TokenGroup
+	// the CDRs by the canonical text of their id
+	cdrs map[string]*store.Cdr
 }
 
 func NewStore(clock clock.PassiveClock) *Store {
@@ -154,6 +156,7 @@ func NewStore(clock clock.PassiveClock) *Store {
 		tariffs:                          make(map[string]*store.Tariff),
 		tariffVersions:                   make(map[string][]*store.TariffVersion),
 		tokenGroups:                      make(map[string]*store.TokenGroup),
+		cdrs:                             make(map[string]*store.Cdr),
 	}
 }
 

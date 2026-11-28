@@ -67,6 +67,62 @@ type AssetLocation struct {
 	DefaultTariffRef   pgtype.UUID        `db:"default_tariff_ref" json:"default_tariff_ref"`
 }
 
+type Cdr struct {
+	ID                      pgtype.UUID        `db:"id" json:"id"`
+	OrgID                   pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef                pgtype.Text        `db:"party_ref" json:"party_ref"`
+	CountryCode             pgtype.Text        `db:"country_code" json:"country_code"`
+	PartyID                 pgtype.Text        `db:"party_id" json:"party_id"`
+	OcpiID                  string             `db:"ocpi_id" json:"ocpi_id"`
+	StationKey              string             `db:"station_key" json:"station_key"`
+	TransactionID           string             `db:"transaction_id" json:"transaction_id"`
+	Revision                int32              `db:"revision" json:"revision"`
+	FinancialType           string             `db:"financial_type" json:"financial_type"`
+	CreditReferenceID       pgtype.UUID        `db:"credit_reference_id" json:"credit_reference_id"`
+	StartDateTime           pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime             pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	AuthMethod              string             `db:"auth_method" json:"auth_method"`
+	AuthorizationReference  pgtype.Text        `db:"authorization_reference" json:"authorization_reference"`
+	Token                   []byte             `db:"token" json:"token"`
+	TokenUid                string             `db:"token_uid" json:"token_uid"`
+	ContractID              pgtype.Text        `db:"contract_id" json:"contract_id"`
+	EmspCountryCode         pgtype.Text        `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID             pgtype.Text        `db:"emsp_party_id" json:"emsp_party_id"`
+	Location                []byte             `db:"location" json:"location"`
+	LocationID              pgtype.UUID        `db:"location_id" json:"location_id"`
+	EvseUid                 pgtype.UUID        `db:"evse_uid" json:"evse_uid"`
+	ConnectorUid            pgtype.UUID        `db:"connector_uid" json:"connector_uid"`
+	MeterID                 pgtype.Text        `db:"meter_id" json:"meter_id"`
+	MeterStartWh            pgtype.Int8        `db:"meter_start_wh" json:"meter_start_wh"`
+	MeterStopWh             pgtype.Int8        `db:"meter_stop_wh" json:"meter_stop_wh"`
+	Currency                string             `db:"currency" json:"currency"`
+	TariffID                pgtype.UUID        `db:"tariff_id" json:"tariff_id"`
+	TariffVersion           pgtype.Int4        `db:"tariff_version" json:"tariff_version"`
+	TariffSource            pgtype.Text        `db:"tariff_source" json:"tariff_source"`
+	Tariff                  []byte             `db:"tariff" json:"tariff"`
+	ChargingPeriods         []byte             `db:"charging_periods" json:"charging_periods"`
+	PriceBreakdown          []byte             `db:"price_breakdown" json:"price_breakdown"`
+	RatingInput             []byte             `db:"rating_input" json:"rating_input"`
+	TotalEnergyWh           int64              `db:"total_energy_wh" json:"total_energy_wh"`
+	TotalTimeS              int64              `db:"total_time_s" json:"total_time_s"`
+	TotalChargingS          int64              `db:"total_charging_s" json:"total_charging_s"`
+	TotalParkingS           int64              `db:"total_parking_s" json:"total_parking_s"`
+	TotalCostExclVat        pgtype.Numeric     `db:"total_cost_excl_vat" json:"total_cost_excl_vat"`
+	TotalCostInclVat        pgtype.Numeric     `db:"total_cost_incl_vat" json:"total_cost_incl_vat"`
+	TotalFixedCostExclVat   pgtype.Numeric     `db:"total_fixed_cost_excl_vat" json:"total_fixed_cost_excl_vat"`
+	TotalFixedCostInclVat   pgtype.Numeric     `db:"total_fixed_cost_incl_vat" json:"total_fixed_cost_incl_vat"`
+	TotalEnergyCostExclVat  pgtype.Numeric     `db:"total_energy_cost_excl_vat" json:"total_energy_cost_excl_vat"`
+	TotalEnergyCostInclVat  pgtype.Numeric     `db:"total_energy_cost_incl_vat" json:"total_energy_cost_incl_vat"`
+	TotalTimeCostExclVat    pgtype.Numeric     `db:"total_time_cost_excl_vat" json:"total_time_cost_excl_vat"`
+	TotalTimeCostInclVat    pgtype.Numeric     `db:"total_time_cost_incl_vat" json:"total_time_cost_incl_vat"`
+	TotalParkingCostExclVat pgtype.Numeric     `db:"total_parking_cost_excl_vat" json:"total_parking_cost_excl_vat"`
+	TotalParkingCostInclVat pgtype.Numeric     `db:"total_parking_cost_incl_vat" json:"total_parking_cost_incl_vat"`
+	Unpriced                bool               `db:"unpriced" json:"unpriced"`
+	Remark                  pgtype.Text        `db:"remark" json:"remark"`
+	Correction              []byte             `db:"correction" json:"correction"`
+	CreatedAt               pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
 type Certificate struct {
 	CertificateHash string           `db:"certificate_hash" json:"certificate_hash"`
 	CertificateType string           `db:"certificate_type" json:"certificate_type"`

@@ -368,6 +368,29 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		"SetTransactionCost": func() error {
 			return s.SetTransactionCost(ctx, "cs001", "tx001", store.TransactionCost{Currency: "EUR", RatedAt: time.Now()})
 		},
+		"CreateCdr": func() error {
+			return s.CreateCdr(ctx, &store.Cdr{})
+		},
+		"LookupCdr": func() error {
+			_, err := s.LookupCdr(ctx, "cdr001")
+			return err
+		},
+		"LookupCdrByOcpiId": func() error {
+			_, err := s.LookupCdrByOcpiId(ctx, "cdr001")
+			return err
+		},
+		"ListCdrs": func() error {
+			_, _, err := s.ListCdrs(ctx, store.CdrFilter{OrgIds: []string{"org001"}})
+			return err
+		},
+		"ListCdrsForTransaction": func() error {
+			_, err := s.ListCdrsForTransaction(ctx, "cs001", "tx001")
+			return err
+		},
+		"ListEndedTransactionsWithoutCdr": func() error {
+			_, err := s.ListEndedTransactionsWithoutCdr(ctx, time.Now(), 0, 10)
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

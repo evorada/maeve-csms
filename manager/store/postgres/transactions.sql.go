@@ -280,6 +280,77 @@ func (q *Queries) GetTransaction(ctx context.Context, arg GetTransactionParams) 
 	return i, err
 }
 
+const ListEndedTransactionsWithoutCdr = `-- name: ListEndedTransactionsWithoutCdr :many
+SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at FROM transactions t
+WHERE t.stop_timestamp IS NOT NULL
+    AND t.stop_timestamp < $1
+    AND NOT EXISTS (SELECT 1 FROM cdrs c WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id)
+ORDER BY t.stop_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C"
+LIMIT $3 OFFSET $2
+`
+
+type ListEndedTransactionsWithoutCdrParams struct {
+	EndedBefore pgtype.Timestamp `db:"ended_before" json:"ended_before"`
+	RowOffset   int32            `db:"row_offset" json:"row_offset"`
+	RowLimit    int32            `db:"row_limit" json:"row_limit"`
+}
+
+// The ended transactions that have no CDR, the one that ended first first. The ids are
+// ordered by their bytes, which is the same on every server.
+func (q *Queries) ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListEndedTransactionsWithoutCdrParams) ([]Transaction, error) {
+	rows, err := q.db.Query(ctx, ListEndedTransactionsWithoutCdr, arg.EndedBefore, arg.RowOffset, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Transaction{}
+	for rows.Next() {
+		var i Transaction
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChargeStationID,
+			&i.TokenUid,
+			&i.TokenType,
+			&i.MeterStart,
+			&i.MeterStop,
+			&i.StartTimestamp,
+			&i.StopTimestamp,
+			&i.StoppedReason,
+			&i.UpdatedSeqNo,
+			&i.Offline,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastCost,
+			&i.EvseID,
+			&i.ConnectorID,
+			&i.EnergyWh,
+			&i.IDTokenGroup,
+			&i.ReservationID,
+			&i.OrgID,
+			&i.TariffID,
+			&i.TariffVersion,
+			&i.TariffSource,
+			&i.IdleStartedAt,
+			&i.IdleS,
+			&i.ChargingS,
+			&i.AveragePowerW,
+			&i.AnalysedAt,
+			&i.CostCurrency,
+			&i.CostExclVat,
+			&i.CostInclVat,
+			&i.CostFinal,
+			&i.CostRatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListTransactions = `-- name: ListTransactions :many
 SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at FROM transactions
 ORDER BY start_timestamp DESC

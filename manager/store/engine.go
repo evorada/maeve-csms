@@ -44,4 +44,5 @@ type Engine interface {
 	InventoryStore
 	TariffStore
 	TokenGroupStore
+	CdrStore
 }

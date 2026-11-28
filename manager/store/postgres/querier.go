@@ -43,6 +43,11 @@ type Querier interface {
 	CreateAssetConnector(ctx context.Context, arg CreateAssetConnectorParams) (AssetConnector, error)
 	CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams) (AssetEvse, error)
 	CreateAssetLocation(ctx context.Context, arg CreateAssetLocationParams) (AssetLocation, error)
+	// A CDR is inserted and never changed (a trigger refuses every update). An insert that
+	// would repeat a unique key (the id, the OCPI id, the revision and financial type of the
+	// transaction, the credit CDR of a CDR) inserts nothing and returns no row, instead of
+	// raising a unique violation that would abort an enclosing database transaction.
+	CreateCdr(ctx context.Context, arg CreateCdrParams) (Cdr, error)
 	CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOrUpdateDisplayMessageParams) error
 	// A station that was registered at the same moment is left as it is (no row).
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
@@ -116,6 +121,8 @@ type Querier interface {
 	GetAssetEvseByOcpp(ctx context.Context, arg GetAssetEvseByOcppParams) (AssetEvse, error)
 	GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLocation, error)
 	GetAssetLocationByOcpiId(ctx context.Context, arg GetAssetLocationByOcpiIdParams) (AssetLocation, error)
+	GetCdr(ctx context.Context, id pgtype.UUID) (Cdr, error)
+	GetCdrByOcpiId(ctx context.Context, ocpiID string) (Cdr, error)
 	GetCertificate(ctx context.Context, certificateHash string) (Certificate, error)
 	// Auth
 	GetChargeStationAuth(ctx context.Context, chargeStationID string) (ChargeStation, error)
@@ -196,6 +203,13 @@ type Querier interface {
 	ListAssetEvsesByStation(ctx context.Context, stationKey string) ([]AssetEvse, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it.
 	ListAssetLocations(ctx context.Context, arg ListAssetLocationsParams) ([]AssetLocation, error)
+	// A page of the CDRs of the orgs, by the start of the session and the id: the page after
+	// the CDR with after_start and after_id. The issuer is given in capital letters, as it is
+	// stored; the contract id prefix is a LIKE pattern, in which the store escapes %, _ and \.
+	ListCdrs(ctx context.Context, arg ListCdrsParams) ([]Cdr, error)
+	// The CDRs of a transaction: by revision, the debit CDR of a revision before its credit
+	// CDR.
+	ListCdrsForTransaction(ctx context.Context, arg ListCdrsForTransactionParams) ([]Cdr, error)
 	ListCertificates(ctx context.Context) ([]Certificate, error)
 	ListChargeStationCertificateDeletions(ctx context.Context, arg ListChargeStationCertificateDeletionsParams) ([]ChargeStationCertificateDeletion, error)
 	ListChargeStationCertificateQueries(ctx context.Context, arg ListChargeStationCertificateQueriesParams) ([]ChargeStationCertificateQuery, error)
@@ -217,6 +231,9 @@ type Querier interface {
 	ListDisplayMessagesByPriority(ctx context.Context, arg ListDisplayMessagesByPriorityParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByState(ctx context.Context, arg ListDisplayMessagesByStateParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByStateAndPriority(ctx context.Context, arg ListDisplayMessagesByStateAndPriorityParams) ([]DisplayMessage, error)
+	// The ended transactions that have no CDR, the one that ended first first. The ids are
+	// ordered by their bytes, which is the same on every server.
+	ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListEndedTransactionsWithoutCdrParams) ([]Transaction, error)
 	ListExpiredQueuedCommands(ctx context.Context, arg ListExpiredQueuedCommandsParams) ([]Command, error)
 	ListFirmwareUpdateRequests(ctx context.Context, arg ListFirmwareUpdateRequestsParams) ([]FirmwareUpdateRequest, error)
 	// The id of a connector is its subject key (store.ConnectorSubjectKey): the station key
