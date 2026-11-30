@@ -349,3 +349,36 @@ type CdrCreatedData struct {
 	TotalParkingTimeH float64     `json:"total_parking_time_h"`
 	Unpriced          bool        `json:"unpriced"`
 }
+
+// CdrCorrectedData is the payload of cdr.corrected: a CDR was corrected. The CDR itself
+// stays as it was; a credit CDR takes it back and, unless the correction only takes back,
+// a new debit CDR charges the session again. It is emitted in the org of the CDRs, in the
+// database transaction that stores them, after the cdr.created events of the new CDRs.
+//
+// OriginalCdrId is the CDR that was corrected, CreditCdrId the credit CDR and DebitCdrId
+// the new debit CDR, which is null for a correction that only takes back. OriginalTotal is
+// the total of the corrected CDR, NewTotal that of the new debit CDR (zero without one),
+// and Delta the new total less the original one: negative when the session got cheaper.
+// All three are amounts without and with VAT in Currency. Mode is "rerate", "manual" or
+// "credit_only", Reason the reason that was given and Actor who asked for the correction.
+// Token is the token of the session as the CDR recorded it, and Adhoc says whether the
+// session is one of ad hoc payment by that token: its type is AD_HOC_USER, or its issuer
+// is one of the parties of ad hoc payment of the tenant. No money is moved by the manager:
+// a consumer of the event decides what follows from the correction.
+type CdrCorrectedData struct {
+	OriginalCdrId string      `json:"original_cdr_id"`
+	CreditCdrId   string      `json:"credit_cdr_id"`
+	DebitCdrId    *string     `json:"debit_cdr_id"`
+	StationKey    string      `json:"station_key"`
+	StationId     string      `json:"station_id"`
+	TransactionId string      `json:"transaction_id"`
+	Currency      string      `json:"currency"`
+	OriginalTotal money.Price `json:"original_total"`
+	NewTotal      money.Price `json:"new_total"`
+	Delta         money.Price `json:"delta"`
+	Mode          string      `json:"mode"` // "rerate" | "manual" | "credit_only"
+	Reason        string      `json:"reason"`
+	Actor         string      `json:"actor"`
+	Token         CdrToken    `json:"token"`
+	Adhoc         bool        `json:"adhoc"`
+}

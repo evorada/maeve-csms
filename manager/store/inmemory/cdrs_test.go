@@ -22,6 +22,12 @@ func TestCdrStore(t *testing.T) {
 	})
 }
 
+func TestCdrCorrection(t *testing.T) {
+	storetest.TestCdrCorrection(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestEndedTransactionsWithoutCdr(t *testing.T) {
 	storetest.TestEndedTransactionsWithoutCdr(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})

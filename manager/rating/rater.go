@@ -174,6 +174,14 @@ func (r Rater) rounding() Rounding {
 	return r.Rounding
 }
 
+// EffectiveRounding returns the rounding that the Rater rounds the amounts of a price
+// with: its Rounding or, when that is not set, DefaultRounding. An amount that is worked
+// out next to a rating (the amount with VAT of a price that was set by hand) is rounded
+// the same way.
+func (r Rater) EffectiveRounding() Rounding {
+	return r.rounding()
+}
+
 // Rate returns the price of the session with the tariff version v of the tariff tariffId.
 //
 // The session is cut into segments at every moment at which a price can change: the

@@ -32,6 +32,10 @@ func (s *Store) ListCdrsForTransaction(context.Context, string, string) ([]*stor
 	return nil, fmt.Errorf("ListCdrsForTransaction: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) CreateCdrCorrection(context.Context, *store.Cdr, *store.Cdr) error {
+	return fmt.Errorf("CreateCdrCorrection: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) ListEndedTransactionsWithoutCdr(context.Context, time.Time, int, int) ([]*store.Transaction, error) {
 	return nil, fmt.Errorf("ListEndedTransactionsWithoutCdr: %w", store.ErrNotImplemented)
 }

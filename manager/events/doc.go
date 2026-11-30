@@ -19,7 +19,8 @@
 // connector.status_changed and session.started, session.updated and session.completed,
 // the API location.updated for every change of a location, an EVSE or a connector, and
 // station.decommissioned, and the CDR generator cdr.created, in the transaction that
-// stores the CDR.
+// stores the CDR, and cdr.corrected, in the transaction that stores the CDRs of a
+// correction.
 //
 // # The envelope
 //

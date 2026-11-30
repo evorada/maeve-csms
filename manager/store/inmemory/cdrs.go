@@ -51,13 +51,80 @@ func (s *Store) CreateCdr(_ context.Context, cdr *store.Cdr) error {
 		return fmt.Errorf("create CDR: %w", err)
 	}
 	what := fmt.Sprintf("create the CDR of transaction %s/%s", cdr.StationKey, cdr.TransactionId)
+	stored, err := cdrToStore(cdr)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	if err := s.refuseCdr(stored); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	stored.CreatedAt = tariffTime(s.clock.Now())
+	s.cdrs[stored.Id] = stored
+
+	result, err := copyCdr(stored)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	*cdr = *result
+	return nil
+}
+
+// CreateCdrCorrection stores the two CDRs of a correction under one lock: both are
+// checked against the rules of the table before either is stored.
+func (s *Store) CreateCdrCorrection(_ context.Context, credit, debit *store.Cdr) error {
+	if err := store.CheckCdrCorrection(credit, debit); err != nil {
+		return fmt.Errorf("create CDR correction: %w", err)
+	}
+	what := fmt.Sprintf("create the correction of the CDR of transaction %s/%s", credit.StationKey, credit.TransactionId)
+	given := []*store.Cdr{credit}
+	if debit != nil {
+		given = append(given, debit)
+	}
+	stored := make([]*store.Cdr, len(given))
+	for i, cdr := range given {
+		var err error
+		if stored[i], err = cdrToStore(cdr); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	for i, cdr := range stored {
+		// the new debit CDR is also checked against the credit CDR that comes with it
+		if err := s.refuseCdr(cdr, stored[:i]...); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	createdAt := tariffTime(s.clock.Now())
+	results := make([]*store.Cdr, len(stored))
+	for i, cdr := range stored {
+		cdr.CreatedAt = createdAt
+		var err error
+		if results[i], err = copyCdr(cdr); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	for i, cdr := range stored {
+		s.cdrs[cdr.Id] = cdr
+		*given[i] = *results[i]
+	}
+	return nil
+}
+
+// cdrToStore returns the CDR as the store keeps it: a copy with its id (a new one when it
+// has none), its OCPI id, and its ids in their canonical form. The CDR has been checked.
+func cdrToStore(cdr *store.Cdr) (*store.Cdr, error) {
 	id, err := newAssetKey(cdr.Id)
 	if err != nil {
-		return fmt.Errorf("%s: invalid id %q: %w", what, cdr.Id, err)
+		return nil, fmt.Errorf("invalid id %q: %w", cdr.Id, err)
 	}
 	stored, err := copyCdr(cdr)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return nil, err
 	}
 	stored.Id = id
 	if stored.OcpiId == "" {
@@ -74,40 +141,47 @@ func (s *Store) CreateCdr(_ context.Context, cdr *store.Cdr) error {
 		}
 		key, ok := assetKey(**ref)
 		if !ok {
-			return fmt.Errorf("%s: invalid %s %q", what, name, **ref)
+			return nil, fmt.Errorf("invalid %s %q", name, **ref)
 		}
 		*ref = &key
 	}
+	return stored, nil
+}
 
-	s.Lock()
-	defer s.Unlock()
-	if _, taken := s.cdrs[id]; taken {
-		return fmt.Errorf("%s: id %s: %w", what, id, store.ErrAlreadyExists)
+// refuseCdr returns why the CDR cannot be stored next to the CDRs of the store and those
+// that are stored with it: an error wrapping store.ErrAlreadyExists when a unique key of
+// the CDR is taken, and store.ErrNotFound when it takes back a CDR that the store does
+// not have. The caller holds the lock.
+func (s *Store) refuseCdr(cdr *store.Cdr, with ...*store.Cdr) error {
+	clash := func(other *store.Cdr) error {
+		switch {
+		case other.Id == cdr.Id:
+			return fmt.Errorf("id %s: %w", cdr.Id, store.ErrAlreadyExists)
+		case other.OcpiId == cdr.OcpiId:
+			return fmt.Errorf("OCPI id %s: %w", cdr.OcpiId, store.ErrAlreadyExists)
+		case other.StationKey == cdr.StationKey && other.TransactionId == cdr.TransactionId &&
+			other.Revision == cdr.Revision && other.FinancialType == cdr.FinancialType:
+			return fmt.Errorf("revision %d, %s: %w", cdr.Revision, cdr.FinancialType, store.ErrAlreadyExists)
+		case cdr.CreditReferenceId != nil && other.CreditReferenceId != nil && *other.CreditReferenceId == *cdr.CreditReferenceId:
+			return fmt.Errorf("CDR %s has a credit CDR: %w", *cdr.CreditReferenceId, store.ErrAlreadyExists)
+		}
+		return nil
 	}
 	for _, other := range s.cdrs {
-		switch {
-		case other.OcpiId == stored.OcpiId:
-			return fmt.Errorf("%s: OCPI id %s: %w", what, stored.OcpiId, store.ErrAlreadyExists)
-		case other.StationKey == stored.StationKey && other.TransactionId == stored.TransactionId &&
-			other.Revision == stored.Revision && other.FinancialType == stored.FinancialType:
-			return fmt.Errorf("%s: revision %d, %s: %w", what, stored.Revision, stored.FinancialType, store.ErrAlreadyExists)
-		case stored.CreditReferenceId != nil && other.CreditReferenceId != nil && *other.CreditReferenceId == *stored.CreditReferenceId:
-			return fmt.Errorf("%s: CDR %s has a credit CDR: %w", what, *stored.CreditReferenceId, store.ErrAlreadyExists)
+		if err := clash(other); err != nil {
+			return err
 		}
 	}
-	if stored.CreditReferenceId != nil {
-		if _, exists := s.cdrs[*stored.CreditReferenceId]; !exists {
-			return fmt.Errorf("%s: CDR %s: %w", what, *stored.CreditReferenceId, store.ErrNotFound)
+	for _, other := range with {
+		if err := clash(other); err != nil {
+			return err
 		}
 	}
-	stored.CreatedAt = tariffTime(s.clock.Now())
-	s.cdrs[id] = stored
-
-	result, err := copyCdr(stored)
-	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+	if cdr.CreditReferenceId != nil {
+		if _, exists := s.cdrs[*cdr.CreditReferenceId]; !exists {
+			return fmt.Errorf("CDR %s: %w", *cdr.CreditReferenceId, store.ErrNotFound)
+		}
 	}
-	*cdr = *result
 	return nil
 }
 

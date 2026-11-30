@@ -28,6 +28,7 @@ const (
 	TypeStationRejected        = "station.rejected"
 	TypeStationTransferred     = "station.transferred"
 	TypeCdrCreated             = "cdr.created"
+	TypeCdrCorrected           = "cdr.corrected"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -59,6 +60,7 @@ var AllTypes = []string{
 	TypeStationRejected,
 	TypeStationTransferred,
 	TypeCdrCreated,
+	TypeCdrCorrected,
 }
 
 // The changes that a location.updated event reports.

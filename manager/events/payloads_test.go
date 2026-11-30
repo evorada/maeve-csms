@@ -269,6 +269,38 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"token":{"uid":"DEADBEEF","type":"RFID","contract_id":"DEADBEEF","country_code":"","party_id":""},` +
 				`"currency":"EUR","total_cost":{"excl_vat":-5.8,"incl_vat":-7.02},"total_energy_kwh":0,"total_parking_time_h":0,"unpriced":true}`,
 		},
+		"cdr.corrected": {
+			payload: events.CdrCorrectedData{
+				OriginalCdrId: "0193b2c6-0000-7000-8000-0000000000c1", CreditCdrId: "0193b2c6-0000-7000-8000-0000000000c2",
+				DebitCdrId: ptr("0193b2c6-0000-7000-8000-0000000000c3"),
+				StationKey: "k7f2.CP001", StationId: "CP001", TransactionId: "0193b2c4-0000-7000-8000-00000000aaaa", Currency: "EUR",
+				OriginalTotal: money.Price{ExclVat: 5_8000, InclVat: 7_0200}, NewTotal: money.Price{ExclVat: 3_3000, InclVat: 3_9900},
+				Delta: money.Price{ExclVat: -2_5000, InclVat: -3_0300}, Mode: "rerate", Reason: "the idle time was counted too early",
+				Actor: "user:alice",
+				Token: events.CdrToken{Uid: "04A1B2C3", Type: "AD_HOC_USER", ContractId: "ES-ABC-C00000001-X", CountryCode: "ES", PartyId: "ABC"},
+				Adhoc: true,
+			},
+			want: `{"original_cdr_id":"0193b2c6-0000-7000-8000-0000000000c1","credit_cdr_id":"0193b2c6-0000-7000-8000-0000000000c2",` +
+				`"debit_cdr_id":"0193b2c6-0000-7000-8000-0000000000c3","station_key":"k7f2.CP001","station_id":"CP001",` +
+				`"transaction_id":"0193b2c4-0000-7000-8000-00000000aaaa","currency":"EUR",` +
+				`"original_total":{"excl_vat":5.8,"incl_vat":7.02},"new_total":{"excl_vat":3.3,"incl_vat":3.99},` +
+				`"delta":{"excl_vat":-2.5,"incl_vat":-3.03},"mode":"rerate","reason":"the idle time was counted too early","actor":"user:alice",` +
+				`"token":{"uid":"04A1B2C3","type":"AD_HOC_USER","contract_id":"ES-ABC-C00000001-X","country_code":"ES","party_id":"ABC"},"adhoc":true}`,
+		},
+		"cdr.corrected of a correction that only takes back": {
+			payload: events.CdrCorrectedData{
+				OriginalCdrId: "0193b2c6-0000-7000-8000-0000000000c1", CreditCdrId: "0193b2c6-0000-7000-8000-0000000000c2",
+				StationKey: "CP001", StationId: "CP001", TransactionId: "17", Currency: "EUR",
+				OriginalTotal: money.Price{ExclVat: 5_8000, InclVat: 7_0200}, Delta: money.Price{ExclVat: -5_8000, InclVat: -7_0200},
+				Mode: "credit_only", Reason: "charged twice", Actor: "svc:billing",
+				Token: events.CdrToken{Uid: "DEADBEEF", Type: "RFID", ContractId: "DEADBEEF"},
+			},
+			want: `{"original_cdr_id":"0193b2c6-0000-7000-8000-0000000000c1","credit_cdr_id":"0193b2c6-0000-7000-8000-0000000000c2",` +
+				`"debit_cdr_id":null,"station_key":"CP001","station_id":"CP001","transaction_id":"17","currency":"EUR",` +
+				`"original_total":{"excl_vat":5.8,"incl_vat":7.02},"new_total":{"excl_vat":0,"incl_vat":0},` +
+				`"delta":{"excl_vat":-5.8,"incl_vat":-7.02},"mode":"credit_only","reason":"charged twice","actor":"svc:billing",` +
+				`"token":{"uid":"DEADBEEF","type":"RFID","contract_id":"DEADBEEF","country_code":"","party_id":""},"adhoc":false}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -296,12 +328,12 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 17)
+	assert.Len(t, events.AllTypes, 18)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
-		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created",
+		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

@@ -31,6 +31,10 @@ func TestCdrStore(t *testing.T) {
 	storetest.TestCdrStore(t, emptyTestStore)
 }
 
+func TestCdrCorrection(t *testing.T) {
+	storetest.TestCdrCorrection(t, emptyTestStore)
+}
+
 func TestEndedTransactionsWithoutCdr(t *testing.T) {
 	storetest.TestEndedTransactionsWithoutCdr(t, emptyTestStore)
 }
@@ -321,6 +325,211 @@ func TestCdrStore_ConcurrentCreate(t *testing.T) {
 		cdrs, err := testStore.ListCdrsForTransaction(ctx, cdrTestStation, transactionId)
 		require.NoError(t, err)
 		assert.Len(t, cdrs, 1, "round %d", round)
+	}
+	requireNoOpenTransaction(t)
+}
+
+// cdrTestCorrection returns the CDRs of a correction of the debit CDR: a credit CDR with
+// its amounts negated, and a new debit CDR of 1.10 without and 1.33 with VAT.
+func cdrTestCorrection(debit *store.Cdr) (credit, next *store.Cdr) {
+	correction := &store.CdrCorrection{
+		Mode: "manual", Reason: "agreed with the driver", Actor: "user:alice", OriginalCdrId: debit.Id, At: cdrTestStart.Add(24 * time.Hour),
+	}
+	credit = cdrTestCdr(debit.TransactionId)
+	credit.Revision = debit.Revision
+	credit.FinancialType = store.CdrFinancialTypeCredit
+	credit.CreditReferenceId = &debit.Id
+	credit.TotalCost = money.Price{ExclVat: -debit.TotalCost.ExclVat, InclVat: -debit.TotalCost.InclVat}
+	credit.TotalEnergyCost = credit.TotalCost
+	credit.Correction = correction
+
+	next = cdrTestCdr(debit.TransactionId)
+	next.Revision = debit.Revision + 1
+	next.TotalCost = money.Price{ExclVat: 1_1000, InclVat: 1_3300}
+	next.TotalEnergyCost = next.TotalCost
+	next.Correction = correction
+	return credit, next
+}
+
+// A correction adds two rows and updates none: the trigger that refuses every update of
+// a CDR is not in its way, and the row of the CDR that is corrected stays as it was, to
+// the byte.
+func TestCdrCorrection_AddsRowsAndChangesNone(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+	rowOf := func(id string) string {
+		var row string
+		require.NoError(t, testPool.QueryRow(ctx, `SELECT c::text FROM cdrs c WHERE id = $1`, id).Scan(&row))
+		return row
+	}
+
+	debit := cdrTestCdr("tx-1")
+	require.NoError(t, testStore.CreateCdr(ctx, debit))
+	before := rowOf(debit.Id)
+
+	credit, next := cdrTestCorrection(debit)
+	require.NoError(t, testStore.CreateCdrCorrection(ctx, credit, next))
+
+	assert.Equal(t, before, rowOf(debit.Id))
+	assert.Equal(t, 3, countCdrs(t))
+	var financialType, reference, total, correction string
+	var revision int
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT financial_type, credit_reference_id::text, revision, total_cost_excl_vat::text || '/' || total_cost_incl_vat::text,
+		       correction->>'mode' || '|' || (correction->>'original_cdr_id')
+		FROM cdrs WHERE id = $1`, credit.Id).Scan(&financialType, &reference, &revision, &total, &correction))
+	assert.Equal(t, "CREDIT", financialType)
+	assert.Equal(t, debit.Id, reference)
+	assert.Equal(t, 0, revision)
+	assert.Equal(t, "-3.3000/-3.9900", total)
+	assert.Equal(t, "manual|"+debit.Id, correction)
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT financial_type, COALESCE(credit_reference_id::text, ''), revision, total_cost_excl_vat::text || '/' || total_cost_incl_vat::text,
+		       correction->>'mode' || '|' || (correction->>'original_cdr_id')
+		FROM cdrs WHERE id = $1`, next.Id).Scan(&financialType, &reference, &revision, &total, &correction))
+	assert.Equal(t, "DEBIT", financialType)
+	assert.Empty(t, reference)
+	assert.Equal(t, 1, revision)
+	assert.Equal(t, "1.1000/1.3300", total)
+	assert.Equal(t, "manual|"+debit.Id, correction)
+	requireNoOpenTransaction(t)
+}
+
+// A correction joins the transaction of its caller: it is committed or rolled back with
+// it. One that is refused, by a unique key or by the database, stores neither of its CDRs
+// and leaves the transaction usable.
+func TestCdrCorrection_JoinsTheTransaction(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+
+	debit := cdrTestCdr("tx-1")
+	require.NoError(t, testStore.CreateCdr(ctx, debit))
+	other := cdrTestCdr("tx-2")
+	other.OcpiId = "TAKEN"
+	require.NoError(t, testStore.CreateCdr(ctx, other))
+
+	write := func(ctx context.Context) (credit, next *store.Cdr) {
+		// refused by the unique key of the new debit CDR, after its credit CDR was inserted
+		credit, next = cdrTestCorrection(debit)
+		next.OcpiId = "TAKEN"
+		require.ErrorIs(t, testStore.CreateCdrCorrection(ctx, credit, next), store.ErrAlreadyExists)
+		// refused by the database: the CDR that is taken back does not exist
+		credit, next = cdrTestCorrection(debit)
+		credit.CreditReferenceId = ptr("0193b2c6-0000-7000-8000-00000000dead")
+		require.ErrorIs(t, testStore.CreateCdrCorrection(ctx, credit, next), store.ErrNotFound)
+		// refused before anything is sent
+		credit, next = cdrTestCorrection(debit)
+		next.Revision = 5
+		require.Error(t, testStore.CreateCdrCorrection(ctx, credit, next))
+
+		cdrs, err := testStore.ListCdrsForTransaction(ctx, cdrTestStation, "tx-1")
+		require.NoError(t, err)
+		require.Len(t, cdrs, 1, "the transaction is still usable, and has nothing of what was refused")
+
+		credit, next = cdrTestCorrection(debit)
+		require.NoError(t, testStore.CreateCdrCorrection(ctx, credit, next))
+		again, nextAgain := cdrTestCorrection(debit)
+		require.ErrorIs(t, testStore.CreateCdrCorrection(ctx, again, nextAgain), store.ErrAlreadyExists, "corrected once")
+		cdrs, err = testStore.ListCdrsForTransaction(ctx, cdrTestStation, "tx-1")
+		require.NoError(t, err)
+		require.Len(t, cdrs, 3, "the transaction reads what it wrote")
+		return credit, next
+	}
+
+	err := testStore.RunInTx(ctx, func(ctx context.Context) error {
+		write(ctx)
+		return errStopTx
+	})
+	require.ErrorIs(t, err, errStopTx)
+	assert.Equal(t, 2, countCdrs(t), "rolled back with the transaction")
+
+	var credit, next *store.Cdr
+	require.NoError(t, testStore.RunInTx(ctx, func(ctx context.Context) error {
+		credit, next = write(ctx)
+		return nil
+	}))
+	assert.Equal(t, 4, countCdrs(t))
+	for _, cdr := range []*store.Cdr{credit, next} {
+		got, err := testStore.LookupCdr(ctx, cdr.Id)
+		require.NoError(t, err)
+		assert.Equal(t, cdr, got)
+	}
+	requireNoOpenTransaction(t)
+
+	// outside of a transaction a correction is a transaction of its own
+	second := cdrTestCdr("tx-3")
+	require.NoError(t, testStore.CreateCdr(ctx, second))
+	credit, next = cdrTestCorrection(second)
+	next.OcpiId = "TAKEN"
+	require.ErrorIs(t, testStore.CreateCdrCorrection(ctx, credit, next), store.ErrAlreadyExists)
+	assert.Equal(t, 5, countCdrs(t), "no credit CDR without its debit CDR")
+	credit, next = cdrTestCorrection(second)
+	credit.CreditReferenceId = ptr("0193b2c6-0000-7000-8000-00000000dead")
+	require.ErrorIs(t, testStore.CreateCdrCorrection(ctx, credit, next), store.ErrNotFound)
+	assert.Equal(t, 5, countCdrs(t))
+	requireNoOpenTransaction(t)
+}
+
+// Of the callers that correct a CDR at the same time one wins: the others are told that
+// the CDR was corrected, and the transaction has one credit and one new debit CDR.
+func TestCdrCorrection_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+
+	const callers = 12
+	for round := 0; round < 5; round++ {
+		transactionId := "tx-" + string(rune('a'+round))
+		debit := cdrTestCdr(transactionId)
+		require.NoError(t, testStore.CreateCdr(ctx, debit))
+
+		var wg sync.WaitGroup
+		errs := make([]error, callers)
+		start := make(chan struct{})
+		for i := 0; i < callers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				credit, next := cdrTestCorrection(debit)
+				if i%3 == 0 {
+					// a third of the callers only take the CDR back
+					next = nil
+				}
+				// half of the callers write in a transaction of their own
+				if i%2 == 0 {
+					errs[i] = testStore.CreateCdrCorrection(ctx, credit, next)
+					return
+				}
+				errs[i] = testStore.RunInTx(ctx, func(ctx context.Context) error {
+					return testStore.CreateCdrCorrection(ctx, credit, next)
+				})
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		corrected := 0
+		for _, err := range errs {
+			if err == nil {
+				corrected++
+				continue
+			}
+			assert.ErrorIs(t, err, store.ErrAlreadyExists)
+		}
+		assert.Equal(t, 1, corrected, "round %d", round)
+		cdrs, err := testStore.ListCdrsForTransaction(ctx, cdrTestStation, transactionId)
+		require.NoError(t, err)
+		credits, debits := 0, 0
+		for _, cdr := range cdrs {
+			if cdr.FinancialType == store.CdrFinancialTypeCredit {
+				credits++
+			} else {
+				debits++
+			}
+		}
+		assert.Equal(t, 1, credits, "round %d", round)
+		assert.LessOrEqual(t, debits, 2, "round %d", round)
+		assert.Equal(t, len(cdrs), credits+debits)
 	}
 	requireNoOpenTransaction(t)
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/assets"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
@@ -20,6 +21,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
@@ -55,7 +57,8 @@ const (
 
 // Generator makes the CDR of an ended transaction: the debit CDR with revision 0, which
 // is stored once and never changed, with the cdr.created event in the same database
-// transaction.
+// transaction. It also corrects a CDR (Correct), which adds CDRs to those of the
+// transaction and changes none.
 //
 // A CDR belongs to the org of its transaction (store.Transaction.OrgId), which stays the
 // same when the charge station moves to another org; a transaction of the legacy org
@@ -109,6 +112,11 @@ type Generator struct {
 	// GenerateAtEnd makes no CDR: the Sweeper makes it once the delay has passed, with
 	// the meter values that came in until then.
 	FinalizeDelay time.Duration
+	// Tenants gives the parties of ad hoc payment of the tenant of a CDR that is
+	// corrected, for the cdr.corrected event. Nil: no tenant has such parties.
+	Tenants tariffs.TenantConfigs
+	// Clock gives the time of a correction. Nil is the real clock.
+	Clock clock.PassiveClock
 }
 
 var _ sessions.CdrGenerator = (*Generator)(nil)

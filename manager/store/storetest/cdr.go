@@ -619,6 +619,215 @@ func TestCdrStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 	})
 }
 
+// correctionOf returns the CDRs of a correction of the debit CDR as the store is given
+// them: the credit CDR, which takes the debit CDR back with its amounts negated, and a
+// new debit CDR of 1.10 without and 1.33 with VAT with the next revision.
+func correctionOf(debit *store.Cdr) (credit, next *store.Cdr) {
+	correction := &store.CdrCorrection{
+		Mode: "rerate", Reason: "the idle time was counted too early", Actor: "user:alice", OriginalCdrId: debit.Id,
+		At: cdrStart.Add(24 * time.Hour),
+	}
+	credit = testCdr(debit.StationKey, debit.TransactionId)
+	credit.Revision = debit.Revision
+	credit.FinancialType = store.CdrFinancialTypeCredit
+	credit.CreditReferenceId = ptr(debit.Id)
+	credit.TotalCost = money.Price{ExclVat: -debit.TotalCost.ExclVat, InclVat: -debit.TotalCost.InclVat}
+	credit.TotalEnergyCost = credit.TotalCost
+	credit.Correction = correction
+
+	next = testCdr(debit.StationKey, debit.TransactionId)
+	next.Revision = debit.Revision + 1
+	next.TotalCost = money.Price{ExclVat: 1_1000, InclVat: 1_3300}
+	next.TotalEnergyCost = next.TotalCost
+	next.Correction = correction
+	return credit, next
+}
+
+// TestCdrCorrection is the contract of CdrStore.CreateCdrCorrection. newStore returns an
+// empty store.
+func TestCdrCorrection(t *testing.T, newStore func(t *testing.T) store.Engine) {
+	ctx := context.Background()
+	cdrsOf := func(t *testing.T, s store.Engine, transactionId string) []*store.Cdr {
+		t.Helper()
+		cdrs, err := s.ListCdrsForTransaction(ctx, cdrStation, transactionId)
+		require.NoError(t, err)
+		return cdrs
+	}
+
+	t.Run("a correction stores a credit and a new debit CDR, and leaves the CDR that it corrects", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, fullCdr())
+		before := *debit
+		credit, next := correctionOf(debit)
+
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, next))
+
+		for _, cdr := range []*store.Cdr{credit, next} {
+			assert.Len(t, cdr.Id, 36, "the store sets the id")
+			assert.Equal(t, strings.ReplaceAll(cdr.Id, "-", ""), cdr.OcpiId)
+			assert.False(t, cdr.CreatedAt.IsZero())
+			got, err := s.LookupCdr(ctx, cdr.Id)
+			require.NoError(t, err)
+			assert.Equal(t, cdr, got, "a CDR of a correction is filled in as it is read back")
+		}
+		assert.NotEqual(t, credit.Id, next.Id)
+		assert.Equal(t, credit.CreatedAt, next.CreatedAt, "the two CDRs of a correction are made together")
+		assert.Equal(t, store.CdrFinancialTypeCredit, credit.FinancialType)
+		assert.Equal(t, &debit.Id, credit.CreditReferenceId)
+		assert.Equal(t, 0, credit.Revision)
+		assert.Equal(t, money.Price{ExclVat: -6_8000, InclVat: -8_2300}, credit.TotalCost)
+		assert.Equal(t, store.CdrFinancialTypeDebit, next.FinancialType)
+		assert.Nil(t, next.CreditReferenceId)
+		assert.Equal(t, 1, next.Revision)
+		assert.Equal(t, money.Price{ExclVat: 1_1000, InclVat: 1_3300}, next.TotalCost)
+		assert.Equal(t, "rerate", next.Correction.Mode)
+
+		assert.Equal(t, []string{debit.Id, credit.Id, next.Id}, cdrIds(cdrsOf(t, s, "tx-full")))
+		got, err := s.LookupCdr(ctx, debit.Id)
+		require.NoError(t, err)
+		requireSameCdr(t, &before, got)
+	})
+
+	t.Run("a correction that only takes back stores a credit CDR", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, testCdr(cdrStation, "tx-1"))
+		credit, _ := correctionOf(debit)
+		credit.Correction.Mode = "credit_only"
+
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, nil))
+
+		assert.Equal(t, []string{debit.Id, credit.Id}, cdrIds(cdrsOf(t, s, "tx-1")))
+		got, err := s.LookupCdr(ctx, credit.Id)
+		require.NoError(t, err)
+		assert.Equal(t, credit, got)
+	})
+
+	t.Run("the ids that are given are kept", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, testCdr(cdrStation, "tx-1"))
+		credit, next := correctionOf(debit)
+		credit.Id, credit.OcpiId = "0193B2C6-0000-7000-8000-0000000000C1", "CREDIT-1"
+		next.Id = "0193b2c6-0000-7000-8000-0000000000d1"
+
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, next))
+
+		assert.Equal(t, "0193b2c6-0000-7000-8000-0000000000c1", credit.Id, "in its canonical form")
+		assert.Equal(t, "CREDIT-1", credit.OcpiId)
+		assert.Equal(t, "0193b2c6-0000-7000-8000-0000000000d1", next.Id)
+		assert.Equal(t, "0193b2c60000700080000000000000d1", next.OcpiId, "the id without hyphens")
+	})
+
+	t.Run("a CDR is corrected once, and the new debit CDR can be corrected in its turn", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, testCdr(cdrStation, "tx-1"))
+		credit, next := correctionOf(debit)
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, next))
+
+		// the same CDR again, with and without a new debit CDR
+		again, nextAgain := correctionOf(debit)
+		given := *again
+		require.ErrorIs(t, s.CreateCdrCorrection(ctx, again, nextAgain), store.ErrAlreadyExists)
+		assert.Equal(t, &given, again, "a CDR that is refused is left as it was given")
+		assert.Empty(t, nextAgain.Id)
+		again, _ = correctionOf(debit)
+		require.ErrorIs(t, s.CreateCdrCorrection(ctx, again, nil), store.ErrAlreadyExists)
+		// also when the new debit CDR would have a revision that is free
+		again, nextAgain = correctionOf(debit)
+		again.Revision, nextAgain.Revision = 7, 8
+		require.ErrorIs(t, s.CreateCdrCorrection(ctx, again, nextAgain), store.ErrAlreadyExists)
+		assert.Equal(t, []string{debit.Id, credit.Id, next.Id}, cdrIds(cdrsOf(t, s, "tx-1")), "nothing was stored")
+
+		// the chain goes on with the new debit CDR
+		secondCredit, third := correctionOf(next)
+		require.NoError(t, s.CreateCdrCorrection(ctx, secondCredit, third))
+		assert.Equal(t, 1, secondCredit.Revision)
+		assert.Equal(t, 2, third.Revision)
+		assert.Equal(t, []string{debit.Id, credit.Id, next.Id, secondCredit.Id, third.Id}, cdrIds(cdrsOf(t, s, "tx-1")))
+	})
+
+	t.Run("both CDRs of a correction are stored, or neither", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, testCdr(cdrStation, "tx-1"))
+		taken := testCdr(cdrStation, "tx-other")
+		taken.OcpiId = "TAKEN"
+		createCdr(t, s, taken)
+		// a debit CDR with revision 1 that no correction made
+		stray := testCdr(cdrStation, "tx-2")
+		first := createCdr(t, s, testCdr(cdrStation, "tx-2"))
+		stray.Revision = 1
+		createCdr(t, s, stray)
+
+		for name, tc := range map[string]struct {
+			of     *store.Cdr
+			change func(credit, next *store.Cdr)
+			want   error
+		}{
+			"the OCPI id of the new debit CDR is taken": {debit, func(_, next *store.Cdr) { next.OcpiId = "TAKEN" }, store.ErrAlreadyExists},
+			"the id of the new debit CDR is taken":      {debit, func(_, next *store.Cdr) { next.Id = taken.Id }, store.ErrAlreadyExists},
+			"the two CDRs have one id":                  {debit, func(credit, next *store.Cdr) { credit.Id, next.Id = cdrOtherPlaceId, cdrOtherPlaceId }, store.ErrAlreadyExists},
+			"the two CDRs have one OCPI id":             {debit, func(credit, next *store.Cdr) { credit.OcpiId, next.OcpiId = "SAME", "SAME" }, store.ErrAlreadyExists},
+			"the transaction has the revision already":  {first, func(_, _ *store.Cdr) {}, store.ErrAlreadyExists},
+			"the id of the credit CDR is taken":         {debit, func(credit, _ *store.Cdr) { credit.Id = taken.Id }, store.ErrAlreadyExists},
+			"the CDR that is taken back does not exist": {debit, func(credit, _ *store.Cdr) { credit.CreditReferenceId = ptr("0193b2c6-0000-7000-8000-00000000dead") }, store.ErrNotFound},
+		} {
+			credit, next := correctionOf(tc.of)
+			tc.change(credit, next)
+			err := s.CreateCdrCorrection(ctx, credit, next)
+			require.ErrorIs(t, err, tc.want, name)
+			assert.Zero(t, credit.CreatedAt, name)
+			assert.Zero(t, next.CreatedAt, name)
+		}
+		assert.Equal(t, []string{debit.Id}, cdrIds(cdrsOf(t, s, "tx-1")), "no credit CDR without its debit CDR")
+		assert.Equal(t, []string{first.Id, stray.Id}, cdrIds(cdrsOf(t, s, "tx-2")))
+		listed, _, err := s.ListCdrs(ctx, store.CdrFilter{OrgIds: []string{orgA}, IncludeFree: true})
+		require.NoError(t, err)
+		assert.Len(t, listed, 4)
+
+		// what was refused can still be done
+		credit, next := correctionOf(debit)
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, next))
+		assert.Equal(t, []string{debit.Id, credit.Id, next.Id}, cdrIds(cdrsOf(t, s, "tx-1")))
+	})
+
+	t.Run("what is not a correction is refused", func(t *testing.T) {
+		s := newStore(t)
+		debit := createCdr(t, s, testCdr(cdrStation, "tx-1"))
+		for name, change := range map[string]func(credit, next *store.Cdr){
+			"a credit CDR that is a debit CDR": func(credit, _ *store.Cdr) {
+				credit.FinancialType, credit.CreditReferenceId = store.CdrFinancialTypeDebit, nil
+			},
+			"a credit CDR without a reference": func(credit, _ *store.Cdr) { credit.CreditReferenceId = nil },
+			"a new debit CDR that is a credit CDR": func(_, next *store.Cdr) {
+				next.FinancialType, next.CreditReferenceId = store.CdrFinancialTypeCredit, ptr(debit.Id)
+			},
+			"a new debit CDR of another transaction":    func(_, next *store.Cdr) { next.TransactionId = "tx-2" },
+			"a new debit CDR of another charge station": func(_, next *store.Cdr) { next.StationKey = cdrOtherStation },
+			"a new debit CDR of another org":            func(_, next *store.Cdr) { next.OrgId = orgB },
+			"a new debit CDR with the same revision":    func(_, next *store.Cdr) { next.Revision = 0 },
+			"a new debit CDR that skips a revision":     func(_, next *store.Cdr) { next.Revision = 2 },
+			"a credit CDR that the store cannot hold":   func(credit, _ *store.Cdr) { credit.Currency = "euro" },
+			"a debit CDR that the store cannot hold":    func(_, next *store.Cdr) { next.TotalCost.ExclVat = store.MaxCdrAmount },
+			"a credit CDR with an id that is no UUID":   func(credit, _ *store.Cdr) { credit.Id = "cdr-1" },
+			"a debit CDR with an id that is no UUID":    func(_, next *store.Cdr) { next.Id = "cdr-1" },
+		} {
+			credit, next := correctionOf(debit)
+			change(credit, next)
+			err := s.CreateCdrCorrection(ctx, credit, next)
+			require.Error(t, err, name)
+			assert.NotErrorIs(t, err, store.ErrAlreadyExists, name)
+			assert.NotErrorIs(t, err, store.ErrNotFound, name)
+		}
+		require.Error(t, s.CreateCdrCorrection(ctx, nil, nil))
+		assert.Equal(t, []string{debit.Id}, cdrIds(cdrsOf(t, s, "tx-1")), "nothing was stored")
+
+		// an org id in another spelling is the same org
+		credit, next := correctionOf(debit)
+		next.OrgId = strings.ToUpper(orgA)
+		require.NoError(t, s.CreateCdrCorrection(ctx, credit, next))
+		assert.Equal(t, orgA, next.OrgId)
+	})
+}
+
 // TestEndedTransactionsWithoutCdr is the contract of
 // TransactionStore.ListEndedTransactionsWithoutCdr. newStore returns an empty store.
 func TestEndedTransactionsWithoutCdr(t *testing.T, newStore func(t *testing.T) store.Engine) {

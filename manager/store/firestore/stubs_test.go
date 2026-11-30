@@ -387,6 +387,9 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListCdrsForTransaction(ctx, "cs001", "tx001")
 			return err
 		},
+		"CreateCdrCorrection": func() error {
+			return s.CreateCdrCorrection(ctx, &store.Cdr{}, nil)
+		},
 		"ListEndedTransactionsWithoutCdr": func() error {
 			_, err := s.ListEndedTransactionsWithoutCdr(ctx, time.Now(), 0, 10)
 			return err

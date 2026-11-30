@@ -159,6 +159,7 @@ func newFixture(t *testing.T) *fixture {
 		Tx:       f.events.Tx,
 		Events:   f.events.Events,
 		Currency: "EUR",
+		Clock:    clk,
 	}
 	return f
 }

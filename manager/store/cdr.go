@@ -212,6 +212,19 @@ type CdrStore interface {
 	// ordered by revision, the debit CDR of a revision before its credit CDR; none for a
 	// transaction without a CDR.
 	ListCdrsForTransaction(ctx context.Context, stationKey, transactionId string) ([]*Cdr, error)
+	// CreateCdrCorrection stores the CDRs of a correction together: the credit CDR, which
+	// takes a CDR back, and the new debit CDR of the transaction, which is nil for a
+	// correction that only takes back. Both are stored or neither, and each is filled in
+	// as CreateCdr does. The existing CDRs are not touched.
+	//
+	// What CheckCdrCorrection refuses is not stored. The errors are those of CreateCdr,
+	// for either of the two CDRs: one wrapping ErrAlreadyExists when the CDR that the
+	// credit CDR takes back has a credit CDR already (it was corrected before), or when
+	// the transaction has a debit CDR with the revision of the new one, and ErrNotFound
+	// when the CDR that the credit CDR takes back does not exist. A correction that is
+	// refused leaves a transaction of the caller usable, with nothing of the correction
+	// in it.
+	CreateCdrCorrection(ctx context.Context, credit *Cdr, debit *Cdr) error
 }
 
 // cdrCurrencyPattern is the same as for the cost of a transaction: three capital letters.
@@ -269,6 +282,36 @@ func CheckCdr(cdr *Cdr) error {
 				return fmt.Errorf("%s cost %s is not an amount between -%s and %s", name, amount, MaxCdrAmount, MaxCdrAmount)
 			}
 		}
+	}
+	return nil
+}
+
+// CheckCdrCorrection checks what CreateCdrCorrection is given: a credit CDR and, when the
+// correction charges again, a debit CDR of the same transaction and org with the revision
+// that follows that of the credit CDR, each of which CheckCdr accepts.
+func CheckCdrCorrection(credit, debit *Cdr) error {
+	if err := CheckCdr(credit); err != nil {
+		return fmt.Errorf("credit CDR: %w", err)
+	}
+	if credit.FinancialType != CdrFinancialTypeCredit {
+		return errors.New("the credit CDR of a correction is not a credit CDR")
+	}
+	if debit == nil {
+		return nil
+	}
+	if err := CheckCdr(debit); err != nil {
+		return fmt.Errorf("debit CDR: %w", err)
+	}
+	switch {
+	case debit.FinancialType != CdrFinancialTypeDebit:
+		return errors.New("the new debit CDR of a correction is not a debit CDR")
+	case debit.StationKey != credit.StationKey || debit.TransactionId != credit.TransactionId:
+		return errors.New("the CDRs of a correction are not of one transaction")
+	case uuid.MustParse(debit.OrgId) != uuid.MustParse(credit.OrgId):
+		return errors.New("the CDRs of a correction are not of one org")
+	case debit.Revision != credit.Revision+1:
+		return fmt.Errorf("the new debit CDR of a correction has revision %d, not %d, the one after the CDR that is taken back",
+			debit.Revision, credit.Revision+1)
 	}
 	return nil
 }

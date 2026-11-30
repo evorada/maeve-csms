@@ -25,26 +25,71 @@ func (s *Store) CreateCdr(ctx context.Context, cdr *store.Cdr) error {
 		return fmt.Errorf("create CDR: %w", err)
 	}
 	what := fmt.Sprintf("create the CDR of transaction %s/%s", cdr.StationKey, cdr.TransactionId)
-	params, err := cdrParams(cdr)
-	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
-	}
-
-	row, err := s.writeQueries(ctx).CreateCdr(ctx, params)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		// the insert does nothing when a unique key is taken (ON CONFLICT DO NOTHING)
-		return fmt.Errorf("%s: revision %d, %s: %w", what, cdr.Revision, cdr.FinancialType, store.ErrAlreadyExists)
-	case err != nil:
-		// a credit CDR for a CDR that does not exist
-		return assetWriteError(what, err)
-	}
-	stored, err := cdrFromRow(row)
+	stored, err := insertCdr(ctx, s.writeQueries(ctx), what, cdr)
 	if err != nil {
 		return err
 	}
 	*cdr = *stored
 	return nil
+}
+
+// CreateCdrCorrection inserts the credit CDR and the new debit CDR of a correction in a
+// transaction of their own, which is a savepoint inside a transaction of the caller: when
+// one of them is refused, by a unique key or by the database, neither is stored and the
+// transaction of the caller stays usable.
+func (s *Store) CreateCdrCorrection(ctx context.Context, credit, debit *store.Cdr) error {
+	if err := store.CheckCdrCorrection(credit, debit); err != nil {
+		return fmt.Errorf("create CDR correction: %w", err)
+	}
+	what := fmt.Sprintf("create the correction of the CDR of transaction %s/%s", credit.StationKey, credit.TransactionId)
+
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin transaction: %w", what, err)
+	}
+	defer rollback(ctx, tx)
+	q := New(tx)
+
+	storedCredit, err := insertCdr(ctx, q, what, credit)
+	if err != nil {
+		return err
+	}
+	var storedDebit *store.Cdr
+	if debit != nil {
+		if storedDebit, err = insertCdr(ctx, q, what, debit); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("%s: commit: %w", what, err)
+	}
+
+	*credit = *storedCredit
+	if debit != nil {
+		*debit = *storedDebit
+	}
+	return nil
+}
+
+// insertCdr inserts the CDR, which has been checked, and returns it as it is stored. It
+// returns an error wrapping store.ErrAlreadyExists when a unique key of the CDR is taken
+// (the statement then inserts nothing and does not fail), and store.ErrNotFound for a
+// credit CDR of a CDR that does not exist (which is a statement that fails).
+func insertCdr(ctx context.Context, q *Queries, what string, cdr *store.Cdr) (*store.Cdr, error) {
+	params, err := cdrParams(cdr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	row, err := q.CreateCdr(ctx, params)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// the insert does nothing when a unique key is taken (ON CONFLICT DO NOTHING)
+		return nil, fmt.Errorf("%s: revision %d, %s: %w", what, cdr.Revision, cdr.FinancialType, store.ErrAlreadyExists)
+	case err != nil:
+		// a credit CDR for a CDR that does not exist
+		return nil, assetWriteError(what, err)
+	}
+	return cdrFromRow(row)
 }
 
 func (s *Store) LookupCdr(ctx context.Context, cdrId string) (*store.Cdr, error) {
