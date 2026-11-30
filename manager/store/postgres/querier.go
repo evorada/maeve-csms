@@ -231,8 +231,9 @@ type Querier interface {
 	ListDisplayMessagesByPriority(ctx context.Context, arg ListDisplayMessagesByPriorityParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByState(ctx context.Context, arg ListDisplayMessagesByStateParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByStateAndPriority(ctx context.Context, arg ListDisplayMessagesByStateAndPriorityParams) ([]DisplayMessage, error)
-	// The ended transactions that have no CDR, the one that ended first first. The ids are
-	// ordered by their bytes, which is the same on every server.
+	// The ended transactions that have no CDR and get one, the one that ended first first: a
+	// transaction that is marked no_cdr (it had ended before CDRs were made) is left out. The
+	// ids are ordered by their bytes, which is the same on every server.
 	ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListEndedTransactionsWithoutCdrParams) ([]Transaction, error)
 	ListExpiredQueuedCommands(ctx context.Context, arg ListExpiredQueuedCommandsParams) ([]Command, error)
 	ListFirmwareUpdateRequests(ctx context.Context, arg ListFirmwareUpdateRequestsParams) ([]FirmwareUpdateRequest, error)

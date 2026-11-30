@@ -129,12 +129,14 @@ WHERE charge_station_id = $1
     AND (sqlc.narg('start_date')::timestamp IS NULL OR start_timestamp >= sqlc.narg('start_date')::timestamp)
     AND (sqlc.narg('end_date')::timestamp IS NULL OR start_timestamp <= sqlc.narg('end_date')::timestamp);
 
--- The ended transactions that have no CDR, the one that ended first first. The ids are
--- ordered by their bytes, which is the same on every server.
+-- The ended transactions that have no CDR and get one, the one that ended first first: a
+-- transaction that is marked no_cdr (it had ended before CDRs were made) is left out. The
+-- ids are ordered by their bytes, which is the same on every server.
 -- name: ListEndedTransactionsWithoutCdr :many
 SELECT t.* FROM transactions t
 WHERE t.stop_timestamp IS NOT NULL
     AND t.stop_timestamp < sqlc.arg('ended_before')
+    AND NOT t.no_cdr
     AND NOT EXISTS (SELECT 1 FROM cdrs c WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id)
 ORDER BY t.stop_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C"
 LIMIT sqlc.arg('row_limit') OFFSET sqlc.arg('row_offset');

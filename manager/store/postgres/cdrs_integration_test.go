@@ -36,7 +36,19 @@ func TestCdrCorrection(t *testing.T) {
 }
 
 func TestEndedTransactionsWithoutCdr(t *testing.T) {
-	storetest.TestEndedTransactionsWithoutCdr(t, emptyTestStore)
+	storetest.TestEndedTransactionsWithoutCdr(t, emptyTestStore, func(t *testing.T, _ store.Engine, chargeStationId, transactionId string) {
+		markNoCdr(t, chargeStationId, transactionId)
+	})
+}
+
+// markNoCdr marks a transaction as migration 000051 marks the transactions that have
+// ended when it runs: no CDR is made for it.
+func markNoCdr(t *testing.T, chargeStationId, transactionId string) {
+	t.Helper()
+	tag, err := testPool.Exec(context.Background(),
+		`UPDATE transactions SET no_cdr = true WHERE charge_station_id = $1 AND id = $2`, chargeStationId, transactionId)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
 }
 
 // cdrTestCdr is the first CDR of a transaction: 3.30 without and 3.99 with VAT.
@@ -534,6 +546,19 @@ func TestCdrCorrection_Concurrent(t *testing.T) {
 	requireNoOpenTransaction(t)
 }
 
+// insertCdr stores a CDR of the transaction tx-ended of the charge station k7f2.cs001 in
+// a database of a migration test: its id, its org, its OCPI id, its financial type, the
+// CDR that it takes back, and its total without and with VAT.
+const insertCdr = `INSERT INTO cdrs (id, org_id, ocpi_id, station_key, transaction_id, revision, financial_type, credit_reference_id,
+		start_date_time, end_date_time, auth_method, token, token_uid, currency, charging_periods, price_breakdown, rating_input,
+		total_energy_wh, total_time_s, total_charging_s, total_parking_s,
+		total_cost_excl_vat, total_cost_incl_vat, total_fixed_cost_excl_vat, total_fixed_cost_incl_vat,
+		total_energy_cost_excl_vat, total_energy_cost_incl_vat, total_time_cost_excl_vat, total_time_cost_incl_vat,
+		total_parking_cost_excl_vat, total_parking_cost_incl_vat)
+		VALUES ($1, $2, $3, 'k7f2.cs001', 'tx-ended', 0, $4, $5,
+		'2026-11-28 09:00:00Z', '2026-11-28 11:30:00Z', 'AUTH_REQUEST', '{"uid": "TAG1"}', 'TAG1', 'EUR', '[]', '{}', '{}',
+		11000, 9000, 3600, 5400, $6, $7, 0, 0, 3.3, 3.99, 0, 0, 2.5, 3.03)`
+
 // Migration 000050 creates the table of the CDRs; down drops it again. Both ways work
 // with rows there, and the transactions stay as they are.
 func TestMigration_CreateCdrs(t *testing.T) {
@@ -612,16 +637,6 @@ func TestMigration_CreateCdrs(t *testing.T) {
 		return transactions
 	}
 	wantKept := []string{"tx-ended 2026-11-28 11:30:00 connector 5400 7.0200 true", "tx-running running - - - -"}
-	insertCdr := `INSERT INTO cdrs (id, org_id, ocpi_id, station_key, transaction_id, revision, financial_type, credit_reference_id,
-		start_date_time, end_date_time, auth_method, token, token_uid, currency, charging_periods, price_breakdown, rating_input,
-		total_energy_wh, total_time_s, total_charging_s, total_parking_s,
-		total_cost_excl_vat, total_cost_incl_vat, total_fixed_cost_excl_vat, total_fixed_cost_incl_vat,
-		total_energy_cost_excl_vat, total_energy_cost_incl_vat, total_time_cost_excl_vat, total_time_cost_incl_vat,
-		total_parking_cost_excl_vat, total_parking_cost_incl_vat)
-		VALUES ($1, $2, $3, 'k7f2.cs001', 'tx-ended', 0, $4, $5,
-		'2026-11-28 09:00:00Z', '2026-11-28 11:30:00Z', 'AUTH_REQUEST', '{"uid": "TAG1"}', 'TAG1', 'EUR', '[]', '{}', '{}',
-		11000, 9000, 3600, 5400, $6, $7, 0, 0, 3.3, 3.99, 0, 0, 2.5, 3.03)`
-
 	// 1. before the migration: an ended transaction with its tariff, its analysis and its
 	// final cost, and a running one
 	migrateTo(t, migrationConnString, versionBefore)
@@ -687,4 +702,123 @@ func TestMigration_CreateCdrs(t *testing.T) {
 	if assert.Error(t, err) {
 		assert.Contains(t, err.Error(), "cdrs rows are immutable")
 	}
+}
+
+// Migration 000051 adds the mark of the transactions that get no CDR, and sets it for
+// the transactions that have ended when it runs. A transaction that runs then is not
+// marked, and neither is one that is stored later, whatever the time of its stop. The
+// CDRs that are there stay. Down drops the mark and nothing else.
+func TestMigration_AddTransactionNoCdr(t *testing.T) {
+	ctx := context.Background()
+
+	const (
+		versionBefore = 50
+		versionAfter  = 51
+		orgId         = "0193b2c4-0000-7000-8000-0000000000a1"
+		cdrId         = "0193b2c6-0000-7000-8000-0000000000c1"
+	)
+
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000051")
+
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, statement, args...)
+		require.NoError(t, err, statement)
+	}
+	list := func(query string) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, query)
+		require.NoError(t, err)
+		defer rows.Close()
+		result := []string{}
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			result = append(result, value)
+		}
+		require.NoError(t, rows.Err())
+		return result
+	}
+	// column returns the type of the column, whether it may be NULL, and its default
+	column := func() []string {
+		t.Helper()
+		return list(`SELECT data_type || ' ' || is_nullable || ' ' || COALESCE(column_default, '-')
+			FROM information_schema.columns WHERE table_name = 'transactions' AND column_name = 'no_cdr'`)
+	}
+	wantColumn := []string{"boolean NO false"}
+	marks := func() []string {
+		t.Helper()
+		return list(`SELECT id || ' ' || no_cdr::text FROM transactions ORDER BY id COLLATE "C"`)
+	}
+	// kept returns what the migration must leave as it is: the transactions with their
+	// stop, their meter stop and their cost, and the CDRs
+	kept := func() []string {
+		t.Helper()
+		return append(
+			list(`SELECT id || ' ' || COALESCE(stop_timestamp::text, 'running') || ' ' || COALESCE(meter_stop::text, '-') || ' ' ||
+			             COALESCE(cost_incl_vat::text, '-') FROM transactions ORDER BY id COLLATE "C"`),
+			list(`SELECT 'cdr ' || transaction_id || ' ' || total_cost_incl_vat::text FROM cdrs ORDER BY ocpi_id COLLATE "C"`)...)
+	}
+
+	// 1. before the migration: two ended transactions, one of them with a CDR (a database
+	// that made CDRs for the transactions of the past), and a running one
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, column())
+	exec(`INSERT INTO charge_stations (charge_station_id, security_profile, org_id) VALUES ('k7f2.cs001', 1, $1)`, orgId)
+	exec(`INSERT INTO transactions (id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp,
+	                                org_id, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at)
+	      VALUES ('tx-ended', 'k7f2.cs001', 'TAG1', 'ISO14443', 100000, 111000, '2026-11-28 09:00:00', '2026-11-28 11:30:00', $1,
+	              'EUR', 5.80, 7.02, true, '2026-11-28 11:30:03Z'),
+	             ('tx-old', 'k7f2.cs001', 'TAG1', 'ISO14443', 90000, 100000, '2026-11-27 09:00:00', '2026-11-27 10:00:00', $1,
+	              NULL, NULL, NULL, NULL, NULL),
+	             ('tx-running', 'k7f2.cs001', 'TAG2', 'ISO14443', 111000, NULL, '2026-11-28 12:00:00', NULL, $1,
+	              NULL, NULL, NULL, NULL, NULL)`, orgId)
+	exec(insertCdr, cdrId, orgId, "CDR-1", "DEBIT", nil, 5.80, 7.02)
+	wantKept := []string{
+		"tx-ended 2026-11-28 11:30:00 111000 7.0200", "tx-old 2026-11-27 10:00:00 100000 -", "tx-running running - -",
+		"cdr tx-ended 7.0200",
+	}
+	require.Equal(t, wantKept, kept())
+
+	// 2. up: the transactions that have ended are marked, with or without a CDR; the
+	// running one is not. Nothing else changes, and no CDR is deleted
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantColumn, column())
+	assert.Equal(t, []string{"tx-ended true", "tx-old true", "tx-running false"}, marks())
+	assert.Equal(t, wantKept, kept())
+
+	// 3. after the migration: the running transaction ends, with a stop that its charge
+	// station timed before the migration; a transaction is stored that the manager first
+	// hears of when it has ended, long ago; and a new one starts. None of them is marked
+	exec(`UPDATE transactions SET stop_timestamp = '2026-11-28 13:00:00', meter_stop = 115000 WHERE id = 'tx-running'`)
+	exec(`INSERT INTO transactions (id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, org_id)
+	      VALUES ('tx-late', 'k7f2.cs001', 'TAG3', 'ISO14443', NULL, 80000, NOW(), '2026-11-20 08:00:00', $1),
+	             ('tx-new', 'k7f2.cs001', 'TAG2', 'ISO14443', 115000, NULL, NOW(), NULL, $1)`, orgId)
+	wantMarks := []string{"tx-ended true", "tx-late false", "tx-new false", "tx-old true", "tx-running false"}
+	assert.Equal(t, wantMarks, marks())
+
+	// 4. up when the column is there already (a migration that is applied by hand): the
+	// transactions that have ended since are not marked
+	up, err := os.ReadFile("migrations/000051_add_transaction_no_cdr.up.sql")
+	require.NoError(t, err)
+	exec(string(up))
+	assert.Equal(t, wantColumn, column())
+	assert.Equal(t, wantMarks, marks())
+	wantKept = []string{
+		"tx-ended 2026-11-28 11:30:00 111000 7.0200", "tx-late 2026-11-20 08:00:00 80000 -", "tx-new running - -",
+		"tx-old 2026-11-27 10:00:00 100000 -", "tx-running 2026-11-28 13:00:00 115000 -",
+		"cdr tx-ended 7.0200",
+	}
+	require.Equal(t, wantKept, kept())
+
+	// 5. down: the mark goes, the transactions and the CDRs stay
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, column())
+	assert.Equal(t, wantKept, kept())
+
+	// 6. up again: the marks are made anew, for every transaction that has ended by now
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantColumn, column())
+	assert.Equal(t, []string{"tx-ended true", "tx-late true", "tx-new false", "tx-old true", "tx-running true"}, marks())
+	assert.Equal(t, wantKept, kept())
 }

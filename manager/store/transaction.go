@@ -69,6 +69,13 @@ type Transaction struct {
 	// for a transaction that was not rated, and written with
 	// TransactionStore.SetTransactionCost. Firestore does not store it.
 	Cost *TransactionCost `firestore:"-"`
+
+	// NoCdr marks a transaction that gets no CDR: it had already ended when the storage
+	// was upgraded to keep CDRs, and CDRs are made for the transactions that end after
+	// that. It is read-only: no method of the store sets it, and a transaction that is
+	// created does not have it. Only PostgreSQL marks transactions (when the column is
+	// added); Firestore does not store it.
+	NoCdr bool `firestore:"-"`
 }
 
 // MaxTransactionCost is the limit of the amounts of a TransactionCost, which must stay
@@ -281,9 +288,10 @@ type TransactionStore interface {
 	// ListEndedTransactionsWithoutCdr returns the transactions that ended before
 	// endedBefore and have no CDR (CdrStore), without their meter values, the one that
 	// ended first first (then by charge station and transaction id): at most limit of
-	// them, after the first offset. A transaction that was ended without a time (a store
-	// that keeps none, and no meter value to tell it from) is not listed: nothing says
-	// when its session was. Firestore returns ErrNotImplemented.
+	// them, after the first offset. A transaction that gets no CDR (Transaction.NoCdr) is
+	// not listed. A transaction that was ended without a time (a store that keeps none,
+	// and no meter value to tell it from) is not listed either: nothing says when its
+	// session was. Firestore returns ErrNotImplemented.
 	ListEndedTransactionsWithoutCdr(ctx context.Context, endedBefore time.Time, offset, limit int) ([]*Transaction, error)
 }
 

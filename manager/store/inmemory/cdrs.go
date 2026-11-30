@@ -341,7 +341,7 @@ func (s *Store) ListEndedTransactionsWithoutCdr(_ context.Context, endedBefore t
 	var matching []ended
 	for _, transaction := range s.transactions {
 		at, hasEnded := transactionEnd(transaction)
-		if !hasEnded || !at.Before(endedBefore) {
+		if !hasEnded || !at.Before(endedBefore) || transaction.NoCdr {
 			continue
 		}
 		if _, has := withCdr[cdrTransactionKey(transaction.ChargeStationId, transaction.TransactionId)]; has {
@@ -372,6 +372,22 @@ func (s *Store) ListEndedTransactionsWithoutCdr(_ context.Context, endedBefore t
 		transactions[i] = &summary
 	}
 	return transactions, nil
+}
+
+// MarkTransactionNoCdr marks a transaction as one that gets no CDR
+// (store.Transaction.NoCdr), as the upgrade of a PostgreSQL database marks the
+// transactions that have ended by then. This store is never upgraded, so nothing else
+// marks a transaction here: the method is for the tests of what reads the mark. A
+// transaction that does not exist is store.ErrNotFound.
+func (s *Store) MarkTransactionNoCdr(chargeStationId, transactionId string) error {
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return fmt.Errorf("transaction %s/%s: %w", chargeStationId, transactionId, store.ErrNotFound)
+	}
+	transaction.NoCdr = true
+	return nil
 }
 
 // transactionEnd returns when a transaction ended: its stored stop or, for a transaction

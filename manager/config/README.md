@@ -646,7 +646,7 @@ fails, that is logged and the transaction has no analysis. With Firestore no tra
 
 #### The CDR of a transaction
 
-Every transaction that has ended gets a charge detail record (CDR): what the session is charged, with where and
+Every transaction that ends gets a charge detail record (CDR): what the session is charged, with where and
 for whom it took place. A session without energy, or one that costs nothing, gets one too. A CDR is written once
 and never changed (the table refuses every update), and an event `cdr.created` is stored with it in the same
 database transaction. A CDR holds:
@@ -686,8 +686,20 @@ with a CDR than without one. A CDR that cannot be made then is logged, and the j
 `sweep_interval` it takes the ended transactions that have no CDR, the one that ended first first, at most 100
 in a run. A transaction whose CDR cannot be made is logged and tried again after `sweep_interval`, then after
 twice as long each time, an hour at most; the runs pass over it in the meantime, so the other transactions get
-their CDRs. With a `finalize_delay` every CDR is made by that job. When the manager first runs with CDRs, the job
-makes the CDRs of the ended transactions that the storage already has. With Firestore storage no CDRs are made.
+their CDRs. With a `finalize_delay` every CDR is made by that job. With Firestore storage no CDRs are made.
+
+CDRs are made for the transactions that end after the database was upgraded to keep CDRs. The transactions that
+had already ended at that moment get no CDR and no `cdr.created` event: the upgrade marks them (the column
+`no_cdr` of `transactions`, migration `000051`), the job passes over them, and a stop that a charge station sends
+once more for one of them makes no CDR either. What counts is the transaction as it was at the upgrade, not the
+time of its stop: a transaction that ran then, and one that the manager first hears of later, gets its CDR also
+when its charge station was offline and reports a stop from before the upgrade. A CDR that a transaction has
+already is kept. To give one of the marked transactions its CDR after all, clear its mark in the database; the job
+makes the CDR at its next run, with its event:
+
+```sql
+UPDATE transactions SET no_cdr = false WHERE charge_station_id = '<station key>' AND id = '<transaction id>';
+```
 
 The `cdr.created` event (subject `cpms.cdr.created.<org_id>`, resource `urn:cpms:<org_id>:cdr/<cdr_id>`):
 

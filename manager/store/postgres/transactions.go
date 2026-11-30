@@ -564,6 +564,7 @@ func transactionSummary(txn *Transaction) *store.Transaction {
 		TariffSource:      stringFromText(txn.TariffSource),
 		Analysis:          transactionAnalysis(txn),
 		Cost:              transactionCost(txn),
+		NoCdr:             txn.NoCdr,
 	}
 }
 

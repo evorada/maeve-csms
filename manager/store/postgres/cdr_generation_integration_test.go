@@ -25,9 +25,11 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/money"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	types201 "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
 )
 
 // The tests below make the CDRs of the transactions that the OCPP handlers record, with
@@ -551,4 +553,181 @@ func TestCdrGeneration_TransactionEvent(t *testing.T) {
 	assert.Equal(t, testOrgA, created[0].OrgId)
 	assert.Equal(t, cdr.Id, eventstest.Data[events.CdrCreatedData](t, created[0]).CdrId)
 	requireNoOpenTransaction(t)
+}
+
+// CDRs are made for the transactions that end after the upgrade of the database, and for
+// no other. A database of the version before, with transactions that have ended and one
+// that runs, is upgraded; then the manager runs on it:
+//
+//   - the transactions that had ended get no CDR and no cdr.created event: not from the
+//     job that makes the missing CDRs, and not when the charge station sends the stop
+//     once more;
+//   - the transaction that ran gets its CDR when it ends, also when its charge station
+//     (which was offline) times the stop before the upgrade;
+//   - a transaction that the manager first hears of with its stop gets its CDR too,
+//     however long ago the stop was;
+//   - a CDR that was made before the upgrade stays as it is;
+//   - a transaction whose mark is cleared by hand gets its CDR from the job.
+func TestCdrGeneration_OnlyAfterTheUpgrade(t *testing.T) {
+	ctx := context.Background()
+	const cdrId = "0193b2c6-0000-7000-8000-0000000000c1"
+	oldId, runningId, unknownId := ocpp16.ConvertToUUID(1), ocpp16.ConvertToUUID(2), ocpp16.ConvertToUUID(4242)
+
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_cdrs_after_upgrade")
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, statement, args...)
+		require.NoError(t, err, statement)
+	}
+	count := func() int {
+		t.Helper()
+		var cdrs int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM cdrs`).Scan(&cdrs))
+		return cdrs
+	}
+	marked := func(transactionId string) bool {
+		t.Helper()
+		var noCdr bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT no_cdr FROM transactions WHERE charge_station_id = $1 AND id = $2`,
+			cdrTestStation, transactionId).Scan(&noCdr))
+		return noCdr
+	}
+
+	// 1. before the upgrade: a transaction that has ended (10 kWh in an hour), one that has
+	// ended and has a CDR (a database that made CDRs for the transactions of the past), and
+	// one that runs
+	migrateTo(t, migrationConnString, 50)
+	exec(`INSERT INTO charge_stations (charge_station_id, security_profile, org_id) VALUES ($1, 1, $2)`, cdrTestStation, testOrgA)
+	exec(`INSERT INTO transactions (id, charge_station_id, token_uid, token_type, meter_start, meter_stop, energy_wh,
+	                                start_timestamp, stop_timestamp, org_id)
+	      VALUES ($2, $1, 'TAG1', 'ISO14443', 90000, 100000, 10000, '2026-11-27 09:00:00', '2026-11-27 10:00:00', $4),
+	             ('tx-ended', $1, 'TAG1', 'ISO14443', 100000, 111000, 11000, '2026-11-28 09:00:00', '2026-11-28 11:30:00', $4),
+	             ($3, $1, 'TAG2', 'ISO14443', 111000, NULL, NULL, '2026-11-28 12:00:00', NULL, $4)`,
+		cdrTestStation, oldId, runningId, testOrgA)
+	exec(`INSERT INTO transaction_meter_values (charge_station_id, transaction_id, timestamp, sampled_values)
+	      VALUES ($1, $2, '2026-11-27 09:00:00', '[{"value": 90000}]'),
+	             ($1, $2, '2026-11-27 10:00:00', '[{"value": 100000}]'),
+	             ($1, $3, '2026-11-28 12:00:00', '[{"value": 111000}]')`, cdrTestStation, oldId, runningId)
+	exec(insertCdr, cdrId, testOrgA, "CDR-1", "DEBIT", nil, 5.80, 7.02)
+
+	// 2. the upgrade, and the manager on the upgraded database: a session costs 0.25 per kWh
+	migrateUp(t, migrationConnString)
+	upgraded, err := postgres.NewStore(ctx, migrationConnString)
+	require.NoError(t, err)
+	defer upgraded.Close()
+	clk := clockTest.NewFakePassiveClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	evs := eventstest.New(upgraded, testOrgA, clk)
+	orgs := events.StaticOrgResolver{OrgId: testOrgA}
+	service := &sessions.Service{
+		Analyzer: &rating.Analyzer{
+			Transactions: upgraded, MeterValues: upgraded, Assets: upgraded, Registry: upgraded, Tariffs: upgraded,
+			Defaults: rating.DefaultIdleSettings(), Clock: clk,
+		},
+		Transactions: upgraded, MeterValues: upgraded, Tariffs: upgraded, Assets: upgraded, Registry: upgraded, Tx: upgraded,
+		Clock:    clk,
+		Fallback: &sessions.FallbackTariff{Currency: "EUR", PricePerKwh: 2500},
+	}
+	generator := &cdrs.Generator{
+		Sessions: service, Cdrs: upgraded, Tokens: upgraded, Groups: upgraded, Assets: upgraded, Registry: upgraded,
+		Commands: upgraded, Parties: assets.TenantParties{Tenants: upgraded}, Orgs: orgs,
+		Tx: evs.Tx, Events: evs.Events, Currency: "EUR",
+	}
+	service.Cdrs = generator
+	sweeper := &cdrs.Sweeper{Generator: generator, Transactions: upgraded, Clock: clk, Interval: time.Minute}
+	stop := ocpp16.StopTransactionHandler{
+		Clock: clk, TokenStore: upgraded, RegistryStore: upgraded, OrgResolver: orgs, TransactionStore: upgraded,
+		Tx: evs.Tx, Events: evs.Events, Analyzer: service.Analyzer, Sessions: service,
+	}
+	stopped := func(transactionId, meterStop int, at string) {
+		t.Helper()
+		_, err := stop.HandleCall(ctx, cdrTestStation, &types.StopTransactionJson{TransactionId: transactionId, MeterStop: meterStop, Timestamp: at})
+		require.NoError(t, err)
+	}
+	cdrsOf := func(transactionId string) []*store.Cdr {
+		t.Helper()
+		stored, err := upgraded.ListCdrsForTransaction(ctx, cdrTestStation, transactionId)
+		require.NoError(t, err)
+		return stored
+	}
+	sweep := func() {
+		t.Helper()
+		clk.SetTime(clk.Now().Add(time.Minute))
+		require.NoError(t, sweeper.Sweep(ctx))
+	}
+	assert.True(t, marked(oldId))
+	assert.True(t, marked("tx-ended"))
+	assert.False(t, marked(runningId))
+
+	// 3. the first runs of the job: nothing is made for the transactions of the past
+	sweep()
+	sweep()
+	assert.Equal(t, 1, count(), "the CDR that was there")
+	assert.Empty(t, evs.Take(t))
+	pending, err := upgraded.ListEndedTransactionsWithoutCdr(ctx, clk.Now(), 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+
+	// 4. neither when the charge station sends the stop of such a transaction once more,
+	// nor when its CDR is asked for; the CDR that was there is returned as it is
+	stopped(1, 100_000, "2026-11-27T10:00:00Z")
+	assert.Equal(t, []string{events.TypeSessionCompleted}, eventstest.Types(evs.Take(t)), "the stop is handled, without a CDR")
+	_, err = generator.GenerateForTransaction(ctx, cdrTestStation, oldId)
+	require.ErrorIs(t, err, cdrs.ErrNoCdr)
+	existing, err := generator.GenerateForTransaction(ctx, cdrTestStation, "tx-ended")
+	require.NoError(t, err)
+	assert.Equal(t, cdrId, existing.Id)
+	sweep()
+	assert.Empty(t, cdrsOf(oldId))
+	assert.Equal(t, 1, count())
+	assert.Empty(t, evs.Take(t))
+
+	// 5. the transaction that ran at the upgrade ends. Its charge station was offline and
+	// times the stop before the upgrade: the CDR is made at its end all the same
+	stopped(2, 115_000, "2026-11-28T13:00:00Z")
+	assert.False(t, marked(runningId))
+	ended := cdrsOf(runningId)
+	require.Len(t, ended, 1)
+	assert.Equal(t, time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC), ended[0].EndDateTime)
+	assert.Equal(t, int64(4000), ended[0].TotalEnergyWh)
+	assert.Equal(t, money.Price{ExclVat: 1_0000, InclVat: 1_0000}, ended[0].TotalCost)
+	assert.False(t, ended[0].Unpriced)
+	assert.Equal(t, testOrgA, ended[0].OrgId)
+	created := createdCdrEvents(t, evs)
+	require.Len(t, created, 1)
+	assert.Equal(t, runningId, eventstest.Data[events.CdrCreatedData](t, created[0]).TransactionId)
+
+	// 6. a stop of a transaction that the manager never saw, timed long before the
+	// upgrade: it cannot be rated at its end, and the job gives it its unpriced CDR
+	stopped(4242, 250_000, "2026-11-20T08:00:00Z")
+	assert.False(t, marked(unknownId))
+	assert.Empty(t, cdrsOf(unknownId))
+	sweep()
+	late := cdrsOf(unknownId)
+	require.Len(t, late, 1)
+	assert.True(t, late[0].Unpriced)
+	require.NotNil(t, late[0].Remark)
+	assert.Contains(t, *late[0].Remark, "not rated: the transaction ends before its start")
+	assert.Equal(t, time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC), late[0].EndDateTime)
+	assert.Len(t, createdCdrEvents(t, evs), 1)
+	assert.Equal(t, 3, count())
+
+	// 7. the later runs make nothing more
+	sweep()
+	sweep()
+	assert.Equal(t, 3, count())
+	assert.Empty(t, createdCdrEvents(t, evs))
+
+	// 8. an operator who wants the CDR of one of the transactions of the past clears its
+	// mark by hand: the job makes the CDR at its next run, with its event
+	exec(`UPDATE transactions SET no_cdr = false WHERE charge_station_id = $1 AND id = $2`, cdrTestStation, oldId)
+	sweep()
+	wanted := cdrsOf(oldId)
+	require.Len(t, wanted, 1)
+	assert.Equal(t, int64(10000), wanted[0].TotalEnergyWh)
+	assert.Equal(t, money.Price{ExclVat: 2_5000, InclVat: 2_5000}, wanted[0].TotalCost)
+	created = createdCdrEvents(t, evs)
+	require.Len(t, created, 1)
+	assert.Equal(t, oldId, eventstest.Data[events.CdrCreatedData](t, created[0]).TransactionId)
+	assert.Equal(t, 4, count())
+	assert.Equal(t, cdrId, cdrsOf("tx-ended")[0].Id, "the CDR that was there is as it was")
 }

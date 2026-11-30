@@ -779,8 +779,8 @@ func TestGenerateWithTheTariffVersionOfTheStart(t *testing.T) {
 }
 
 // A transaction whose record does not describe a session that can be rated gets a CDR
-// without costs, marked unpriced, that says why: every ended transaction has a CDR, which
-// a correction can put right. Nothing is tried again and again.
+// without costs, marked unpriced, that says why: every transaction that ends gets a CDR,
+// which a correction can put right. Nothing is tried again and again.
 func TestGenerateForATransactionThatCannotBeRated(t *testing.T) {
 	ctx := context.Background()
 

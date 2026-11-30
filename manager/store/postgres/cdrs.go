@@ -210,8 +210,8 @@ func (s *Store) ListCdrsForTransaction(ctx context.Context, stationKey, transact
 	return cdrs, nil
 }
 
-// ListEndedTransactionsWithoutCdr reads the ended transactions without a CDR, without
-// their meter values.
+// ListEndedTransactionsWithoutCdr reads the ended transactions without a CDR that get
+// one (not those marked no_cdr), without their meter values.
 func (s *Store) ListEndedTransactionsWithoutCdr(ctx context.Context, endedBefore time.Time, offset, limit int) ([]*store.Transaction, error) {
 	rowOffset, err := safeIntToInt32(max(offset, 0))
 	if err != nil {

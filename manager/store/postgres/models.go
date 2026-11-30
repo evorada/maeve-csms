@@ -654,6 +654,7 @@ type Transaction struct {
 	CostInclVat     pgtype.Numeric     `db:"cost_incl_vat" json:"cost_incl_vat"`
 	CostFinal       pgtype.Bool        `db:"cost_final" json:"cost_final"`
 	CostRatedAt     pgtype.Timestamptz `db:"cost_rated_at" json:"cost_rated_at"`
+	NoCdr           bool               `db:"no_cdr" json:"no_cdr"`
 }
 
 type TransactionMeterValue struct {

@@ -48,6 +48,11 @@ const (
 	RemarkNotRated = "not rated: "
 )
 
+// ErrNoCdr is the error of GenerateForTransaction for a transaction that gets no CDR
+// (store.Transaction.NoCdr): it had already ended when the storage was upgraded to keep
+// CDRs, and CDRs are made for the transactions that end after that.
+var ErrNoCdr = errors.New("no CDR is made for the transaction: it had ended before CDRs were made")
+
 // The token types of a CDR (OCPI TokenType).
 const (
 	tokenTypeAppUser = "APP_USER"
@@ -59,6 +64,13 @@ const (
 // is stored once and never changed, with the cdr.created event in the same database
 // transaction. It also corrects a CDR (Correct), which adds CDRs to those of the
 // transaction and changes none.
+//
+// CDRs are made for the transactions that end after the storage was upgraded to keep
+// CDRs. A transaction that had already ended then is marked (store.Transaction.NoCdr),
+// and the Generator makes no CDR and no event for it, whoever asks: the Sweeper, or the
+// session service when its charge station reports its stop once more. What decides is
+// that mark, not the time of the stop: a charge station that was offline may report,
+// after the upgrade, a stop from before it, and that transaction gets its CDR.
 //
 // A CDR belongs to the org of its transaction (store.Transaction.OrgId), which stays the
 // same when the charge station moves to another org; a transaction of the legacy org
@@ -127,7 +139,8 @@ var _ sessions.CdrGenerator = (*Generator)(nil)
 // and how long it was idle), so that the transaction and its CDR say the same.
 //
 // A transaction that does not exist is store.ErrNotFound, one that has not ended is
-// store.ErrInvalidState.
+// store.ErrInvalidState, and one that gets no CDR (store.Transaction.NoCdr) and has none
+// is ErrNoCdr: nothing is stored for it.
 func (g *Generator) GenerateForTransaction(ctx context.Context, stationKey, transactionId string) (cdr *store.Cdr, err error) {
 	what := fmt.Sprintf("generate the CDR of transaction %s/%s", stationKey, transactionId)
 	defer func() {
@@ -140,7 +153,7 @@ func (g *Generator) GenerateForTransaction(ctx context.Context, stationKey, tran
 	if err != nil || existing != nil {
 		return existing, wrap(what, err)
 	}
-	if err := g.analyse(ctx, stationKey, transactionId); err != nil {
+	if err := g.prepare(ctx, stationKey, transactionId); err != nil {
 		return nil, wrap(what, err)
 	}
 	final, err := g.Sessions.RateFinal(ctx, stationKey, transactionId)
@@ -154,7 +167,9 @@ func (g *Generator) GenerateForTransaction(ctx context.Context, stationKey, tran
 // GenerateAtEnd makes the CDR of a transaction that has just ended, for the session
 // service, which has worked out its final rating: nothing is rated twice. final is nil
 // for a transaction without a price, which the session service does not read: it is rated
-// here, for what happened in it. With a FinalizeDelay nothing is done.
+// here, for what happened in it. With a FinalizeDelay nothing is done, and nothing is
+// done for a transaction that gets no CDR (store.Transaction.NoCdr), whose stop its
+// charge station sent once more: that is not an error.
 //
 // It takes the time that ctx leaves it, and gives an error when that is not enough: the
 // Sweeper makes the CDR later.
@@ -179,6 +194,9 @@ func (g *Generator) GenerateAtEnd(ctx context.Context, stationKey, transactionId
 		}
 	}
 	_, err = g.generate(ctx, final)
+	if errors.Is(err, ErrNoCdr) {
+		return nil
+	}
 	return wrap(what, err)
 }
 
@@ -204,13 +222,11 @@ func (g *Generator) existing(ctx context.Context, stationKey, transactionId stri
 	return nil, nil
 }
 
-// analyse stores the analysis of an ended transaction that has none. A transaction that
-// cannot be analysed (it has no start) is left without one.
-func (g *Generator) analyse(ctx context.Context, stationKey, transactionId string) error {
-	analyzer := g.Sessions.Analyzer
-	if analyzer == nil {
-		return nil
-	}
+// prepare reads the transaction before its CDR is made. A transaction that gets no CDR
+// is refused (ErrNoCdr), before anything is worked out or stored for it. An ended
+// transaction that has no analysis gets it; one that cannot be analysed (it has no start)
+// is left without one.
+func (g *Generator) prepare(ctx context.Context, stationKey, transactionId string) error {
 	summary, err := g.Sessions.Transactions.FindTransactionSummary(ctx, stationKey, transactionId)
 	if err != nil {
 		return err
@@ -218,7 +234,11 @@ func (g *Generator) analyse(ctx context.Context, stationKey, transactionId strin
 	if summary == nil {
 		return store.ErrNotFound
 	}
-	if summary.Analysis != nil {
+	if summary.NoCdr {
+		return ErrNoCdr
+	}
+	analyzer := g.Sessions.Analyzer
+	if analyzer == nil || summary.Analysis != nil {
 		return nil
 	}
 	_, err = analyzer.AnalyseAndStore(ctx, stationKey, transactionId)
@@ -229,9 +249,14 @@ func (g *Generator) analyse(ctx context.Context, stationKey, transactionId strin
 	return err
 }
 
-// generate builds the CDR of a final rating and stores it with its event.
+// generate builds the CDR of a final rating and stores it with its event. A transaction
+// that gets no CDR is refused (ErrNoCdr): every CDR of an ended transaction is made
+// here, at its end and by the Sweeper alike, so no path makes one for it.
 func (g *Generator) generate(ctx context.Context, final *sessions.FinalRating) (*store.Cdr, error) {
 	tx := final.Transaction
+	if tx.NoCdr {
+		return nil, ErrNoCdr
+	}
 	orgId, err := g.orgId(ctx, tx)
 	if err != nil {
 		return nil, err

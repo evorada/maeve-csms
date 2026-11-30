@@ -830,7 +830,11 @@ func TestCdrCorrection(t *testing.T, newStore func(t *testing.T) store.Engine) {
 
 // TestEndedTransactionsWithoutCdr is the contract of
 // TransactionStore.ListEndedTransactionsWithoutCdr. newStore returns an empty store.
-func TestEndedTransactionsWithoutCdr(t *testing.T, newStore func(t *testing.T) store.Engine) {
+// markNoCdr marks a transaction of the store as one that gets no CDR
+// (store.Transaction.NoCdr), which no method of the store does: the upgrade of the
+// storage marks the transactions that have ended by then.
+func TestEndedTransactionsWithoutCdr(t *testing.T, newStore func(t *testing.T) store.Engine,
+	markNoCdr func(t *testing.T, s store.Engine, chargeStationId, transactionId string)) {
 	ctx := context.Background()
 	stop := func(minutes int) time.Time { return cdrStart.Add(time.Duration(minutes) * time.Minute) }
 	// started stores a transaction of the charge station that started an hour before the
@@ -929,6 +933,59 @@ func TestEndedTransactionsWithoutCdr(t *testing.T, newStore func(t *testing.T) s
 		assert.Equal(t, orgA, transactions[0].OrgId)
 		assert.Equal(t, ptr(stop(10)), transactions[0].StoppedAt)
 		assert.Equal(t, ptr("none"), transactions[0].TariffSource)
+	})
+
+	t.Run("a transaction that gets no CDR is not listed", func(t *testing.T) {
+		s := newStore(t)
+		registerStation(t, s, cdrStation, orgA)
+		registerStation(t, s, cdrOtherStation, orgB)
+		ended(t, s, cdrStation, "tx-old", stop(10))
+		ended(t, s, cdrStation, "tx-new", stop(20))
+		ended(t, s, cdrStation, "tx-newer", stop(30))
+		// the same id at another charge station is another transaction
+		ended(t, s, cdrOtherStation, "tx-old", stop(40))
+		noCdr := func(stationKey, transactionId string) bool {
+			t.Helper()
+			summary, err := s.FindTransactionSummary(ctx, stationKey, transactionId)
+			require.NoError(t, err)
+			require.NotNil(t, summary)
+			full, err := s.FindTransaction(ctx, stationKey, transactionId)
+			require.NoError(t, err)
+			require.NotNil(t, full)
+			assert.Equal(t, summary.NoCdr, full.NoCdr, "with and without the meter values")
+			return summary.NoCdr
+		}
+
+		// a transaction that the store is given is not marked, also once it has ended
+		for _, id := range []string{"tx-old", "tx-new", "tx-newer"} {
+			assert.False(t, noCdr(cdrStation, id), id)
+		}
+		assert.Len(t, list(t, s, stop(60), 0, 100), 4)
+
+		markNoCdr(t, s, cdrStation, "tx-old")
+
+		assert.True(t, noCdr(cdrStation, "tx-old"))
+		assert.False(t, noCdr(cdrStation, "tx-new"))
+		assert.False(t, noCdr(cdrOtherStation, "tx-old"))
+		rest := []string{cdrStation + "/tx-new", cdrStation + "/tx-newer", cdrOtherStation + "/tx-old"}
+		assert.Equal(t, rest, list(t, s, stop(60), 0, 100))
+		assert.Equal(t, rest[1:], list(t, s, stop(60), 1, 100), "the offset counts what is listed")
+		assert.Equal(t, rest[:1], list(t, s, stop(60), 0, 1))
+
+		// it stays marked, whatever is written to it afterwards: its stop that the charge
+		// station sends once more, its details, its analysis and its cost
+		at := stop(15)
+		require.NoError(t, s.EndTransaction(ctx, cdrStation, "tx-old", "TAG1", "ISO14443",
+			[]store.MeterValue{analysisMeterValue(at, 112_000)}, 2))
+		require.NoError(t, s.UpdateTransactionDetails(ctx, cdrStation, "tx-old", &store.TransactionDetails{StoppedAt: &at}))
+		require.NoError(t, s.SetTransactionAnalysis(ctx, cdrStation, "tx-old", store.TransactionAnalysis{AnalysedAt: stop(16)}))
+		require.NoError(t, s.SetTransactionCost(ctx, cdrStation, "tx-old", store.TransactionCost{Currency: "EUR", Final: true, RatedAt: stop(16)}))
+		assert.True(t, noCdr(cdrStation, "tx-old"))
+		assert.Equal(t, rest, list(t, s, stop(60), 0, 100))
+
+		// with a CDR of its own (one that was made before it was marked) it is as before
+		createCdr(t, s, testCdr(cdrStation, "tx-old"))
+		assert.Equal(t, rest, list(t, s, stop(60), 0, 100))
 	})
 
 	t.Run("no transaction", func(t *testing.T) {

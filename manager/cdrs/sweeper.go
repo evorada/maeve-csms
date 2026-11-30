@@ -40,6 +40,10 @@ const (
 // made with a delay (FinalizeDelay). It is a background job that one replica of the
 // manager runs at a time.
 //
+// It makes no CDR for a transaction that had already ended when the storage was upgraded
+// to keep CDRs (store.Transaction.NoCdr): the store does not list such a transaction,
+// and the Generator refuses it.
+//
 // A run takes the transactions that ended at least FinalizeDelay ago, the one that ended
 // first first, and makes the CDR of at most BatchSize of them. A transaction whose CDR
 // cannot be made is logged and left for a later run: after Interval the first time, and
@@ -154,6 +158,9 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 			case errors.Is(err, store.ErrNotImplemented):
 				s.logNoCdrs(err)
 				return nil
+			case errors.Is(err, ErrNoCdr):
+				// a transaction that gets no CDR, which was listed all the same (it was
+				// marked a moment ago): not a failure, and the next list leaves it out
 			case ctx.Err() != nil:
 				// the manager stops, or the job lost its lease: not a failure of the
 				// transaction

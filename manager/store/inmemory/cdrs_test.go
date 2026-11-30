@@ -31,7 +31,30 @@ func TestCdrCorrection(t *testing.T) {
 func TestEndedTransactionsWithoutCdr(t *testing.T) {
 	storetest.TestEndedTransactionsWithoutCdr(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})
+	}, func(t *testing.T, s store.Engine, chargeStationId, transactionId string) {
+		require.NoError(t, s.(*inmemory.Store).MarkTransactionNoCdr(chargeStationId, transactionId))
 	})
+}
+
+// Nothing marks a transaction of the in-memory store but MarkTransactionNoCdr, which is
+// for the tests: the store is never upgraded.
+func TestMarkTransactionNoCdr(t *testing.T) {
+	ctx := context.Background()
+	s := inmemory.NewStore(clock.RealClock{})
+	require.NoError(t, s.CreateTransaction(ctx, "cs001", "tx-1", "TAG1", "Central", nil, 0, false))
+	require.NoError(t, s.CreateTransaction(ctx, "cs001", "tx-2", "TAG1", "Central", nil, 0, false))
+
+	require.ErrorIs(t, s.MarkTransactionNoCdr("cs001", "tx-unknown"), store.ErrNotFound)
+	require.ErrorIs(t, s.MarkTransactionNoCdr("cs002", "tx-1"), store.ErrNotFound)
+	require.NoError(t, s.MarkTransactionNoCdr("cs001", "tx-1"))
+	require.NoError(t, s.MarkTransactionNoCdr("cs001", "tx-1"), "twice is the same")
+
+	marked, err := s.FindTransactionSummary(ctx, "cs001", "tx-1")
+	require.NoError(t, err)
+	assert.True(t, marked.NoCdr)
+	other, err := s.FindTransactionSummary(ctx, "cs001", "tx-2")
+	require.NoError(t, err)
+	assert.False(t, other.NoCdr)
 }
 
 // The in-memory store keeps no start and no stop of a transaction that its handler does

@@ -5,9 +5,14 @@
 // A CDR is what a session is charged by the operator of the charge station: the price
 // that the rating engine worked out with the tariff version of the session, with the
 // place, the token and that tariff version as they were when the CDR was made. Every
-// ended transaction gets one, also a session without energy or without a price. A CDR is
-// stored once (store.CdrStore) and never changed, and a cdr.created event is stored with
-// it.
+// transaction that ends gets one, also a session without energy or without a price. A CDR
+// is stored once (store.CdrStore) and never changed, and a cdr.created event is stored
+// with it.
+//
+// The transactions that had already ended when the storage was upgraded to keep CDRs get
+// none, and no event: the upgrade marks them (store.Transaction.NoCdr). A transaction
+// that ran at that time, or that the manager first hears of later, gets its CDR whatever
+// stop time its charge station reports.
 //
 // The Generator makes the CDR of a transaction. The session service calls it when it has
 // worked out the final cost of a transaction that has just ended (sessions.Service.End),
