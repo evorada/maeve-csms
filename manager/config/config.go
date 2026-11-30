@@ -78,8 +78,8 @@ type Config struct {
 	ChargeStationCertProviderService services.ChargeStationCertificateProvider
 	// Sessions works out what the transactions cost and stores it with them.
 	Sessions *sessions.Service
-	// CdrGenerator makes the CDR of a transaction when it has ended. It is nil when the
-	// storage has no CDR store (Firestore).
+	// CdrGenerator makes the CDR of a transaction when it has ended, and corrects the
+	// CDRs for the API. It is nil when the storage has no CDR store (Firestore).
 	CdrGenerator *cdrs.Generator
 	// CdrSweeper makes the CDRs of the ended transactions that have none. It is nil when
 	// CdrGenerator is.
@@ -504,8 +504,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// cost when it ends
 	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
 	// a transaction whose final cost was worked out gets its CDR, and a job makes the CDRs
-	// that are missing
-	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver)
+	// that are missing; the same generator corrects a CDR when the API asks for it
+	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver, c.TenantConfig)
 	if c.CdrGenerator != nil {
 		c.Sessions.Cdrs = c.CdrGenerator
 	}

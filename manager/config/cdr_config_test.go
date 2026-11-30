@@ -49,6 +49,9 @@ func TestConfigureCdr(t *testing.T) {
 		assert.Equal(t, assets.TenantParties{Tenants: settings.Storage}, generator.Parties)
 		assert.Same(t, settings.TenantResolver, generator.Orgs)
 		assert.Equal(t, settings.Events, generator.Events)
+		// for the corrections: the config of the tenants and the time
+		assert.Same(t, settings.TenantConfig, generator.Tenants)
+		assert.NotNil(t, generator.Clock)
 		// the session service has the CDR made when it has rated the end of a transaction
 		assert.Equal(t, sessions.CdrGenerator(generator), settings.Sessions.Cdrs)
 		h := ratedHandlersOf(t, settings)

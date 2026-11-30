@@ -115,8 +115,8 @@ exist (`404`). In "dev" mode with `mode = "multi"` set `[api.auth.dev] org_id` t
 default org is not a tenant, so the dev caller would reach nothing.
 
 While the platform has suspended a tenant (`mode = "multi"`), the operations that create or change what the
-tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write` or `cpms.tariff.write`
-that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
+tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write` or
+`cpms.cdr.write` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
 charge stations (`cpms.connector.command`) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
@@ -694,7 +694,7 @@ The `cdr.created` event (subject `cpms.cdr.created.<org_id>`, resource `urn:cpms
 | Field            | Description |
 |------------------|-------------|
 | `cdr_id`, `ocpi_id` | The id of the CDR and its OCPI id (the id without hyphens) |
-| `revision`, `financial_type`, `credit_reference_id` | 0, `DEBIT` and null for the CDR of an ended transaction |
+| `revision`, `financial_type`, `credit_reference_id` | 0, `DEBIT` and null for the CDR of an ended transaction; for the CDRs of a [correction](#correcting-a-cdr) see there |
 | `party_ref`, `country_code`, `party_id` | The party of the location, and its OCPI ids; null when they are not known |
 | `station_key`, `station_id`, `transaction_id` | The charge station and the id that the transaction is stored with |
 | `location_id`, `evse_uid` | The location and the EVSE of the asset model; null when they are not known |
@@ -709,6 +709,60 @@ The `cdr.created` event (subject `cpms.cdr.created.<org_id>`, resource `urn:cpms
 finalize_delay = "0s"
 sweep_interval = "1m"
 ```
+
+#### Correcting a CDR
+
+A CDR is never changed. `POST /api/v0/cdrs/{cdrId}/corrections` (permission `cpms.cdr.write`) corrects one by
+adding CDRs to those of its transaction:
+
+* a **credit CDR** (`financial_type` `CREDIT`), which takes the CDR back: a copy of it with every amount negated
+  (the stored amounts with the other sign, not the amounts of another rating), the same `revision`, and
+  `credit_reference_id` set to the CDR that it takes back;
+* unless the correction only takes back, a **new debit CDR** with the next `revision`, which charges the session
+  again. The place, the token and the meter of the session are those that the corrected CDR recorded.
+
+The `mode` of the request says how the session is charged again:
+
+| Mode          | The new debit CDR |
+|---------------|-------------------|
+| `rerate`      | The session is rated again from what the price of the CDR was worked out from, with the tariff version that the request names (`tariffId`, `tariffVersion`: a tariff of the org of the CDR, in any of its versions) and with the start of the idle time that it gives (`idleStartedAt`, a moment of the session, or `null` for a session that was never idle). Without a version it is the current version of the tariff, and without a tariff the tariff of the CDR. A CDR that was rated with `fallback_energy_price_per_kwh` is rated with that price as the CDR recorded it. A CDR without a price needs a tariff, and may get one in another currency; otherwise the tariff must have the currency of the CDR. The tariff source of the new CDR is `correction` when the tariff is not the one that the session started under |
+| `manual`      | The amounts without VAT of the parts of the price that `components` names (`flat`, `energy`, `time`, `parking`) are set; the other parts, and what the CDR says about how the session was charged (energy, minutes, steps, charging periods), stay. The amount with VAT of a part follows from the `vat` that is given, else from the VAT that the part had in the CDR (none when it cost nothing), and is rounded as the rating rounds. The total is the sum of the parts: a minimum or a maximum price of the tariff is not applied. An amount has no more decimals than `rounding_scale` |
+| `credit_only` | None: the session is not charged any more |
+
+Every correction needs a `reason` (at most 255 characters), which is recorded with who asked for it in the new
+CDRs (`correction`) and in the event; a `remark` replaces the remark of the CDR in the new CDRs. With
+`dryRun=true` the correction is worked out and answered (`200`), and nothing is stored: the CDRs of the answer
+have no id. A correction that is stored is answered with `201`, a request that breaks a rule with `422` and the
+fields that break it.
+
+A CDR is corrected once, at any time after it was made. A second correction of it, and a correction of a credit
+CDR, are answered with `409` (`already_corrected`, `not_a_debit`) and `currentCdrId`, the CDR of the transaction
+that can be corrected: its newest debit CDR. To undo a correction, correct that CDR (for example with `rerate` and
+the tariff version of the first CDR). After a `credit_only` correction the transaction has no CDR left that can be
+corrected.
+
+The CDRs of a correction belong to the org of the CDR that is corrected, also when its charge station has moved
+to another org since: only a caller that may reach that org can correct the CDR (anyone else gets `404`, as for a
+CDR that does not exist), and the events are emitted there. A correction is refused (`403`, `tenant_suspended`)
+while the tenant is suspended.
+
+The credit CDR, the new debit CDR, their events and the new cost of the transaction (the total of the new debit
+CDR, or zero) are stored in one database transaction, or not at all. The events are a `cdr.created` event for
+each new CDR (the credit CDR with its negative `total_cost` and its `credit_reference_id`), followed by
+`cdr.corrected` (subject `cpms.cdr.corrected.<org_id>`, resource `urn:cpms:<org_id>:cdr/<original_cdr_id>`):
+
+| Field            | Description |
+|------------------|-------------|
+| `original_cdr_id`, `credit_cdr_id`, `debit_cdr_id` | The CDR that was corrected, its credit CDR and the new debit CDR (null for `credit_only`) |
+| `station_key`, `station_id`, `transaction_id` | The charge station and the id that the transaction is stored with |
+| `currency`       | The currency of the new total (of the original one for `credit_only`) |
+| `original_total`, `new_total`, `delta` | The total of the corrected CDR, the total of the new debit CDR (zero without one) and the new total less the original one, each as `excl_vat` and `incl_vat`; `delta` is negative when the session got cheaper |
+| `mode`, `reason`, `actor` | `rerate`, `manual` or `credit_only`, the reason that was given and who asked for the correction |
+| `token`          | The token of the session as the CDR recorded it: `uid`, `type`, `contract_id`, `country_code` and `party_id` |
+| `adhoc`          | `true` when the session is one of ad hoc payment by that token: its type is `AD_HOC_USER`, or its issuer is one of the `adhoc_emsp_parties` of the tenant |
+
+The manager moves no money: a correction only writes CDRs and events, and a consumer of `cdr.corrected` decides
+what follows from it. With Firestore storage there are no CDRs, and the operation is answered with `501`.
 
 ### Root certificate provider
 

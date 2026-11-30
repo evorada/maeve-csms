@@ -74,6 +74,7 @@ the gateway and send appropriate responses.`,
 				Entitlements: settings.Entitlements,
 				Events:       settings.Events,
 				Commands:     settings.Commands,
+				Cdrs:         settings.CdrGenerator,
 			}))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, nil,
 			server.NewInternalHandler(server.InternalDeps{

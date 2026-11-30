@@ -15,4 +15,12 @@
 // background job that makes the CDRs of the ended transactions that have none: those
 // whose CDR could not be made at their end, and all of them when the CDRs are made with a
 // delay.
+//
+// A CDR that is wrong is corrected, not changed (Generator.Correct): a credit CDR takes
+// it back, with its amounts negated, and a new debit CDR charges the session again, rated
+// with another tariff version or another start of the idle time, or with amounts that are
+// set by hand. The CDRs of a transaction form a chain that their revisions and the
+// references of the credit CDRs tell. A cdr.corrected event is stored with the CDRs of a
+// correction. Nothing here moves money: what follows from a CDR or from a correction is
+// for whoever reads the events.
 package cdrs

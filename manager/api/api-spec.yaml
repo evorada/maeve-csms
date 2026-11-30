@@ -143,6 +143,8 @@ paths:
     $ref: 'paths/assets.yaml#/paths/~1evses~1{evseUid}~1connectors'
   /evses/{evseUid}/connectors/{connectorUid}:
     $ref: 'paths/assets.yaml#/paths/~1evses~1{evseUid}~1connectors~1{connectorUid}'
+  /cdrs/{cdrId}/corrections:
+    $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1{cdrId}~1corrections'
 components:
   securitySchemes:
     bearerAuth:
@@ -360,3 +362,37 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/RejectRequest'
     StationOnboarding:
       $ref: 'schemas/schemas.yaml#/components/schemas/StationOnboarding'
+    Price:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Price'
+    CdrFinancialType:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrFinancialType'
+    CdrToken:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrToken'
+    CdrLocation:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrLocation'
+    CdrDimension:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrDimension'
+    CdrChargingPeriod:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrChargingPeriod'
+    CdrTimeBreakdown:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrTimeBreakdown'
+    CdrEnergyBreakdown:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrEnergyBreakdown'
+    CdrPriceBreakdown:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrPriceBreakdown'
+    CdrCorrectionMode:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionMode'
+    CdrCorrection:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrection'
+    Cdr:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Cdr'
+    CdrManualComponent:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrManualComponent'
+    CdrManualComponents:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrManualComponents'
+    CdrCorrectionRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionRequest'
+    CdrCorrectionResult:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionResult'
+    CdrCorrectionConflict:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionConflict'

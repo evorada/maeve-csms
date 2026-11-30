@@ -28,12 +28,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/api"
+	"github.com/thoughtworks/maeve-csms/manager/assets"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -563,9 +567,27 @@ func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi 
 
 	domainEvents := &events.OutboxEmitter{Store: engine, Orgs: scoper.Resolver, Clock: c, Product: events.Product}
 	enforcer := &entitlements.Enforcer{Tenants: engine, Counter: engine, Mode: scoper.Mode}
-	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer))
+	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer),
+		api.WithCdrs(newCdrGenerator(engine, c, domainEvents, scoper)))
 	require.NoError(t, err)
 	return routerOf(t, srv, scoper, callerOf, middlewares...)
+}
+
+// newCdrGenerator creates what makes and corrects the CDRs, as the manager sets it up on
+// a storage engine that keeps CDRs.
+func newCdrGenerator(engine store.Engine, c clock.PassiveClock, domainEvents events.Emitter, scoper *tenancy.Scoper) *cdrs.Generator {
+	service := &sessions.Service{
+		Analyzer: &rating.Analyzer{
+			Transactions: engine, MeterValues: engine, Assets: engine, Registry: engine, Tariffs: engine,
+			Defaults: rating.DefaultIdleSettings(), Clock: c,
+		},
+		Transactions: engine, MeterValues: engine, Tariffs: engine, Assets: engine, Registry: engine, Tx: engine, Clock: c,
+	}
+	return &cdrs.Generator{
+		Sessions: service, Cdrs: engine, Tokens: engine, Groups: engine, Assets: engine, Registry: engine, Commands: engine,
+		Parties: assets.TenantParties{Tenants: engine}, Orgs: scoper.Resolver, Tx: engine, Events: domainEvents, Currency: "EUR",
+		Tenants: &tenancy.ConfigProvider{Resolver: scoper.Resolver}, Clock: c,
+	}
 }
 
 // routerOf mounts an API server as newRouter does.

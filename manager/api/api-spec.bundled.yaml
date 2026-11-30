@@ -5625,6 +5625,126 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /cdrs/{cdrId}/corrections:
+    post:
+      summary: Correct a CDR
+      description: |
+        Corrects a charge detail record (CDR) without changing it. A credit CDR takes the
+        CDR back: a copy of it with every amount negated, which refers to it
+        (`creditReferenceId`). Unless the correction only takes back, a new debit CDR with
+        the next `revision` charges the session again:
+
+        * `rerate` rates the session again from what the price of the CDR was worked out
+          from, with the tariff version that is named (`tariffId`, `tariffVersion`) and
+          the start of the idle time that is given (`idleStartedAt`, or `null` for a
+          session that was never idle). Without a version it is the current version of
+          the tariff, and without a tariff the tariff of the CDR. A CDR without a price
+          needs a tariff.
+        * `manual` sets the amount without VAT of the parts of the price that
+          `components` names; the other parts stay. The amount with VAT of a part follows
+          from the `vat` that is given, else from the VAT that the part had in the CDR.
+          The total is the sum of the parts: a minimum or a maximum price of the tariff
+          is not applied.
+        * `credit_only` makes no new debit CDR.
+
+        The CDRs of a correction belong to the org of the CDR that is corrected, also when
+        its charge station has moved to another org since. They are stored together, with
+        a `cdr.created` event for each and a `cdr.corrected` event, and the cost of the
+        transaction becomes the total of the new debit CDR (zero without one). Nothing
+        else follows from a correction: no money is moved.
+
+        A CDR is corrected once. To correct it again, or to undo the correction, correct
+        the new debit CDR: the answer to a second correction of a CDR names it
+        (`currentCdrId`).
+
+        With `dryRun=true` the correction is worked out and answered, and nothing is
+        stored: the CDRs of the answer have no `id`.
+      operationId: correctCdr
+      x-permission: cpms.cdr.write
+      parameters:
+        - name: cdrId
+          in: path
+          description: The id of the CDR to correct
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: dryRun
+          in: query
+          description: Work the correction out and store nothing
+          required: false
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CdrCorrectionRequest'
+      responses:
+        '200':
+          description: The correction as it would be stored (`dryRun=true`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CdrCorrectionResult'
+        '201':
+          description: The correction that was stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CdrCorrectionResult'
+        '400':
+          description: The body is not a JSON document of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown CDR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: |
+            The CDR cannot be corrected: it was corrected before (error
+            `already_corrected`), or it is a credit CDR (error `not_a_debit`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CdrCorrectionConflict'
+        '422':
+          description: Fields of the correction break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep CDRs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -8542,3 +8662,551 @@ components:
           format: uuid
           x-go-type: string
           description: The command that sends its new password (`/commands/{commandId}`)
+    Price:
+      type: object
+      description: An amount of money without and with VAT
+      required:
+        - exclVat
+        - inclVat
+      properties:
+        exclVat:
+          type: number
+          description: The amount without VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        inclVat:
+          type: number
+          description: The amount with VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    CdrFinancialType:
+      type: string
+      description: Whether a CDR charges a session (`DEBIT`) or takes a CDR back (`CREDIT`)
+      enum:
+        - DEBIT
+        - CREDIT
+      x-enum-varnames:
+        - CdrFinancialTypeDebit
+        - CdrFinancialTypeCredit
+    CdrToken:
+      type: object
+      description: The token of a session, as it was when the first CDR of the session was made
+      required:
+        - uid
+        - type
+        - contractId
+        - countryCode
+        - partyId
+      properties:
+        uid:
+          type: string
+        type:
+          type: string
+          description: The OCPI token type - AD_HOC_USER, APP_USER, OTHER or RFID
+        contractId:
+          type: string
+        countryCode:
+          type: string
+          description: The country code of the party that issued the token; empty for a token that is not stored
+        partyId:
+          type: string
+          description: The party id of the party that issued the token; empty for a token that is not stored
+        tokenGroupId:
+          type: string
+          description: The token group of the org that the token was in
+    CdrLocation:
+      type: object
+      description: |
+        Where a session took place, as it was when the first CDR of the session was made.
+        The fields of the EVSE and of the connector are empty when the asset model did not
+        have them
+      required:
+        - id
+        - address
+        - city
+        - country
+        - latitude
+        - longitude
+        - evseUid
+        - evseId
+        - connectorId
+        - connectorStandard
+        - connectorFormat
+        - connectorPowerType
+        - timeZone
+        - stationId
+      properties:
+        id:
+          type: string
+          description: The OCPI id of the location
+        name:
+          type: string
+        address:
+          type: string
+        city:
+          type: string
+        postalCode:
+          type: string
+        state:
+          type: string
+        country:
+          type: string
+          description: ISO 3166-1 alpha-3 code
+        latitude:
+          type: string
+        longitude:
+          type: string
+        evseUid:
+          type: string
+          description: The id of the EVSE in the asset model
+        evseId:
+          type: string
+          description: The eMI3 id of the EVSE
+        connectorId:
+          type: string
+          description: The OCPI id of the connector
+        connectorStandard:
+          type: string
+        connectorFormat:
+          type: string
+        connectorPowerType:
+          type: string
+        timeZone:
+          type: string
+          description: The IANA time zone of the location
+        stationId:
+          type: string
+          description: The id of the charge station without its org key
+        externalRefs:
+          type: array
+          description: The references of the location in other systems
+          items:
+            type: string
+    CdrDimension:
+      type: object
+      description: What was measured in a charging period (OCPI CdrDimension)
+      required:
+        - type
+        - volume
+      properties:
+        type:
+          type: string
+          description: ENERGY (kWh), TIME (hours of charging) or PARKING_TIME (hours plugged in without charging)
+        volume:
+          type: number
+          format: double
+    CdrChargingPeriod:
+      type: object
+      description: A part of a session during which the same prices applied (OCPI ChargingPeriod)
+      required:
+        - startDateTime
+        - dimensions
+      properties:
+        startDateTime:
+          type: string
+          format: date-time
+        dimensions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrDimension'
+        tariffId:
+          type: string
+          description: The tariff of the session; left out for a session without one
+    CdrTimeBreakdown:
+      type: object
+      description: How a time dimension of a session was charged - the charging time or the idle time
+      required:
+        - totalS
+        - graceS
+        - billableS
+        - stepSizeS
+        - steps
+        - minutes
+        - cost
+      properties:
+        totalS:
+          type: integer
+          format: int64
+          description: The time of the session in the state of the dimension, in seconds
+        graceS:
+          type: integer
+          format: int64
+          description: The part of it in the grace period, which is never charged
+        billableS:
+          type: integer
+          format: int64
+          description: The part of it after the grace period for which a price applied, before it was rounded up to steps
+        stepSizeS:
+          type: integer
+          format: int32
+          description: The step of the price component that applied last; 0 when nothing was charged
+        steps:
+          type: integer
+          format: int64
+          description: The number of steps that the charged time was rounded up to
+        minutes:
+          type: number
+          format: double
+          description: The time of the session in the state of the dimension, in minutes
+        cost:
+          $ref: '#/components/schemas/Price'
+    CdrEnergyBreakdown:
+      type: object
+      description: How the energy of a session was charged
+      required:
+        - wh
+        - billedWh
+        - cost
+      properties:
+        wh:
+          type: integer
+          format: int64
+          description: The energy of the session in Wh
+        billedWh:
+          type: integer
+          format: int64
+          description: The energy that was charged, rounded up to the step of the price component that applied last
+        cost:
+          $ref: '#/components/schemas/Price'
+    CdrPriceBreakdown:
+      type: object
+      description: |
+        The price of a session by its parts. Every part is rounded on its own; the total is
+        their sum, or the minimum or the maximum price of the tariff when the sum is below
+        or above it. In a CDR that a manual correction made, the quantities are those of
+        the CDR that was corrected and the amounts those that the correction set
+      required:
+        - flat
+        - energy
+        - time
+        - parking
+        - minPriceApplied
+        - maxPriceApplied
+        - total
+      properties:
+        flat:
+          $ref: '#/components/schemas/Price'
+        energy:
+          $ref: '#/components/schemas/CdrEnergyBreakdown'
+        time:
+          $ref: '#/components/schemas/CdrTimeBreakdown'
+        parking:
+          $ref: '#/components/schemas/CdrTimeBreakdown'
+        adjustment:
+          allOf:
+            - $ref: '#/components/schemas/Price'
+          description: What the minimum or the maximum price of the tariff added to the sum of the parts (negative for the maximum price); left out when neither applied
+        minPriceApplied:
+          type: boolean
+        maxPriceApplied:
+          type: boolean
+        total:
+          $ref: '#/components/schemas/Price'
+    CdrCorrectionMode:
+      type: string
+      description: |
+        How a CDR is corrected: `rerate` rates the session again, `manual` sets amounts of
+        its price by hand, `credit_only` takes the CDR back and charges nothing in its
+        place
+      enum:
+        - rerate
+        - manual
+        - credit_only
+      x-enum-varnames:
+        - CdrCorrectionModeRerate
+        - CdrCorrectionModeManual
+        - CdrCorrectionModeCreditOnly
+    CdrCorrection:
+      type: object
+      description: Why a CDR exists that is not the first of its transaction - it is the credit or the new debit CDR of a correction
+      required:
+        - mode
+        - reason
+        - actor
+        - originalCdrId
+        - at
+      properties:
+        mode:
+          $ref: '#/components/schemas/CdrCorrectionMode'
+        reason:
+          type: string
+        actor:
+          type: string
+          description: Who asked for the correction - the subject of the caller, followed by `;act=` and whoever acted as the subject when somebody did
+        originalCdrId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that was corrected
+        at:
+          type: string
+          format: date-time
+    Cdr:
+      type: object
+      description: |
+        A charge detail record: what an ended transaction is charged. A stored CDR never
+        changes. The first CDR of a transaction is its debit CDR with revision 0; a
+        correction adds a credit CDR, which takes a CDR back with its amounts negated, and
+        a new debit CDR with the next revision
+      required:
+        - orgId
+        - chargeStationId
+        - transactionId
+        - revision
+        - financialType
+        - startDateTime
+        - endDateTime
+        - authMethod
+        - token
+        - currency
+        - chargingPeriods
+        - priceBreakdown
+        - totalEnergyWh
+        - totalTimeS
+        - totalChargingS
+        - totalParkingS
+        - totalCost
+        - totalFixedCost
+        - totalEnergyCost
+        - totalTimeCost
+        - totalParkingCost
+        - unpriced
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the CDR; left out for a CDR that is not stored (a dry run)
+        ocpiId:
+          type: string
+          description: The OCPI id of the CDR; left out for a CDR that is not stored
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The org of the CDR - the org of its transaction, also after the charge station has moved to another org
+        partyRef:
+          type: string
+          description: The party of the org that the location of the session belongs to; left out when it is not known
+        countryCode:
+          type: string
+          description: The OCPI country code of that party
+        partyId:
+          type: string
+          description: The OCPI party id of that party
+        chargeStationId:
+          type: string
+          description: The charge station of the session
+        transactionId:
+          type: string
+          description: The id that the transaction is stored with
+        revision:
+          type: integer
+          description: 0 for the first debit CDR of a transaction, one more for each debit CDR that a correction makes; a credit CDR has the revision of the CDR that it takes back
+        financialType:
+          $ref: '#/components/schemas/CdrFinancialType'
+        creditReferenceId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that a credit CDR takes back; left out for a debit CDR
+        startDateTime:
+          type: string
+          format: date-time
+        endDateTime:
+          type: string
+          format: date-time
+        authMethod:
+          type: string
+          description: How the session was authorised (OCPI AuthMethod) - AUTH_REQUEST, COMMAND or WHITELIST
+        authorizationReference:
+          type: string
+        token:
+          $ref: '#/components/schemas/CdrToken'
+        location:
+          $ref: '#/components/schemas/CdrLocation'
+        locationId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The location of the session in the asset model
+        evseUid:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The EVSE of the session in the asset model
+        connectorUid:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The connector of the session in the asset model
+        meterId:
+          type: string
+          description: The serial number of the meter that the charge station reported
+        meterStartWh:
+          type: integer
+          format: int64
+        meterStopWh:
+          type: integer
+          format: int64
+        currency:
+          type: string
+          description: The currency of the amounts (ISO 4217)
+        tariffId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The tariff that the session was rated with; left out for a session without one
+        tariffVersion:
+          type: integer
+          description: The version of that tariff
+        tariffSource:
+          type: string
+          description: The rule that chose the tariff at the start of the session, or `correction` for a tariff that a correction named
+        chargingPeriods:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrChargingPeriod'
+        priceBreakdown:
+          $ref: '#/components/schemas/CdrPriceBreakdown'
+        totalEnergyWh:
+          type: integer
+          format: int64
+        totalTimeS:
+          type: integer
+          format: int64
+          description: The duration of the session in seconds
+        totalChargingS:
+          type: integer
+          format: int64
+          description: The part of the duration in which the session charged
+        totalParkingS:
+          type: integer
+          format: int64
+          description: The part of the duration after the session stopped charging
+        totalCost:
+          $ref: '#/components/schemas/Price'
+        totalFixedCost:
+          $ref: '#/components/schemas/Price'
+        totalEnergyCost:
+          $ref: '#/components/schemas/Price'
+        totalTimeCost:
+          $ref: '#/components/schemas/Price'
+        totalParkingCost:
+          $ref: '#/components/schemas/Price'
+        unpriced:
+          type: boolean
+          description: The costs of zero are not a price - the session had no tariff, or could not be rated
+        remark:
+          type: string
+        correction:
+          $ref: '#/components/schemas/CdrCorrection'
+        createdAt:
+          type: string
+          format: date-time
+          description: When the CDR was stored; left out for a CDR that is not stored
+    CdrManualComponent:
+      type: object
+      description: The amount of one part of a price that a manual correction sets
+      required:
+        - exclVat
+      properties:
+        exclVat:
+          type: number
+          minimum: 0
+          description: The amount without VAT, with no more decimals than the amounts of a rating have (2 unless the manager is set up otherwise)
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        vat:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: The VAT in percent that the amount with VAT is worked out with; when left out, the VAT that the part had in the CDR that is corrected (none when that part cost nothing)
+          x-go-type: money.Percent
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    CdrManualComponents:
+      type: object
+      description: (`manual`) The parts of the price that a manual correction sets, at least one - the start fee, the energy, the charging time and the parking time
+      properties:
+        flat:
+          $ref: '#/components/schemas/CdrManualComponent'
+        energy:
+          $ref: '#/components/schemas/CdrManualComponent'
+        time:
+          $ref: '#/components/schemas/CdrManualComponent'
+        parking:
+          $ref: '#/components/schemas/CdrManualComponent'
+    CdrCorrectionRequest:
+      type: object
+      description: How a CDR is corrected
+      required:
+        - mode
+        - reason
+      properties:
+        mode:
+          $ref: '#/components/schemas/CdrCorrectionMode'
+        reason:
+          type: string
+          maxLength: 255
+          description: Why the CDR is corrected; recorded in the new CDRs and in the `cdr.corrected` event
+        remark:
+          type: string
+          maxLength: 255
+          description: The remark of the new CDRs; when left out they keep the remark of the CDR that is corrected
+        tariffId:
+          type: string
+          description: (`rerate`) A tariff of the org of the CDR to rate the session with; when left out, the tariff of the CDR
+        tariffVersion:
+          type: integer
+          description: (`rerate`) The version of the tariff to rate with, also an old one; when left out, its current version
+        idleStartedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: (`rerate`) The start of the idle time of the session, a moment of the session, or `null` for a session that was never idle; when left out, the start that the CDR was rated with
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        components:
+          $ref: '#/components/schemas/CdrManualComponents'
+    CdrCorrectionResult:
+      type: object
+      description: A correction of a CDR
+      required:
+        - original
+        - credit
+        - debit
+        - delta
+      properties:
+        original:
+          $ref: '#/components/schemas/Cdr'
+        credit:
+          $ref: '#/components/schemas/Cdr'
+        debit:
+          allOf:
+            - $ref: '#/components/schemas/Cdr'
+          nullable: true
+          description: The new debit CDR; `null` for a correction that only takes back
+        delta:
+          $ref: '#/components/schemas/Price'
+    CdrCorrectionConflict:
+      type: object
+      description: Why a CDR cannot be corrected
+      required:
+        - status
+        - error
+      properties:
+        status:
+          type: string
+          description: The status description
+        error:
+          type: string
+          description: Starts with `already_corrected` for a CDR that was corrected before, and with `not_a_debit` for a credit CDR
+        currentCdrId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR of the transaction that can be corrected - its newest debit CDR; left out when the transaction has none, because its last correction only took back

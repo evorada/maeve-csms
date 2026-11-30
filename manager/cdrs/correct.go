@@ -473,14 +473,15 @@ func (g *Generator) rerated(ctx context.Context, original *store.Cdr, req Correc
 	if err != nil {
 		return nil, err
 	}
-	if err := checkNewTotal("mode", result.Breakdown.Total); err != nil {
+	if err := checkNewTotal("tariffId", result.Breakdown.Total); err != nil {
 		return nil, err
 	}
 
 	debit := nextDebit(original)
 	debit.Currency = version.Currency
 	debit.Tariff = version
-	debit.TariffId, debit.TariffVersion = nil, nil
+	// the price of the manager for sessions without a tariff has no tariff id, and neither
+	// has the CDR that was rated with it
 	if tariffId != "" {
 		versionNumber := version.Version
 		debit.TariffId, debit.TariffVersion = &tariffId, &versionNumber

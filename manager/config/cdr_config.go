@@ -73,11 +73,12 @@ func parseCdrConfig(cfg *CdrConfig, tariffService *TariffServiceConfig) (cdrSett
 	return settings, nil
 }
 
-// getCdrGenerator creates what makes the CDRs of the ended transactions, and the job that
-// makes those that are missing. Both are nil with Firestore storage, which has no CDR
-// store.
+// getCdrGenerator creates what makes the CDRs of the ended transactions and corrects them,
+// and the job that makes those that are missing. Both are nil with Firestore storage,
+// which has no CDR store. tenants gives the config of the tenant of a CDR that is
+// corrected.
 func getCdrGenerator(settings cdrSettings, storageType string, engine store.Engine, sessionService *sessions.Service,
-	domainEvents events.Emitter, orgs tenancy.StationOrgResolver) (*cdrs.Generator, *cdrs.Sweeper) {
+	domainEvents events.Emitter, orgs tenancy.StationOrgResolver, tenants *tenancy.ConfigProvider) (*cdrs.Generator, *cdrs.Sweeper) {
 	if storageType == "firestore" {
 		slog.Warn("no CDRs are generated: the firestore storage does not implement the CDR store")
 		return nil, nil
@@ -96,6 +97,8 @@ func getCdrGenerator(settings cdrSettings, storageType string, engine store.Engi
 		Events:        domainEvents,
 		Currency:      settings.currency,
 		FinalizeDelay: settings.finalizeDelay,
+		Tenants:       tenants,
+		Clock:         clock.RealClock{},
 	}
 	sweeper := &cdrs.Sweeper{
 		Generator:     generator,

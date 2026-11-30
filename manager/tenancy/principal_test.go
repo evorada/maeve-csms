@@ -55,7 +55,7 @@ func TestAllPermissionsAreDistinct(t *testing.T) {
 		assert.Falsef(t, seen[perm], "%s is listed twice", perm)
 		seen[perm] = true
 	}
-	assert.Len(t, tenancy.AllPermissions, 11)
+	assert.Len(t, tenancy.AllPermissions, 12)
 }
 
 func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testing.T) {

@@ -5,6 +5,7 @@ package cdrs_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -182,6 +183,8 @@ func TestCorrectByRatingWithAnotherTariffVersion(t *testing.T) {
 	assert.Equal(t, price(t, "3.30", "3.99"), debit.TotalCost)
 	assert.Equal(t, price(t, "3.30", "3.99"), debit.TotalEnergyCost)
 	assert.Equal(t, money.Price{}, debit.TotalParkingCost)
+	assert.Equal(t, money.Price{}, debit.TotalFixedCost)
+	assert.Equal(t, money.Price{}, debit.TotalTimeCost)
 	assert.Equal(t, price(t, "3.30", "3.99"), breakdown(t, debit).Total)
 	assert.Equal(t, rating.TimeBreakdown{TotalS: 6000, Minutes: 100}, breakdown(t, debit).Parking, "nothing of the idle time is charged")
 	assert.Equal(t, int64(11000), debit.TotalEnergyWh)
@@ -267,6 +270,102 @@ func TestCorrectByRatingWithAnotherTariffVersion(t *testing.T) {
 		Mode: "rerate", Reason: "the parking fee does not apply", Actor: "user:alice", Token: token,
 	}, eventstest.Data[events.CdrCorrectedData](t, emitted[2]))
 	assert.JSONEq(t, `{"excl_vat":-2.5,"incl_vat":-3.03}`, string(jsonField(t, emitted[2].Data, "delta")))
+}
+
+// A CDR with every part of a price: a start fee, energy, charging time and parking time,
+// and what a maximum price took off. The credit CDR has each of them with the other sign,
+// and a rerate gives the new debit CDR each of them anew.
+func TestCorrectACdrWithEveryPartOfAPrice(t *testing.T) {
+	f := newFixture(t)
+	vat := money.Percent(2100)
+	components := func(start, perKWh, perHour string) []store.PriceComponent {
+		return []store.PriceComponent{
+			{Type: store.PriceComponentFlat, Price: amount(t, start), Vat: &vat, StepSize: 1},
+			{Type: store.PriceComponentEnergy, Price: amount(t, perKWh), Vat: &vat, StepSize: 1},
+			{Type: store.PriceComponentTime, Price: amount(t, perHour), Vat: &vat, StepSize: 60},
+			{Type: store.PriceComponentParkingTime, Vat: &vat, StepSize: 900, GracePeriodS: ptr(int32(1800)), PricePerStep: ptr(amount(t, "0.50"))},
+		}
+	}
+	// start 1.00, energy 3.30, an hour of charging 2.00, parking 2.50: 8.80, held to 8.00
+	capped := &store.TariffVersion{Currency: "EUR", CreatedBy: "user:alice",
+		MaxPrice: &money.Price{ExclVat: amount(t, "8.00"), InclVat: amount(t, "9.68")},
+		Elements: []store.TariffElement{{PriceComponents: components("1.00", "0.30", "2.00")}}}
+	require.Empty(t, tariffs.Validate(capped))
+	tariff := f.tariff(t, "Every part", capped)
+	// its second version has no maximum price, and other prices for the start, the energy
+	// and the charging time
+	uncapped := &store.TariffVersion{Currency: "EUR", CreatedBy: "user:alice",
+		Elements: []store.TariffElement{{PriceComponents: components("1.50", "0.40", "3.00")}}}
+	require.Empty(t, tariffs.Validate(uncapped))
+	require.NoError(t, f.engine.AddTariffVersion(context.Background(), tariff.Id, 1, uncapped))
+	f.start(t, testStation, "tx-1", 1, tariff, 1)
+	f.readings(t, testStation, "tx-1", 30, 5500, 60, 11000, 90, 11000, 120, 11000)
+	f.stop(t, testStation, "tx-1", 160, 11000)
+	original := f.generate(t, testStation, "tx-1")
+	require.Equal(t, price(t, "8.00", "9.68"), original.TotalCost)
+	require.Equal(t, price(t, "1.00", "1.21"), original.TotalFixedCost)
+	require.Equal(t, price(t, "2.00", "2.42"), original.TotalTimeCost)
+	require.Equal(t, &money.Price{ExclVat: amount(t, "-0.80"), InclVat: amount(t, "-0.97")}, breakdown(t, original).Adjustment)
+
+	result := f.correct(t, cdrs.CorrectionRequest{CdrId: original.Id, Mode: cdrs.CorrectionRerate, Reason: "the new prices"})
+
+	credit, debit := result.Credit, result.Debit
+	assert.Equal(t, price(t, "-8.00", "-9.68"), credit.TotalCost)
+	assert.Equal(t, price(t, "-1.00", "-1.21"), credit.TotalFixedCost)
+	assert.Equal(t, price(t, "-3.30", "-3.99"), credit.TotalEnergyCost)
+	assert.Equal(t, price(t, "-2.00", "-2.42"), credit.TotalTimeCost)
+	assert.Equal(t, price(t, "-2.50", "-3.03"), credit.TotalParkingCost)
+	b := breakdown(t, credit)
+	assert.Equal(t, price(t, "-1.00", "-1.21"), b.Flat)
+	assert.Equal(t, price(t, "-3.30", "-3.99"), b.Energy.Cost)
+	assert.Equal(t, price(t, "-2.00", "-2.42"), b.Time.Cost)
+	assert.Equal(t, price(t, "-2.50", "-3.03"), b.Parking.Cost)
+	assert.Equal(t, &money.Price{ExclVat: amount(t, "0.80"), InclVat: amount(t, "0.97")}, b.Adjustment)
+	assert.True(t, b.MaxPriceApplied)
+	assert.Equal(t, price(t, "-8.00", "-9.68"), b.Total)
+	assert.Equal(t, int64(60), b.Time.Steps, "what happened is as it was")
+	// the CDR and its credit CDR add up to nothing, part by part
+	for name, parts := range map[string][2]money.Price{
+		"total": {original.TotalCost, credit.TotalCost}, "fixed": {original.TotalFixedCost, credit.TotalFixedCost},
+		"energy": {original.TotalEnergyCost, credit.TotalEnergyCost}, "time": {original.TotalTimeCost, credit.TotalTimeCost},
+		"parking": {original.TotalParkingCost, credit.TotalParkingCost},
+	} {
+		assert.Zero(t, parts[0].ExclVat+parts[1].ExclVat, name)
+		assert.Zero(t, parts[0].InclVat+parts[1].InclVat, name)
+	}
+
+	// rated again with the current version: 1.50 + 4.40 + 3.00 + 2.50, and no maximum
+	assert.Equal(t, ptr(2), debit.TariffVersion)
+	assert.Equal(t, price(t, "11.40", "13.80"), debit.TotalCost)
+	assert.Equal(t, price(t, "1.50", "1.82"), debit.TotalFixedCost)
+	assert.Equal(t, price(t, "4.40", "5.32"), debit.TotalEnergyCost)
+	assert.Equal(t, price(t, "3.00", "3.63"), debit.TotalTimeCost)
+	assert.Equal(t, price(t, "2.50", "3.03"), debit.TotalParkingCost)
+	assert.Nil(t, breakdown(t, debit).Adjustment)
+	assert.False(t, breakdown(t, debit).MaxPriceApplied)
+	assert.Equal(t, price(t, "3.40", "4.12"), result.Delta)
+}
+
+// A CDR with the last revision that there is cannot get a new debit CDR, not even to try
+// it: what the store would refuse is not answered as a correction.
+func TestCorrectACdrWithTheLastRevision(t *testing.T) {
+	ctx := context.Background()
+	f, original := workedExample(t)
+	last := *original
+	last.Id, last.OcpiId, last.TransactionId, last.Revision = "", "", "tx-last", math.MaxInt32
+	require.NoError(t, f.engine.CreateCdr(ctx, &last))
+
+	for _, dryRun := range []bool{true, false} {
+		result, err := f.generator.Correct(ctx, cdrs.CorrectionRequest{CdrId: last.Id, Mode: cdrs.CorrectionManual, Reason: "one more",
+			Parking: &cdrs.ManualComponent{}, DryRun: dryRun})
+		require.ErrorContains(t, err, "is not a revision number")
+		assert.Nil(t, result)
+	}
+	assert.Len(t, f.cdrsOf(t, testStation, "tx-last"), 1)
+	assert.Empty(t, f.events.Take(t))
+	// it can still be taken back
+	result := f.correct(t, cdrs.CorrectionRequest{CdrId: last.Id, Mode: cdrs.CorrectionCreditOnly, Reason: "taken back"})
+	assert.Equal(t, math.MaxInt32, result.Credit.Revision)
 }
 
 // The start of the idle time of a session can be put right: the session is rated again
@@ -423,6 +522,8 @@ func TestCorrectByRatingWithAnotherTariff(t *testing.T) {
 		assert.Equal(t, &other.Id, debit.TariffId, "the id of the tariff as it is stored")
 		assert.Equal(t, ptr(2), debit.TariffVersion)
 		assert.Equal(t, price(t, "4.40", "4.40"), debit.TotalCost)
+		assert.Equal(t, price(t, "4.40", "4.40"), debit.TotalEnergyCost)
+		assert.Equal(t, money.Price{}, debit.TotalParkingCost)
 		assert.Equal(t, ptr(cdrs.TariffSourceCorrection), debit.TariffSource, "no rule of the start of the session chose this tariff")
 		assert.Equal(t, other.Id, periods(t, debit)[0].TariffId)
 		assert.Equal(t, ptr("connector"), result.Credit.TariffSource)
@@ -466,6 +567,21 @@ func TestCorrectByRatingWithAnotherTariff(t *testing.T) {
 		invalid := f.refused(t, cdrs.CorrectionRequest{CdrId: original.Id, Mode: cdrs.CorrectionRerate, Reason: "the wrong tariff", TariffId: &other.Id})
 
 		assert.Equal(t, cdrs.ValidationErrors{{Field: "tariffId", Reason: "the tariff is in SEK, the CDR in EUR"}}, invalid)
+	})
+
+	t.Run("a tariff with a price that the cost of a transaction cannot hold", func(t *testing.T) {
+		f, original := workedExample(t)
+		// 11 kWh at this price is the limit of a cost, to the cent
+		absurd := f.tariff(t, "Absurd", energyVersion(t, "9090909.0909"))
+		require.NoError(t, f.engine.AddTariffVersion(context.Background(), absurd.Id, 1, energyVersion(t, "9090909.09")))
+
+		invalid := f.refused(t, cdrs.CorrectionRequest{CdrId: original.Id, Mode: cdrs.CorrectionRerate, Reason: "the wrong tariff", TariffId: &absurd.Id, TariffVersion: ptr(1)})
+
+		assert.Equal(t, cdrs.ValidationErrors{{Field: "tariffId", Reason: "the new total 100000000.0000 is not an amount from 0 to below 100000000.0000"}}, invalid)
+		assert.Len(t, f.cdrsOf(t, testStation, "tx-1"), 1)
+		// a cent less is a cost
+		result := f.correct(t, cdrs.CorrectionRequest{CdrId: original.Id, Mode: cdrs.CorrectionRerate, Reason: "the wrong tariff", TariffId: &absurd.Id})
+		assert.Equal(t, price(t, "99999999.99", "99999999.99"), result.Debit.TotalCost)
 	})
 
 	t.Run("the tariff of the CDR is gone", func(t *testing.T) {
@@ -693,8 +809,12 @@ func TestCorrectByHand(t *testing.T) {
 				Flat:   &cdrs.ManualComponent{ExclVat: store.MaxTransactionCost - 100},
 				Energy: &cdrs.ManualComponent{ExclVat: store.MaxTransactionCost - 100},
 			}, []string{"components"}},
+			// with the energy of 3.30 and the parking of 2.50 of the CDR
+			"a total at the limit": {cdrs.CorrectionRequest{
+				Flat: &cdrs.ManualComponent{ExclVat: store.MaxTransactionCost - amount(t, "5.80"), Vat: ptr(money.Percent(0))},
+			}, []string{"components"}},
 			"a total with VAT that is too high": {cdrs.CorrectionRequest{
-				Flat: &cdrs.ManualComponent{ExclVat: store.MaxTransactionCost - 100, Vat: ptr(money.Percent(100_00))},
+				Flat: &cdrs.ManualComponent{ExclVat: store.MaxTransactionCost / 2, Vat: ptr(money.Percent(100_00))},
 			}, []string{"components"}},
 		} {
 			tc.req.CdrId, tc.req.Mode, tc.req.Reason = original.Id, cdrs.CorrectionManual, "agreed with the driver"

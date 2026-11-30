@@ -259,6 +259,7 @@ var wantPermissions = map[string]string{
 	"POST /evses/{evseUid}/connectors":                  tenancy.PermStationWrite,
 	"PUT /evses/{evseUid}/connectors/{connectorUid}":    tenancy.PermStationWrite,
 	"DELETE /evses/{evseUid}/connectors/{connectorUid}": tenancy.PermStationWrite,
+	"POST /cdrs/{cdrId}/corrections":                    tenancy.PermCdrWrite,
 	"POST /register":                                    tenancy.PermOcpiConnection,
 	"GET /token":                                        tenancy.PermTokenRead,
 	"POST /token":                                       tenancy.PermTokenWrite,
@@ -795,6 +796,7 @@ var refusedForSuspendedTenant = []string{
 	"POST /evses/{evseUid}/connectors",
 	"PUT /evses/{evseUid}/connectors/{connectorUid}",
 	"DELETE /evses/{evseUid}/connectors/{connectorUid}",
+	"POST /cdrs/{cdrId}/corrections",
 	"POST /token",
 	"DELETE /token/{tokenUid}",
 }
@@ -828,6 +830,10 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 	for operation, body := range asset.bodies() {
 		bodies[operation] = body
 	}
+	// a CDR of A, and a correction of it
+	cdr := m.cdrOf(t, stationOfA, "tx-1")
+	assetPaths[correctCdrOperation] = correctionPath(cdr.Id)
+	bodies[correctCdrOperation] = `{"mode":"credit_only","reason":"charged by mistake"}`
 
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
@@ -895,6 +901,9 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 		locations, _, err := m.engine.ListAssetLocations(ctx, store.AssetLocationFilter{OrgIds: []string{orgA}})
 		require.NoError(t, err)
 		assert.Len(t, locations, 1, "no location was created")
+		cdrs, err := m.engine.ListCdrsForTransaction(ctx, stationOfA, "tx-1")
+		require.NoError(t, err)
+		assert.Len(t, cdrs, 1, "no CDR was corrected")
 	})
 
 	t.Run("reading through the operations of the manager", func(t *testing.T) {

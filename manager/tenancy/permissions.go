@@ -11,6 +11,10 @@ const (
 	PermSessionRead      = "cpms.session.read"
 	PermTokenRead        = "cpms.token.read"  // #nosec G101 -- the name of a permission, not a credential
 	PermTokenWrite       = "cpms.token.write" // #nosec G101 -- the name of a permission, not a credential
+	// PermCdrWrite covers the corrections of the CDRs: taking a CDR back and charging
+	// its session again. It is not PermTariffWrite: who sets the prices need not be who
+	// corrects what was charged.
+	PermCdrWrite = "cpms.cdr.write"
 	// PermCertificateWrite covers the certificate table, which is shared by all orgs.
 	PermCertificateWrite = "cpms.certificate.write"
 	// PermTenantManage covers the control plane: creating, suspending and configuring
@@ -29,6 +33,7 @@ var AllPermissions = []string{
 	PermConnectorCommand,
 	PermTariffWrite,
 	PermSessionRead,
+	PermCdrWrite,
 	PermTokenRead,
 	PermTokenWrite,
 	PermCertificateWrite,
@@ -45,6 +50,7 @@ var AllPermissions = []string{
 var WritePermissions = map[string]bool{
 	PermStationWrite: true,
 	PermTariffWrite:  true,
+	PermCdrWrite:     true,
 	PermTokenWrite:   true,
 }
 
