@@ -6495,7 +6495,7 @@ components:
         averagePowerW:
           type: number
           format: double
-          description: Average power in W over the intervals between two meter readings in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
+          description: Average power in W over the intervals between two changes of the energy register in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
         tariffId:
           type: string
           description: The tariff that the transaction is charged with, chosen when it started. Null for a transaction without a tariff
@@ -6572,7 +6572,7 @@ components:
         averagePowerW:
           type: number
           format: double
-          description: Average power in W over the intervals between two meter readings in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
+          description: Average power in W over the intervals between two changes of the energy register in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
         tariffId:
           type: string
           description: The tariff that the transaction is charged with, chosen when it started. Null for a transaction without a tariff

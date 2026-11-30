@@ -174,6 +174,18 @@ func TestAnalyseAndStore(t *testing.T) {
 			session: []float64{0, 0, 70, 10, 100, 10},
 			want:    store.TransactionAnalysis{IdleStartedAt: ptr(minute(70)), IdleS: 1800, ChargingS: 4200, AveragePowerW: ptr(8571.4)},
 		},
+		"a charger of 3.6 kW under a register that moves in steps of 100 Wh": {
+			// read every minute: the average is that of the charger, not the 6 kW of a
+			// minute with a step
+			session: []float64{0, 0, 1, 0, 2, 0.1, 3, 0.1, 4, 0.2, 5, 0.3, 6, 0.3, 7, 0.4, 8, 0.4, 9, 0.5, 10, 0.6},
+			want:    store.TransactionAnalysis{IdleStartedAt: ptr(minute(10)), IdleS: 0, ChargingS: 600, AveragePowerW: ptr(3600.0)},
+		},
+		"a pause in the middle": {
+			// the pause is neither idle time nor left out of the average: 22 kWh in the four
+			// hours that the transaction counts as charging
+			session: []float64{0, 0, 60, 11, 120, 11, 180, 11, 240, 22, 300, 22},
+			want:    store.TransactionAnalysis{IdleStartedAt: ptr(minute(240)), IdleS: 3600, ChargingS: 14_400, AveragePowerW: ptr(5500.0)},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newAnalysisFixture(t)

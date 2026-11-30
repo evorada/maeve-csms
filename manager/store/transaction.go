@@ -111,9 +111,10 @@ type TransactionAnalysis struct {
 	IdleS int64
 	// ChargingS is the rest of the transaction in seconds: its duration less IdleS.
 	ChargingS int64
-	// AveragePowerW is the average power in W over the intervals between two readings in
-	// which the transaction drew more than the minimum charging power: 0 when there was
-	// no such interval, nil when there were no two readings. PostgreSQL keeps one decimal.
+	// AveragePowerW is the average power in W over the intervals between two changes of
+	// the energy register in which the transaction drew more than the minimum charging
+	// power: 0 when there was no such interval, nil when there were no two readings.
+	// PostgreSQL keeps one decimal.
 	AveragePowerW *float64
 	// AnalysedAt is when this was worked out. Both times are read back in UTC.
 	AnalysedAt time.Time

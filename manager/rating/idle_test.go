@@ -4,6 +4,7 @@ package rating_test
 
 import (
 	"math"
+	"sort"
 	"testing"
 	"time"
 
@@ -262,12 +263,42 @@ func TestAveragePowerW(t *testing.T) {
 		},
 		"no interval above the minimum power": {readings(0, 0, 60, 0.1, 120, 0.2), ptr(0.0)},
 		"readings in any order":               {readings(60, 11, 0, 0, 120, 11), ptr(11_000.0)},
-		"a register that went back":           {readings(0, 0, 60, 11, 90, 5, 150, 16), ptr(11_000.0)},
-		"readings of the same moment":         {readings(0, 0, 60, 11, 60, 11, 60, 11.5), ptr(11_000.0)},
-		// between every two readings: the minutes without a step are not counted, so a
-		// charger of 3.6 kW under a register with steps of 100 Wh shows the power of a step
-		"a register that moves in steps counts only the intervals with a step": {
-			readings(0, 0, 1, 0, 2, 0.1, 3, 0.1, 4, 0.2, 5, 0.3), ptr(6000.0),
+		// the reading that fell back is passed over: the register counted 16 kWh in two
+		// hours and a half
+		"a register that went back":   {readings(0, 0, 60, 11, 90, 5, 150, 16), ptr(6400.0)},
+		"readings of the same moment": {readings(0, 0, 60, 11, 60, 11, 60, 11.5), ptr(11_000.0)},
+		// the half kWh between the two readings of minute 60 took no time: it is in no
+		// interval, and the next interval starts from the higher of the two
+		"a change between two readings of the same moment is not measured": {
+			readings(0, 0, 60, 11, 60, 11.5, 120, 22.5), ptr(11_000.0),
+		},
+		// from one change of the register to the next: a charger of 3.6 kW under a register
+		// with steps of 100 Wh, read every minute, shows 3.6 kW, and not the 6 kW of a
+		// minute with a step
+		"a register that moves in steps is measured from step to step": {
+			readings(0, 0, 1, 0, 2, 0.1, 3, 0.1, 4, 0.2, 5, 0.3), ptr(3600.0),
+		},
+		"a register that moves in steps, for ten minutes": {
+			readings(0, 0, 1, 0, 2, 0.1, 3, 0.1, 4, 0.2, 5, 0.3, 6, 0.3, 7, 0.4, 8, 0.4, 9, 0.5, 10, 0.6), ptr(3600.0),
+		},
+		// the readings before the first change are time of its interval (1 kWh in half an
+		// hour, then 1 kWh in ten minutes); those after the last change are in none
+		"readings without a change at the start and at the end": {
+			readings(0, 0, 10, 0, 20, 0, 30, 1, 40, 2, 50, 2, 60, 2), ptr(3000.0),
+		},
+		"a single change": {readings(0, 0, 20, 0, 40, 2, 60, 2), ptr(3000.0)},
+		"a single change at the minimum power": {
+			readingsWh(0, 0, 30, 0, 60, 200, 90, 200), ptr(0.0),
+		},
+		"no change at all": {readings(0, 5, 30, 5, 60, 5), ptr(0.0)},
+		// a pause is time of the interval that the next change ends: 11 kWh in the three
+		// hours from minute 60
+		"a pause counts while its interval is above the minimum power": {
+			readings(0, 0, 60, 11, 120, 11, 180, 11, 240, 22), ptr(5500.0),
+		},
+		// 1 kWh in the ten hours from minute 60 is 100 W
+		"a pause whose interval is not above the minimum power is left out": {
+			readingsWh(0, 0, 60, 11_000, 360, 11_000, 660, 12_000, 720, 23_000), ptr(11_000.0),
 		},
 		"one reading": {readings(0, 0), nil},
 		"no reading":  {nil, nil},
@@ -281,6 +312,84 @@ func TestAveragePowerW(t *testing.T) {
 			require.NotNil(t, got)
 			assert.InDelta(t, *tc.want, *got, 1e-6)
 		})
+	}
+}
+
+// betweenEveryTwoReadings is the average power as it was measured before: over the
+// intervals between two readings that follow each other in which the power was above
+// minW. It shows where the average between energy changes is the same, and where not.
+func betweenEveryTwoReadings(points []rating.EnergyPoint, minW float64) float64 {
+	sorted := append([]rating.EnergyPoint(nil), points...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].At.Before(sorted[j].At) })
+	var wh, hours float64
+	for i := 1; i < len(sorted); i++ {
+		h := sorted[i].At.Sub(sorted[i-1].At).Hours()
+		if h <= 0 {
+			continue
+		}
+		if delta := sorted[i].RegisterWh - sorted[i-1].RegisterWh; delta/h > minW {
+			wh += delta
+			hours += h
+		}
+	}
+	if hours == 0 {
+		return 0
+	}
+	return wh / hours
+}
+
+// Under a register that moves with every reading, the intervals between its changes are
+// the intervals between its readings, and the average power is what it was before. The
+// readings without a change at the end of a session change nothing either.
+func TestAveragePowerWOfARegisterThatMovesWithEveryReading(t *testing.T) {
+	everyMinute := []rating.EnergyPoint{}
+	for m := 0; m <= 60; m++ {
+		// 11 kW, read to the Wh
+		everyMinute = append(everyMinute, rating.EnergyPoint{At: minute(float64(m)), RegisterWh: registerBaseWh + math.Round(float64(m)*11_000/60)})
+	}
+	for name, tc := range map[string]struct {
+		points []rating.EnergyPoint
+		want   float64
+	}{
+		"one power":          {readings(0, 0, 15, 2.75, 30, 5.5, 45, 8.25, 60, 11), 11_000},
+		"a power that falls": {readings(0, 0, 10, 1.8, 20, 3.6, 30, 5.3, 40, 6.5, 50, 7.2, 60, 7.5), 7500},
+		"an interval that is not above the minimum": {readingsWh(0, 0, 30, 5500, 60, 5550, 90, 11_050), 11_000},
+		"a trickle at the end":                      {readingsWh(0, 0, 30, 5500, 60, 11_000, 90, 11_040, 120, 11_080), 11_000},
+		"readings in any order":                     {readings(45, 8.25, 0, 0, 60, 11, 15, 2.75, 30, 5.5), 11_000},
+		"parked at the end":                         {readings(0, 0, 30, 5.5, 60, 11, 90, 11, 120, 11), 11_000},
+		"read every minute, to the Wh":              {everyMinute, 11_000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := rating.AveragePowerW(tc.points, 200)
+			require.NotNil(t, got)
+			assert.InDelta(t, tc.want, *got, 1e-6)
+			assert.InDelta(t, betweenEveryTwoReadings(tc.points, 200), *got, 1e-6, "as it was before")
+		})
+	}
+}
+
+// A charger of 3.6 kW under a register that moves in steps of 100 Wh, read every minute
+// for an hour: the average power is 3.6 kW. Between every two readings it was 6 kW, the
+// power of a minute with a step. However many minutes of the hour are read, the average
+// is never above the power of the charger.
+func TestAveragePowerWUnderARegisterThatMovesInSteps(t *testing.T) {
+	var points []rating.EnergyPoint
+	for m := 0; m <= 60; m++ {
+		// 60 Wh a minute, of which the register shows the whole hundreds
+		shown := math.Floor(float64(m)*60/100) * 100
+		points = append(points, rating.EnergyPoint{At: minute(float64(m)), RegisterWh: registerBaseWh + shown})
+	}
+
+	got := rating.AveragePowerW(points, 200)
+
+	require.NotNil(t, got)
+	assert.InDelta(t, 3600.0, *got, 1e-6)
+	assert.InDelta(t, 6000.0, betweenEveryTwoReadings(points, 200), 1e-6, "as it was before")
+	for n := 3; n <= len(points); n++ {
+		part := rating.AveragePowerW(points[:n], 200)
+		require.NotNil(t, part)
+		assert.LessOrEqual(t, *part, 3600.0+1e-6, "the first %d readings", n)
+		assert.GreaterOrEqual(t, *part, 3000.0-1e-6, "the first %d readings", n)
 	}
 }
 

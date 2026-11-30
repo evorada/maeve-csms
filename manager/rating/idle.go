@@ -119,18 +119,11 @@ func DetectIdle(points []EnergyPoint, start time.Time, stop *time.Time, now time
 	threshold := s.chargingThresholdW(maxPowerW)
 
 	var chargingEnd *time.Time
-	prev := readings[0]
-	for _, p := range readings[1:] {
-		if p.RegisterWh <= prev.RegisterWh {
-			// no energy since prev: the power is measured up to the next reading that
-			// has some
-			continue
-		}
-		if hours := p.At.Sub(prev.At).Hours(); hours > 0 && (p.RegisterWh-prev.RegisterWh)/hours >= threshold {
-			at := p.At
+	for _, change := range energyChanges(readings) {
+		if change.powerW() >= threshold {
+			at := change.end
 			chargingEnd = &at
 		}
-		prev = p
 	}
 
 	idleStart := start
@@ -154,14 +147,60 @@ func DetectIdle(points []EnergyPoint, start time.Time, stop *time.Time, now time
 	return IdleResult{IdleStartedAt: &idleStart, Idle: idle}
 }
 
-// AveragePowerW returns the average power in W of the intervals between two readings
-// that follow each other in time in which the power was above minW: the energy of those
-// intervals divided by their time. It is 0 when there is no such interval, and nil when
-// there are no two readings to measure between. The readings may come in any order.
+// energyChange is an interval between two readings of the energy register that differ:
+// from a reading to the next one that is higher.
+type energyChange struct {
+	// end is the time of the higher reading, which ends the interval
+	end time.Time
+	// wh is the energy of the interval and hours its length; both are above 0
+	wh, hours float64
+}
+
+// powerW returns the power of the interval in W.
+func (c energyChange) powerW() float64 {
+	return c.wh / c.hours
+}
+
+// energyChanges returns the intervals between the changes of the energy register that
+// the readings show, which are in the order of their time. A reading that is not higher
+// than the one before it ends no interval: it is passed over, and the next higher
+// reading is compared with the last one that was. The time in which the register did
+// not move is so part of the interval that the next higher reading ends, and the
+// readings without a change at the end belong to no interval. Two readings of the same
+// moment have no interval between them.
+func energyChanges(readings []EnergyPoint) []energyChange {
+	var changes []energyChange
+	// last is the index of the reading that the next interval starts from: the first
+	// reading, then each reading that is higher than it
+	last := 0
+	for i := 1; i < len(readings); i++ {
+		prev, p := readings[last], readings[i]
+		if p.RegisterWh <= prev.RegisterWh {
+			// no energy since prev: the power is measured up to the next reading that
+			// has some
+			continue
+		}
+		if hours := p.At.Sub(prev.At).Hours(); hours > 0 {
+			changes = append(changes, energyChange{end: p.At, wh: p.RegisterWh - prev.RegisterWh, hours: hours})
+		}
+		last = i
+	}
+	return changes
+}
+
+// AveragePowerW returns the average power in W of a session while it charged: the energy
+// divided by the time of the intervals between two changes of the energy register in
+// which the power was above minW. The intervals are those that DetectIdle measures the
+// power in: from a reading to the next one that is higher. It is 0 when there is no such
+// interval, and nil when there are no two readings to measure between. The readings may
+// come in any order.
 //
-// Unlike DetectIdle it measures between every two readings, also when the register did
-// not move: under a register that moves in coarse steps it counts only the intervals
-// with a step.
+// A reading at which the register did not move ends no interval, so a charger of 3.6 kW
+// under a register that moves in steps of 100 Wh, read every minute, shows 3.6 kW, and
+// not the 6 kW of the minutes with a step. For the same reason a pause in which nothing
+// is drawn is time of the interval that the next higher reading ends: it lowers the
+// average as long as the power of that interval stays above minW, and is left out, with
+// the energy of that interval, when it does not.
 func AveragePowerW(points []EnergyPoint, minW float64) *float64 {
 	if len(points) < 2 {
 		return nil
@@ -171,14 +210,10 @@ func AveragePowerW(points []EnergyPoint, minW float64) *float64 {
 	sortPoints(readings)
 
 	var wh, hours float64
-	for i := 1; i < len(readings); i++ {
-		h := readings[i].At.Sub(readings[i-1].At).Hours()
-		if h <= 0 {
-			continue
-		}
-		if delta := readings[i].RegisterWh - readings[i-1].RegisterWh; delta/h > minW {
-			wh += delta
-			hours += h
+	for _, change := range energyChanges(readings) {
+		if change.powerW() > minW {
+			wh += change.wh
+			hours += change.hours
 		}
 	}
 	average := 0.0
@@ -194,6 +229,9 @@ func AveragePowerW(points []EnergyPoint, minW float64) *float64 {
 // After that it is true when the power between the two newest readings is at most
 // s.ChargingPowerShare of maxPowerW, the highest power of the connector in W (0 when it
 // is not known: only a session that draws nothing is parked then).
+//
+// It measures between the two newest readings, whether the register moved or not: under
+// a register that moves in coarse steps it says parked between two steps.
 func IsParkingNow(points []EnergyPoint, start, now time.Time, maxPowerW float64, s IdleSettings) bool {
 	if now.Sub(start) < s.FreshSession {
 		return false

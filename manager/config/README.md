@@ -617,8 +617,11 @@ least the higher of `min_charging_power_w` and `charging_power_share` of the hig
 it is idle from the end of the last such interval to its stop. A transaction that never charged is idle from its
 start. The highest power of the connector is the `max_electric_power` of the connector in the asset model; without
 one, the capacity of the charge station (`max_capacity_kw`); when neither is known, only `min_charging_power_w`
-counts. The average power is that of the intervals between two meter readings that follow each other in which the
-power was above `min_charging_power_w`.
+counts. The average power is measured over the same intervals, from one change of the energy register to the
+next: the energy divided by the time of those in which the power was above `min_charging_power_w`. A charger of
+3.6 kW whose register moves in steps of 100 Wh therefore shows 3.6 kW, however often it is read. A pause in which
+nothing is drawn is time of the interval that the next change ends: it lowers the average as long as the power of
+that interval stays above `min_charging_power_w`.
 
 | Key                    | Description | Default |
 |------------------------|-------------|---------|
