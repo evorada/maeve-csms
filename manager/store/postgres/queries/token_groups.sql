@@ -3,14 +3,16 @@ INSERT INTO token_groups (id, org_id, name, prefix_match, override_tariff_ref)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
--- An update of a group that does not exist returns no row.
+-- An update that names a version that is not stored returns no row: the group does not
+-- exist, or it was changed since the caller read it.
 -- name: UpdateTokenGroup :one
 UPDATE token_groups SET
     name = @name,
     prefix_match = @prefix_match,
     override_tariff_ref = @override_tariff_ref,
+    version = version + 1,
     updated_at = NOW()
-WHERE id = @id
+WHERE id = @id AND version = @version
 RETURNING *;
 
 -- name: GetTokenGroup :one

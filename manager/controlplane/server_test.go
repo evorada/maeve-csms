@@ -255,7 +255,8 @@ func TestManifest(t *testing.T) {
 		"cpms.station.rejected",
 		"cpms.station.transferred",
 		"cpms.cdr.created",
-		"cpms.cdr.corrected"
+		"cpms.cdr.corrected",
+		"cpms.tariff.updated"
 	]`, string(manifest.Events))
 	// an empty list, not null
 	assert.JSONEq(t, `[]`, string(manifest.Meters))

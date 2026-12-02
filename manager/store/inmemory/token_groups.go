@@ -62,7 +62,7 @@ func (s *Store) CreateTokenGroup(_ context.Context, g *store.TokenGroup) error {
 
 	s.Lock()
 	defer s.Unlock()
-	stored := &store.TokenGroup{Id: id, OrgId: orgId.String(), Name: g.Name, PrefixMatch: g.PrefixMatch}
+	stored := &store.TokenGroup{Id: id, OrgId: orgId.String(), Name: g.Name, PrefixMatch: g.PrefixMatch, Version: 1}
 	if stored.OverrideTariffRef, err = s.tokenGroupTariff(g.OverrideTariffRef); err != nil {
 		return fmt.Errorf("create token group: %w", err)
 	}
@@ -88,6 +88,9 @@ func (s *Store) UpdateTokenGroup(_ context.Context, g *store.TokenGroup) error {
 	if current == nil {
 		return fmt.Errorf("update token group %s: %w", g.Id, store.ErrNotFound)
 	}
+	if current.Version != g.Version {
+		return fmt.Errorf("update token group %s: %w", g.Id, store.ErrVersionConflict)
+	}
 	updated := copyTokenGroup(current)
 	updated.Name = g.Name
 	updated.PrefixMatch = g.PrefixMatch
@@ -98,6 +101,7 @@ func (s *Store) UpdateTokenGroup(_ context.Context, g *store.TokenGroup) error {
 	if s.tokenGroupNameTaken(updated) {
 		return fmt.Errorf("update token group %s: name %q: %w", g.Id, updated.Name, store.ErrAlreadyExists)
 	}
+	updated.Version++
 	updated.UpdatedAt = tariffTime(s.clock.Now())
 	s.tokenGroups[id] = updated
 	*g = *copyTokenGroup(updated)

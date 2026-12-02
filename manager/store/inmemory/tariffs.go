@@ -305,6 +305,16 @@ func (s *Store) DeleteTariff(_ context.Context, tariffId string) error {
 			return fmt.Errorf("delete tariff %s: token group %s: %w", tariffId, g.Id, store.ErrInUse)
 		}
 	}
+	if tenant := s.tenants[t.OrgId]; tenant != nil {
+		// the config of a tenant is stored as it was received
+		var config struct {
+			DefaultTariffRef *string `json:"default_tariff_ref"`
+		}
+		if err := json.Unmarshal(tenant.Config, &config); err == nil && config.DefaultTariffRef != nil &&
+			strings.ToLower(*config.DefaultTariffRef) == id {
+			return fmt.Errorf("delete tariff %s: the default tariff of tenant %s: %w", tariffId, tenant.OrgId, store.ErrInUse)
+		}
+	}
 	now := tariffTime(s.clock.Now())
 	t.DeletedAt = &now
 	t.UpdatedAt = now

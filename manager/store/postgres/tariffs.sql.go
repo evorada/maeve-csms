@@ -38,22 +38,34 @@ SELECT
     (SELECT count(*) FROM asset_connectors c
      WHERE c.tariff_ref = $1::uuid OR c.adhoc_tariff_ref = $1::uuid)::bigint AS connectors,
     (SELECT count(*) FROM asset_locations l WHERE l.default_tariff_ref = $1::uuid)::bigint AS locations,
-    (SELECT count(*) FROM token_groups g WHERE g.override_tariff_ref = $1::uuid)::bigint AS token_groups
+    (SELECT count(*) FROM token_groups g WHERE g.override_tariff_ref = $1::uuid)::bigint AS token_groups,
+    (SELECT count(*) FROM tenants n
+     JOIN tariffs t ON t.org_id = n.org_id
+     WHERE t.id = $1::uuid
+       AND lower(n.config->>'default_tariff_ref') = $1::uuid::text)::bigint AS tenants
 `
 
 type CountTariffReferencesRow struct {
 	Connectors  int64 `db:"connectors" json:"connectors"`
 	Locations   int64 `db:"locations" json:"locations"`
 	TokenGroups int64 `db:"token_groups" json:"token_groups"`
+	Tenants     int64 `db:"tenants" json:"tenants"`
 }
 
 // The records that refer to a tariff: the connectors that use it as their tariff or as
-// their ad hoc tariff, the locations that have it as their default tariff and the token
-// groups that have it as their override tariff.
+// their ad hoc tariff, the locations that have it as their default tariff, the token
+// groups that have it as their override tariff, and the tenant of the org of the tariff
+// when its config names the tariff as its default tariff (default_tariff_ref, the id of
+// the tariff in any case).
 func (q *Queries) CountTariffReferences(ctx context.Context, tariffID pgtype.UUID) (CountTariffReferencesRow, error) {
 	row := q.db.QueryRow(ctx, CountTariffReferences, tariffID)
 	var i CountTariffReferencesRow
-	err := row.Scan(&i.Connectors, &i.Locations, &i.TokenGroups)
+	err := row.Scan(
+		&i.Connectors,
+		&i.Locations,
+		&i.TokenGroups,
+		&i.Tenants,
+	)
 	return i, err
 }
 

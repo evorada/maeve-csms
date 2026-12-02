@@ -20,8 +20,12 @@ type TokenGroup struct {
 	// OverrideTariffRef is the id of the tariff that the tokens of the group are charged
 	// with, whatever the tariff of the connector; nil when the group has none.
 	OverrideTariffRef *string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// Version counts the changes of the group: 1 for a new group, one more with every
+	// update. The members of a group are not part of it: a token that joins or leaves
+	// the group does not change the version.
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // TokenGroupStore holds the token groups of the orgs and which tokens are in them. A
@@ -35,12 +39,14 @@ type TokenGroup struct {
 // belongs to the org of the group: the caller does.
 type TokenGroupStore interface {
 	// CreateTokenGroup stores the group and fills in what the store sets: the Id (when
-	// empty) and the timestamps. It returns ErrAlreadyExists when the org already has a
-	// group with the name.
+	// empty), the Version (1) and the timestamps. It returns ErrAlreadyExists when the
+	// org already has a group with the name.
 	CreateTokenGroup(ctx context.Context, g *TokenGroup) error
-	// UpdateTokenGroup writes Name, PrefixMatch and OverrideTariffRef of the group g.Id,
-	// and the stored group back into g. A group that does not exist is ErrNotFound, a
-	// name that another group of the org has ErrAlreadyExists.
+	// UpdateTokenGroup writes Name, PrefixMatch and OverrideTariffRef of the group g.Id
+	// when g.Version is the stored version of the group, and the stored group, with its
+	// next version, back into g. A group that does not exist is ErrNotFound, a version
+	// that is not the stored one ErrVersionConflict, and a name that another group of
+	// the org has ErrAlreadyExists.
 	UpdateTokenGroup(ctx context.Context, g *TokenGroup) error
 	LookupTokenGroup(ctx context.Context, groupId string) (*TokenGroup, error)
 	// ListTokenGroups returns a page of the groups of the orgs ordered by id, and the

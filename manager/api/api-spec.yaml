@@ -145,6 +145,24 @@ paths:
     $ref: 'paths/assets.yaml#/paths/~1evses~1{evseUid}~1connectors~1{connectorUid}'
   /cdrs/{cdrId}/corrections:
     $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1{cdrId}~1corrections'
+  /tariffs:
+    $ref: 'paths/tariffs.yaml#/paths/~1tariffs'
+  /tariffs/{tariffId}:
+    $ref: 'paths/tariffs.yaml#/paths/~1tariffs~1{tariffId}'
+  /tariffs/{tariffId}/versions:
+    $ref: 'paths/tariffs.yaml#/paths/~1tariffs~1{tariffId}~1versions'
+  /tariffs/{tariffId}/versions/{version}:
+    $ref: 'paths/tariffs.yaml#/paths/~1tariffs~1{tariffId}~1versions~1{version}'
+  /tariffs/{tariffId}/ocpi:
+    $ref: 'paths/tariffs.yaml#/paths/~1tariffs~1{tariffId}~1ocpi'
+  /token-groups:
+    $ref: 'paths/token_groups.yaml#/paths/~1token-groups'
+  /token-groups/{groupId}:
+    $ref: 'paths/token_groups.yaml#/paths/~1token-groups~1{groupId}'
+  /token-groups/{groupId}/members:
+    $ref: 'paths/token_groups.yaml#/paths/~1token-groups~1{groupId}~1members'
+  /token-groups/{groupId}/members/{tokenUid}:
+    $ref: 'paths/token_groups.yaml#/paths/~1token-groups~1{groupId}~1members~1{tokenUid}'
 components:
   securitySchemes:
     bearerAuth:
@@ -396,3 +414,35 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionResult'
     CdrCorrectionConflict:
       $ref: 'schemas/schemas.yaml#/components/schemas/CdrCorrectionConflict'
+    TariffType:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffType'
+    TariffDisplayText:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffDisplayText'
+    TariffPriceComponent:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffPriceComponent'
+    TariffRestrictions:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffRestrictions'
+    TariffElement:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffElement'
+    TariffIdleDetection:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffIdleDetection'
+    TariffVersionInput:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffVersionInput'
+    TariffInput:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffInput'
+    TariffRename:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffRename'
+    TariffVersion:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffVersion'
+    Tariff:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Tariff'
+    TariffPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TariffPage'
+    TokenGroupInput:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroupInput'
+    TokenGroup:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroup'
+    TokenGroupPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroupPage'
+    TokenPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenPage'

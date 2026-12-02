@@ -207,6 +207,7 @@ func TestAssetLocationLifecycle(t *testing.T) {
 		"facilities": ["CAFE", "WIFI"],
 		"charging_when_closed": null,
 		"external_refs": ["ext-1"],
+		"default_tariff_ref": null,
 		"version": 1,
 		"created_at": "`+createdAt+`",
 		"updated_at": "`+createdAt+`"
@@ -299,27 +300,95 @@ func TestAssetLocationLifecycle(t *testing.T) {
 	})
 }
 
-// The default tariff of a location is not a field of the API yet. A change of the location
-// through the API, which replaces the fields of the location, leaves it as it is.
-func TestUpdateAssetLocationKeepsItsDefaultTariff(t *testing.T) {
+// The default tariff of a location is a tariff of the org and of the party of the
+// location. A change of the location replaces it like the other fields: a change that
+// leaves it out takes it away.
+func TestAssetLocationDefaultTariff(t *testing.T) {
 	ctx := context.Background()
 	m := newMultiTenant(t)
+	m.addParties(t)
 	r := m.router(t)
 	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
-	ofA := m.assetsOf(t, orgA, stationOfA)
 	tariff := m.createTariff(t, orgA, "")
-	ofA.location.DefaultTariffRef = &tariff
-	require.NoError(t, m.engine.UpdateAssetLocation(ctx, ofA.location))
+	other := m.createTariff(t, orgA, "")
 
-	changed := locationInput(partyOfA, "Renamed")
-	rr := serve(r, as(callerOfA, http.MethodPut, ofA.locationPath(), jsonBody(t, changed)))
+	in := locationInput(partyOfA, "With a default tariff")
+	in.DefaultTariffRef = ptr(strings.ToUpper(tariff))
+	rr := serve(r, as(callerOfA, http.MethodPost, "/locations", jsonBody(t, in)))
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	created := decode[api.AssetLocation](t, rr)
+	assert.Equal(t, &tariff, created.DefaultTariffRef, "canonical form")
+	path := "/locations/" + created.Id
+	stored := func() *store.AssetLocation {
+		t.Helper()
+		loc, err := m.engine.LookupAssetLocation(ctx, created.Id)
+		require.NoError(t, err)
+		return loc
+	}
+	assert.Equal(t, &tariff, stored().DefaultTariffRef)
+	assert.ErrorIs(t, m.engine.DeleteTariff(ctx, tariff), store.ErrInUse, "the location refers to its tariff")
+
+	rr = serve(r, as(callerOfA, http.MethodGet, path, ""))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, &tariff, decode[api.AssetLocation](t, rr).DefaultTariffRef)
 
-	loc, err := m.engine.LookupAssetLocation(ctx, ofA.location.Id)
-	require.NoError(t, err)
-	assert.Equal(t, ptr("Renamed"), loc.Name)
-	assert.Equal(t, &tariff, loc.DefaultTariffRef)
-	assert.ErrorIs(t, m.engine.DeleteTariff(ctx, tariff), store.ErrInUse, "the location still refers to its tariff")
+	t.Run("a change sets another tariff", func(t *testing.T) {
+		in.DefaultTariffRef = &other
+		rr := serve(r, as(callerOfA, http.MethodPut, path, jsonBody(t, in)))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, &other, decode[api.AssetLocation](t, rr).DefaultTariffRef)
+		assert.Equal(t, &other, stored().DefaultTariffRef)
+	})
+
+	t.Run("a tariff that cannot be the default tariff of the location", func(t *testing.T) {
+		deleted := m.createTariff(t, orgA, "")
+		require.NoError(t, m.engine.DeleteTariff(ctx, deleted))
+		for name, tc := range map[string]struct{ ref, reason string }{
+			"a tariff that does not exist": {"0193b2c6-0000-7000-8000-00000000ffff", "is not a tariff of the org"},
+			"a tariff of another org":      {m.createTariff(t, orgB, ""), "is not a tariff of the org"},
+			"a deleted tariff":             {deleted, "is not a tariff of the org"},
+			"a tariff of another party": {
+				m.storeTariff(t, &store.Tariff{OrgId: orgA, PartyRef: secondPartyOfA, Name: "Of the second party"}, nil),
+				"is not a tariff of the party of the location",
+			},
+		} {
+			want := `{"status":"invalid","errors":[{"field":"default_tariff_ref","reason":"` + tc.reason + `"}]}`
+			changed := in
+			changed.DefaultTariffRef = &tc.ref
+			rr := serve(r, as(callerOfA, http.MethodPut, path, jsonBody(t, changed)))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.JSONEq(t, want, rr.Body.String(), name)
+
+			fresh := locationInput(partyOfA, "Another one")
+			fresh.DefaultTariffRef = &tc.ref
+			rr = serve(r, as(callerOfA, http.MethodPost, "/locations", jsonBody(t, fresh)))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.JSONEq(t, want, rr.Body.String(), name)
+		}
+		assert.Equal(t, &other, stored().DefaultTariffRef, "a refused change changes nothing")
+		locations, _, err := m.engine.ListAssetLocations(ctx, store.AssetLocationFilter{OrgIds: []string{orgA}})
+		require.NoError(t, err)
+		assert.Len(t, locations, 1, "a refused location is not stored")
+	})
+
+	t.Run("a location that moves to another party cannot keep its default tariff", func(t *testing.T) {
+		moved := in
+		moved.PartyRef = secondPartyOfA
+		rr := serve(r, as(callerOfA, http.MethodPut, path, jsonBody(t, moved)))
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"default_tariff_ref","reason":"is not a tariff of the party of the location"}]}`,
+			rr.Body.String())
+	})
+
+	t.Run("a change that leaves it out takes it away", func(t *testing.T) {
+		rr := serve(r, as(callerOfA, http.MethodPut, path, jsonBody(t, locationInput(partyOfA, "Renamed"))))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Nil(t, decode[api.AssetLocation](t, rr).DefaultTariffRef)
+		loc := stored()
+		assert.Equal(t, ptr("Renamed"), loc.Name)
+		assert.Nil(t, loc.DefaultTariffRef)
+		assert.NoError(t, m.engine.DeleteTariff(ctx, other), "nothing refers to the tariff any more")
+	})
 }
 
 func TestCreateAssetLocationForAnotherOrg(t *testing.T) {

@@ -5745,6 +5745,1232 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /tariffs:
+    get:
+      summary: List tariffs
+      description: |
+        Lists the tariffs of the orgs that the caller may reach, each with its current version,
+        ordered by id, one page at a time. `nextCursor` is the `cursor` of the next page, and
+        `null` after the last page. Deleted tariffs are left out unless `includeDeleted` is true.
+      operationId: listTariffs
+      x-permission: cpms.station.read
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of tariffs to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+        - name: partyRef
+          in: query
+          description: Only tariffs of this party
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Only tariffs whose current version has this type
+          required: false
+          schema:
+            $ref: '#/components/schemas/TariffType'
+        - name: q
+          in: query
+          description: Only tariffs whose name or `ocpiId` contains this text, ignoring case
+          required: false
+          schema:
+            type: string
+        - name: includeDeleted
+          in: query
+          description: Also list the deleted tariffs
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: A page of tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TariffPage'
+        '400':
+          description: A parameter has a value that it cannot have, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Create a tariff
+      description: |
+        Creates a tariff of the org in `orgId`, or of the org of the caller when there is none,
+        with the content of the body as its version 1. The party in `partyRef` publishes the
+        tariff: it must be a CPO party of the tenant of the org. `ocpiId` defaults to the id of
+        the tariff.
+
+        The content is an OCPI 2.2.1 Tariff with three extensions: a time component (`TIME`,
+        `PARKING_TIME`) can have a grace period (`gracePeriodS`) and a price per step
+        (`pricePerStep`, from which its price per hour follows), and the tariff can set how the
+        idle time of its sessions is detected (`idleDetection`). A `tariff.updated` event with
+        the change `created` is stored with the tariff.
+      operationId: createTariff
+      x-permission: cpms.tariff.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TariffInput'
+      responses:
+        '201':
+          description: The tariff
+          headers:
+            Location:
+              description: Where the tariff can be read
+              schema:
+                type: string
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tariff'
+        '400':
+          description: The body cannot be read, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The party already has a tariff with the `ocpiId`, deleted or not (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the tariff break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /tariffs/{tariffId}:
+    get:
+      summary: Read a tariff
+      description: |
+        The tariff with its current version. A deleted tariff can still be read: it has
+        `deletedAt`.
+      operationId: getTariff
+      x-permission: cpms.station.read
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The tariff
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tariff'
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    put:
+      summary: Give a tariff a new version
+      description: |
+        Stores the body as the next version of the tariff, which becomes its current version.
+        The versions that the tariff had stay as they were: a session that started under one of
+        them is still charged with it. The name, the party and the `ocpiId` of the tariff are
+        not part of a version and do not change.
+
+        `If-Match` is required: the current version of the tariff as the caller read it
+        (`"<currentVersion>"`, the `ETag` of a read), or `*` for whatever version it has. A
+        `tariff.updated` event with the change `versioned` is stored with the version.
+      operationId: createTariffVersion
+      x-permission: cpms.tariff.write
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          description: |
+            The current version that the tariff must have, as `"<currentVersion>"` (the `ETag` of
+            a read), or `*`. A request without it is answered with `428`
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TariffVersionInput'
+      responses:
+        '200':
+          description: The tariff with its new version
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tariff'
+        '400':
+          description: The body or `If-Match` cannot be read, or the tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a tariff that was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '412':
+          description: The tariff does not have the current version in `If-Match` (error `version_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the version break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '428':
+          description: The `If-Match` header is missing (error `precondition_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    patch:
+      summary: Rename a tariff
+      description: |
+        Gives the tariff another name. The name is a label for its owner: it is not part of a
+        version, and the current version stays the same. A `tariff.updated` event with the
+        change `renamed` is stored with the name.
+      operationId: renameTariff
+      x-permission: cpms.tariff.write
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TariffRename'
+      responses:
+        '200':
+          description: The tariff
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tariff'
+        '400':
+          description: The body cannot be read, or the tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a tariff that was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: The name breaks a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Delete a tariff
+      description: |
+        Marks the tariff as deleted. It is not chosen for a new session any more and is left out
+        of the list, but it can still be read, with its versions: the sessions that were charged
+        with it refer to it. Its `ocpiId` stays taken. A tariff cannot be deleted while a
+        connector, a location (its default tariff) or a token group (its override tariff)
+        refers to it, or while it is the default tariff of the tenant (`default_tariff_ref` of
+        the tenant config). A `tariff.updated` event with the change `deleted` is stored with
+        the deletion. Deleting a tariff that is deleted already changes nothing.
+      operationId: deleteTariff
+      x-permission: cpms.tariff.write
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The tariff is deleted
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: Something still refers to the tariff (error `in_use`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /tariffs/{tariffId}/versions:
+    get:
+      summary: List the versions of a tariff
+      description: |
+        Every version of the tariff, the newest first. A version never changes after it was
+        stored.
+      operationId: listTariffVersions
+      x-permission: cpms.station.read
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The versions of the tariff
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TariffVersion'
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /tariffs/{tariffId}/versions/{version}:
+    get:
+      summary: Read a version of a tariff
+      description: |
+        One version of the tariff, also one that is not its current version any more.
+      operationId: getTariffVersion
+      x-permission: cpms.station.read
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: version
+          in: path
+          description: The number of the version; the first version of a tariff is 1
+          required: true
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      responses:
+        '200':
+          description: The version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TariffVersion'
+        '400':
+          description: The tariff id is not a UUID, or the version is not a number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a version that the tariff does not have
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /tariffs/{tariffId}/ocpi:
+    get:
+      summary: Render a tariff as OCPI
+      description: |
+        The OCPI 2.2.1 Tariff that the parties connected through OCPI receive for the current
+        version of the tariff. OCPI has no field for the extensions: the grace period of the
+        charging time is rendered as the restriction `min_duration` of the element of the `TIME`
+        component (which is an element of its own when its element has other components), the
+        grace period of the parking time is said in the English `tariff_alt_text`, and the price
+        of a component with a price per step is its price per hour.
+      operationId: getTariffOcpi
+      x-permission: cpms.station.read
+      parameters:
+        - name: tariffId
+          in: path
+          description: The id of the tariff
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The OCPI 2.2.1 Tariff
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The party of the tariff is not a party of its tenant (error `unknown_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /token-groups:
+    get:
+      summary: List token groups
+      description: |
+        Lists the token groups of the orgs that the caller may reach, ordered by id, one page at
+        a time. `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+      operationId: listTokenGroups
+      x-permission: cpms.token.read
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of token groups to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenGroupPage'
+        '400':
+          description: The limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Create a token group
+      description: |
+        Creates a token group of the org in `orgId`, or of the org of the caller when there is
+        none. A token group is a set of tokens that an org charges with a tariff of its own
+        (`overrideTariffRef`), whatever the tariff of the connector. With `prefixMatch` the
+        UIDs of its tokens are prefixes: every presented UID that starts with one of them, in
+        any case, belongs to the group. It is not the group that the issuer of a token gives it
+        (`groupId` of a token).
+      operationId: createTokenGroup
+      x-permission: cpms.token.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenGroupInput'
+      responses:
+        '201':
+          description: The token group
+          headers:
+            Location:
+              description: Where the token group can be read
+              schema:
+                type: string
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenGroup'
+        '400':
+          description: The body cannot be read, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The org already has a token group with the name (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the token group break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /token-groups/{groupId}:
+    get:
+      summary: Read a token group
+      description: |
+        The token group, without its tokens.
+      operationId: getTokenGroup
+      x-permission: cpms.token.read
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The token group
+          headers:
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenGroup'
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    put:
+      summary: Change a token group
+      description: |
+        Replaces the name, the prefix match and the override tariff of the token group with the
+        body; `orgId`, when given, must be the org of the group. Its tokens stay in it. With
+        `If-Match` the group is only changed while it has that version.
+      operationId: updateTokenGroup
+      x-permission: cpms.token.write
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: If-Match
+          in: header
+          description: The version that the token group must have, as `"<version>"` (the `ETag` of a read)
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenGroupInput'
+      responses:
+        '200':
+          description: The token group
+          headers:
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenGroup'
+        '400':
+          description: The body or `If-Match` cannot be read, or the group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: Another token group of the org has the name (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '412':
+          description: The token group does not have the version in `If-Match` (error `version_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the token group break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Delete a token group
+      description: |
+        Deletes the token group. Its tokens stay as they are and are in no group afterwards.
+      operationId: deleteTokenGroup
+      x-permission: cpms.token.write
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The token group is deleted
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /token-groups/{groupId}/members:
+    get:
+      summary: List the tokens of a token group
+      description: |
+        Lists the tokens that are in the token group, the token that was stored first first, one
+        page at a time. `nextCursor` is the `cursor` of the next page, and `null` after the last
+        page.
+      operationId: listTokenGroupMembers
+      x-permission: cpms.token.read
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          description: Maximum number of tokens to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPage'
+        '400':
+          description: The group id is not a UUID, the limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /token-groups/{groupId}/members/{tokenUid}:
+    put:
+      summary: Put a token into a token group
+      description: |
+        Puts the tokens of the org of the group with the UID into the group: the token of every
+        party of the org that has the UID. A token is in one group at most: a token of another
+        group moves to this one.
+      operationId: addTokenGroupMember
+      x-permission: cpms.token.write
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: tokenUid
+          in: path
+          description: The UID of the token
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        '204':
+          description: The token is in the group
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group, or the org of the group has no token with the UID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Take a token out of a token group
+      description: |
+        Takes the tokens of the org of the group with the UID out of the group. They are in no
+        group afterwards.
+      operationId: removeTokenGroupMember
+      x-permission: cpms.token.write
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: tokenUid
+          in: path
+          description: The UID of the token
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        '204':
+          description: The token is not in the group any more
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group, or a token that is not in the group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -6152,6 +7378,11 @@ components:
           type: string
           format: uuid
           description: The org that owns the token. When a token is set it defaults to the org of the caller and must be an org that the caller may reach. Absent in a response when the storage does not keep it
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The token group of the org that the token is in; absent for a token in no group. It is changed with the token group operations, and ignored when a token is set
     RemoteStartTransactionRequest:
       type: object
       description: Request to remotely start a charging transaction
@@ -7985,6 +9216,14 @@ components:
           items:
             type: string
             maxLength: 255
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: |
+            The id of the tariff of the connectors at the location that have none of their
+            own: a tariff of the org and of the party of the location. A change that leaves
+            it out takes it away
     AssetLocation:
       type: object
       description: A location of an org, with the charge stations at it
@@ -8007,6 +9246,7 @@ components:
         - facilities
         - charging_when_closed
         - external_refs
+        - default_tariff_ref
         - version
         - created_at
         - updated_at
@@ -8062,6 +9302,12 @@ components:
           type: array
           items:
             type: string
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          nullable: true
+          description: The id of the tariff of the connectors at the location that have none of their own
         version:
           type: integer
           format: int64
@@ -8241,12 +9487,12 @@ components:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the tariff of the connector
+          description: The id of the tariff of the connector - a tariff of the org and of the party of the location
         adhoc_tariff_ref:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the ad hoc payment tariff of the connector
+          description: The id of the ad hoc payment tariff of the connector - a tariff of the org and of the party of the location whose current version has the type `AD_HOC_PAYMENT`
     AssetConnector:
       type: object
       description: A connector of an EVSE
@@ -9210,3 +10456,472 @@ components:
           format: uuid
           x-go-type: string
           description: The CDR of the transaction that can be corrected - its newest debit CDR; left out when the transaction has none, because its last correction only took back
+    TariffType:
+      type: string
+      description: The kind of a tariff (OCPI TariffType)
+      enum:
+        - AD_HOC_PAYMENT
+        - PROFILE_CHEAP
+        - PROFILE_FAST
+        - PROFILE_GREEN
+        - REGULAR
+      x-enum-varnames:
+        - TariffTypeAdHocPayment
+        - TariffTypeProfileCheap
+        - TariffTypeProfileFast
+        - TariffTypeProfileGreen
+        - TariffTypeRegular
+    TariffDisplayText:
+      type: object
+      description: A text in a language (OCPI DisplayText)
+      required:
+        - language
+        - text
+      properties:
+        language:
+          type: string
+          minLength: 2
+          maxLength: 2
+          description: ISO 639-1 language code
+        text:
+          type: string
+          maxLength: 512
+    TariffPriceComponent:
+      type: object
+      description: |
+        One price of a tariff element (OCPI PriceComponent), with two extensions for the time
+        dimensions - a grace period and a price per step
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          description: What the component charges for (OCPI TariffDimensionType)
+          enum:
+            - ENERGY
+            - FLAT
+            - PARKING_TIME
+            - TIME
+          x-enum-varnames:
+            - TariffPriceComponentTypeEnergy
+            - TariffPriceComponentTypeFlat
+            - TariffPriceComponentTypeParkingTime
+            - TariffPriceComponentTypeTime
+        price:
+          type: number
+          minimum: 0
+          description: |
+            The price without VAT, with at most 4 decimals: per kWh (`ENERGY`), per hour (`TIME`,
+            `PARKING_TIME`) or per session (`FLAT`). It is required, unless the component has
+            a `pricePerStep`: it is then the price per hour that follows from it, and can be
+            left out
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        vat:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: The VAT of the price in percent, with at most 2 decimals; left out when no VAT applies
+          x-go-type: money.Percent
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        stepSize:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The smallest amount that is billed - Wh (`ENERGY`) or seconds (`TIME`, `PARKING_TIME`); 1 when left out or 0. It has no meaning for `FLAT`
+        gracePeriodS:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            (`TIME`, `PARKING_TIME`) The first seconds of the dimension that are free - of the
+            session for the charging time, after the session stopped charging for the parking
+            time. Every component of a dimension of a tariff has the same grace period
+        pricePerStep:
+          type: number
+          minimum: 0
+          description: (`TIME`, `PARKING_TIME`) The price without VAT of one step of `stepSize` seconds, with at most 4 decimals. The time is then billed as started steps times this price
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    TariffRestrictions:
+      type: object
+      description: When a tariff element applies (OCPI TariffRestrictions). Times and dates are local to the location of the session
+      properties:
+        startTime:
+          type: string
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Time of day from which the element applies, `HH:MM`
+        endTime:
+          type: string
+          pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          description: Time of day before which the element applies, `HH:MM`; before `startTime` it is on the next day
+        startDate:
+          type: string
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+          description: Date from which the element applies, `YYYY-MM-DD`
+        endDate:
+          type: string
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+          description: Date before which the element applies, `YYYY-MM-DD`
+        minKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh from which the element applies
+        maxKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh below which the element applies
+        minCurrent:
+          type: number
+          format: double
+          description: Current in A, the sum over the phases, from which the element applies
+        maxCurrent:
+          type: number
+          format: double
+          description: Current in A below which the element applies
+        minPower:
+          type: number
+          format: double
+          description: Power in kW from which the element applies
+        maxPower:
+          type: number
+          format: double
+          description: Power in kW below which the element applies
+        minDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session from which the element applies
+        maxDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session before which the element applies
+        dayOfWeek:
+          type: array
+          description: The days of the week on which the element applies, each at most once
+          items:
+            type: string
+            enum:
+              - MONDAY
+              - TUESDAY
+              - WEDNESDAY
+              - THURSDAY
+              - FRIDAY
+              - SATURDAY
+              - SUNDAY
+            x-enum-varnames:
+              - TariffDayOfWeekMonday
+              - TariffDayOfWeekTuesday
+              - TariffDayOfWeekWednesday
+              - TariffDayOfWeekThursday
+              - TariffDayOfWeekFriday
+              - TariffDayOfWeekSaturday
+              - TariffDayOfWeekSunday
+        reservation:
+          type: string
+          description: The element is for a reservation, or for a reservation that expires (OCPI ReservationRestrictionType)
+          enum:
+            - RESERVATION
+            - RESERVATION_EXPIRES
+          x-enum-varnames:
+            - TariffReservationReservation
+            - TariffReservationReservationExpires
+    TariffElement:
+      type: object
+      description: A group of price components that applies when its restrictions hold (OCPI TariffElement). Of the elements with a component of a dimension, the first one that applies charges it
+      required:
+        - priceComponents
+      properties:
+        priceComponents:
+          type: array
+          minItems: 1
+          description: The prices of the element, at most one of each type
+          items:
+            $ref: '#/components/schemas/TariffPriceComponent'
+        restrictions:
+          $ref: '#/components/schemas/TariffRestrictions'
+    TariffIdleDetection:
+      type: object
+      description: |
+        How the sessions of a tariff are told to have stopped charging - a session is idle
+        while it draws less than the higher of the two powers. What is left out comes from
+        the settings of the manager
+      properties:
+        chargingPowerShare:
+          type: number
+          format: double
+          maximum: 1
+          description: A share of the highest power of the connector, above 0 and at most 1
+        minChargingPowerW:
+          type: number
+          format: double
+          minimum: 0
+          description: A power in W
+    TariffVersionInput:
+      type: object
+      description: The content of a tariff - an OCPI 2.2.1 Tariff with the extensions of the price components and the idle detection settings
+      required:
+        - currency
+        - elements
+      properties:
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: The currency of the prices (ISO 4217)
+        type:
+          $ref: '#/components/schemas/TariffType'
+        tariffAltText:
+          type: array
+          description: Texts that describe the tariff, one per language
+          items:
+            $ref: '#/components/schemas/TariffDisplayText'
+        tariffAltUrl:
+          type: string
+          maxLength: 255
+          description: The address of a page that describes the tariff
+        minPrice:
+          allOf:
+            - $ref: '#/components/schemas/Price'
+          description: What a session costs at least
+        maxPrice:
+          allOf:
+            - $ref: '#/components/schemas/Price'
+          description: What a session costs at most
+        startDateTime:
+          type: string
+          format: date-time
+          description: From when the tariff is chosen for new sessions; from now on when left out
+        endDateTime:
+          type: string
+          format: date-time
+          description: Until when the tariff is chosen for new sessions; without an end when left out
+        elements:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TariffElement'
+        energyMix:
+          type: object
+          additionalProperties: true
+          description: An OCPI 2.2.1 EnergyMix document, with the field names of OCPI; it is kept as it is given
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        idleDetection:
+          $ref: '#/components/schemas/TariffIdleDetection'
+    TariffInput:
+      description: A new tariff - what identifies it, and the content of its first version
+      allOf:
+        - $ref: '#/components/schemas/TariffVersionInput'
+        - type: object
+          required:
+            - partyRef
+            - name
+          properties:
+            orgId:
+              type: string
+              format: uuid
+              description: The org of the tariff - the org of the caller when left out, or an org in its scope
+            partyRef:
+              type: string
+              minLength: 1
+              description: The id of the party of the tenant that publishes the tariff, a CPO party
+            ocpiId:
+              type: string
+              minLength: 1
+              maxLength: 36
+              description: The OCPI id of the tariff, unique per party; the id of the tariff when left out
+            name:
+              type: string
+              minLength: 1
+              maxLength: 255
+              description: A label for the owner of the tariff; it can change and is not part of a version
+    TariffRename:
+      type: object
+      description: The new name of a tariff
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+    TariffVersion:
+      description: The content of a tariff at one version. A stored version never changes
+      allOf:
+        - $ref: '#/components/schemas/TariffVersionInput'
+        - type: object
+          required:
+            - tariffId
+            - version
+            - createdAt
+          properties:
+            tariffId:
+              type: string
+              format: uuid
+              x-go-type: string
+            version:
+              type: integer
+              description: The number of the version - 1 for the first version of a tariff
+            createdAt:
+              type: string
+              format: date-time
+            createdBy:
+              type: string
+              description: Who made the version - the subject of the caller, followed by `;act=` and whoever acted as the subject when somebody did
+    Tariff:
+      type: object
+      description: A tariff of an org, published through OCPI by one of the parties of the org. What a session is charged is in the versions of the tariff
+      required:
+        - id
+        - orgId
+        - partyRef
+        - ocpiId
+        - name
+        - currentVersion
+        - createdAt
+        - updatedAt
+        - current
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        partyRef:
+          type: string
+          description: The id of the party of the tenant that publishes the tariff
+        ocpiId:
+          type: string
+          description: The OCPI id of the tariff, unique per party
+        name:
+          type: string
+        currentVersion:
+          type: integer
+          description: The number of the newest version; the `ETag` of the tariff
+        current:
+          $ref: '#/components/schemas/TariffVersion'
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the tariff was deleted; left out for a tariff that is in use
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TariffPage:
+      type: object
+      description: A page of tariffs
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tariff'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenGroupInput:
+      type: object
+      description: The fields of a token group that its owner sets
+      required:
+        - name
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: |
+            The org of the token group: on a create the org of the caller when left out, or
+            an org in its scope; on a change the org that the group has
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The name of the group, unique in its org
+        prefixMatch:
+          type: boolean
+          default: false
+          description: The UIDs of the tokens of the group are prefixes - a presented UID that starts with one of them, in any case, belongs to the group
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with, whatever the tariff of the connector - a tariff of the org. A change that leaves it out takes it away
+    TokenGroup:
+      type: object
+      description: A group of tokens of an org, which the org can charge with a tariff of their own
+      required:
+        - id
+        - orgId
+        - name
+        - prefixMatch
+        - version
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        name:
+          type: string
+        prefixMatch:
+          type: boolean
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with; left out for a group without one
+        version:
+          type: integer
+          format: int64
+          description: Changes with every change of the group (not of its tokens); the `ETag` of the group
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TokenGroupPage:
+      type: object
+      description: A page of token groups
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenGroup'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenPage:
+      type: object
+      description: A page of tokens
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Token'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page

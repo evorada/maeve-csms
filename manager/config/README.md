@@ -558,6 +558,70 @@ cannot be stored, that is logged and the transaction starts without a tariff (no
 Tariffs, token groups and the asset model are only stored in PostgreSQL and in memory. With Firestore no
 transaction gets a tariff.
 
+#### Tariffs and token groups
+
+The tariffs and the token groups of an org are managed through the API (`/api/v0`). The fields of these
+operations are in camelCase; the references to tariffs in the asset operations keep the names of those
+operations (`tariff_ref`, `adhoc_tariff_ref`, `default_tariff_ref`).
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /tariffs` | `cpms.station.read` | A page of the tariffs of the orgs of the caller, each with its current version. Filters: `partyRef`, `type` (of the current version), `q` (name or OCPI id), `includeDeleted` |
+| `POST /tariffs` | `cpms.tariff.write` | Creates a tariff with the body as its version 1 |
+| `GET /tariffs/{tariffId}` | `cpms.station.read` | The tariff with its current version; its `ETag` is `"<currentVersion>"` |
+| `PUT /tariffs/{tariffId}` | `cpms.tariff.write` | Stores the body as the next version, which becomes the current one |
+| `PATCH /tariffs/{tariffId}` | `cpms.tariff.write` | Renames the tariff (`{"name": "..."}`); the name is not part of a version |
+| `DELETE /tariffs/{tariffId}` | `cpms.tariff.write` | Marks the tariff as deleted |
+| `GET /tariffs/{tariffId}/versions`, `.../versions/{version}` | `cpms.station.read` | Every version (the newest first), or one of them |
+| `GET /tariffs/{tariffId}/ocpi` | `cpms.station.read` | The current version as the OCPI 2.2.1 Tariff of its party |
+| `GET`, `POST /token-groups`; `GET`, `PUT`, `DELETE /token-groups/{groupId}` | `cpms.token.read`, `cpms.token.write` | The token groups of an org: name, `prefixMatch` and `overrideTariffRef`; the `ETag` of a group is `"<version>"` |
+| `GET /token-groups/{groupId}/members`; `PUT`, `DELETE .../members/{tokenUid}` | `cpms.token.read`, `cpms.token.write` | The tokens of a group. `PUT` puts the tokens of the org with the UID into the group (out of the group that they were in), `DELETE` takes them out of it |
+
+A tariff is an OCPI 2.2.1 Tariff (elements with price components and restrictions, minimum and maximum price,
+validity, alternative texts) with three extensions: a `TIME` or `PARKING_TIME` component can have a grace period
+(`gracePeriodS`) and a price per step (`pricePerStep`, from which its price per hour follows), and the tariff can
+set `idleDetection` (see [the idle time of a transaction](#the-idle-time-of-a-transaction)). Its party
+(`partyRef`) is a CPO party of the tenant, or an internal identity of it (country code `XX`). A body that breaks
+a rule is answered with `422` and the fields that break it.
+
+The content of a tariff only changes by a new version. A version is never changed after it was stored, so a
+transaction that started under a version is still rated with it, and a CDR can be rated again with any version.
+`PUT /tariffs/{tariffId}` needs `If-Match` with the current version as the caller read it (`"3"`), or `*`:
+without it the answer is `428`, and `412` when the tariff has another current version by then.
+
+A tariff is deleted by marking it: it is not chosen for a new transaction any more and is left out of the list
+(unless `includeDeleted=true`), but it can still be read with its versions, and its OCPI id stays taken. A tariff
+that is referred to cannot be deleted (`409`, `in_use`): by a connector (`tariff_ref`, `adhoc_tariff_ref`), by a
+location (`default_tariff_ref`), by a token group (`overrideTariffRef`), or by the `default_tariff_ref` of the
+[tenant config](#tenant-config) of its org.
+
+Wherever the API sets a reference to a tariff, the tariff must be a tariff of the same org that is not deleted.
+The tariff of a connector and the default tariff of a location must also belong to the party of the location (a
+connector is published through OCPI with the tariffs of the party that publishes its location), and the ad hoc
+tariff of a connector must have the type `AD_HOC_PAYMENT` in its current version. Anything else is answered with
+`422` and the field. The connectors of `GET /locations/{locationId}/ocpi` name the OCPI ids of their tariffs
+(`tariff_ids`: the tariff, then the ad hoc tariff).
+
+OCPI has no field for the extensions, so `GET /tariffs/{tariffId}/ocpi` renders them as what OCPI can say: the
+grace period of the charging time is the restriction `min_duration` of the element of the `TIME` component
+(which becomes an element of its own when its element has other components, because a restriction holds for
+every component of its element); the grace period of the parking time, which starts when the session stops
+charging, is a sentence in the English `tariff_alt_text`; the price of a component with a price per step is its
+price per hour; the idle detection settings are left out.
+
+Every change of a tariff stores a `tariff.updated` event in the same database transaction (subject
+`cpms.tariff.updated.<org_id>`, resource `urn:cpms:<org_id>:tariff/<tariff_id>`):
+
+| Field       | Description |
+|-------------|-------------|
+| `tariff_id`, `ocpi_id`, `party_ref` | The tariff, its OCPI id and the party that publishes it |
+| `version`   | The current version of the tariff after the change |
+| `change`    | `created`, `versioned` (a new version), `renamed` or `deleted` |
+
+A change of a token group stores no event. These operations are refused (`403`, `tenant_suspended`) while the
+tenant is suspended; reading is not, and neither is the charging of the sessions that the tariffs apply to. With
+Firestore storage the operations answer `501`.
+
 #### The cost of a transaction
 
 A transaction is rated with the tariff version that was stored with it when it started, by the rules of OCPI

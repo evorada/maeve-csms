@@ -1,0 +1,676 @@
+paths:
+  /tariffs:
+    get:
+      summary: List tariffs
+      description: |
+        Lists the tariffs of the orgs that the caller may reach, each with its current version,
+        ordered by id, one page at a time. `nextCursor` is the `cursor` of the next page, and
+        `null` after the last page. Deleted tariffs are left out unless `includeDeleted` is true.
+      operationId: listTariffs
+      x-permission: cpms.station.read
+      parameters:
+      - name: limit
+        in: query
+        description: Maximum number of tariffs to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      - name: partyRef
+        in: query
+        description: Only tariffs of this party
+        required: false
+        schema:
+          type: string
+      - name: type
+        in: query
+        description: Only tariffs whose current version has this type
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/TariffType'
+      - name: q
+        in: query
+        description: Only tariffs whose name or `ocpiId` contains this text, ignoring case
+        required: false
+        schema:
+          type: string
+      - name: includeDeleted
+        in: query
+        description: Also list the deleted tariffs
+        required: false
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: A page of tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TariffPage'
+        '400':
+          description: A parameter has a value that it cannot have, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    post:
+      summary: Create a tariff
+      description: |
+        Creates a tariff of the org in `orgId`, or of the org of the caller when there is none,
+        with the content of the body as its version 1. The party in `partyRef` publishes the
+        tariff: it must be a CPO party of the tenant of the org. `ocpiId` defaults to the id of
+        the tariff.
+
+        The content is an OCPI 2.2.1 Tariff with three extensions: a time component (`TIME`,
+        `PARKING_TIME`) can have a grace period (`gracePeriodS`) and a price per step
+        (`pricePerStep`, from which its price per hour follows), and the tariff can set how the
+        idle time of its sessions is detected (`idleDetection`). A `tariff.updated` event with
+        the change `created` is stored with the tariff.
+      operationId: createTariff
+      x-permission: cpms.tariff.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/TariffInput'
+      responses:
+        '201':
+          description: The tariff
+          headers:
+            Location:
+              description: Where the tariff can be read
+              schema:
+                type: string
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Tariff'
+        '400':
+          description: The body cannot be read, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: The party already has a tariff with the `ocpiId`, deleted or not (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: Fields of the tariff break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /tariffs/{tariffId}:
+    get:
+      summary: Read a tariff
+      description: |
+        The tariff with its current version. A deleted tariff can still be read: it has
+        `deletedAt`.
+      operationId: getTariff
+      x-permission: cpms.station.read
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The tariff
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Tariff'
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    put:
+      summary: Give a tariff a new version
+      description: |
+        Stores the body as the next version of the tariff, which becomes its current version.
+        The versions that the tariff had stay as they were: a session that started under one of
+        them is still charged with it. The name, the party and the `ocpiId` of the tariff are
+        not part of a version and do not change.
+
+        `If-Match` is required: the current version of the tariff as the caller read it
+        (`"<currentVersion>"`, the `ETag` of a read), or `*` for whatever version it has. A
+        `tariff.updated` event with the change `versioned` is stored with the version.
+      operationId: createTariffVersion
+      x-permission: cpms.tariff.write
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        description: |
+          The current version that the tariff must have, as `"<currentVersion>"` (the `ETag` of
+          a read), or `*`. A request without it is answered with `428`
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/TariffVersionInput'
+      responses:
+        '200':
+          description: The tariff with its new version
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Tariff'
+        '400':
+          description: The body or `If-Match` cannot be read, or the tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a tariff that was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '412':
+          description: The tariff does not have the current version in `If-Match` (error `version_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: Fields of the version break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '428':
+          description: The `If-Match` header is missing (error `precondition_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    patch:
+      summary: Rename a tariff
+      description: |
+        Gives the tariff another name. The name is a label for its owner: it is not part of a
+        version, and the current version stays the same. A `tariff.updated` event with the
+        change `renamed` is stored with the name.
+      operationId: renameTariff
+      x-permission: cpms.tariff.write
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/TariffRename'
+      responses:
+        '200':
+          description: The tariff
+          headers:
+            ETag:
+              description: The current version of the tariff, as `"<currentVersion>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Tariff'
+        '400':
+          description: The body cannot be read, or the tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a tariff that was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: The name breaks a rule
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    delete:
+      summary: Delete a tariff
+      description: |
+        Marks the tariff as deleted. It is not chosen for a new session any more and is left out
+        of the list, but it can still be read, with its versions: the sessions that were charged
+        with it refer to it. Its `ocpiId` stays taken. A tariff cannot be deleted while a
+        connector, a location (its default tariff) or a token group (its override tariff)
+        refers to it, or while it is the default tariff of the tenant (`default_tariff_ref` of
+        the tenant config). A `tariff.updated` event with the change `deleted` is stored with
+        the deletion. Deleting a tariff that is deleted already changes nothing.
+      operationId: deleteTariff
+      x-permission: cpms.tariff.write
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: The tariff is deleted
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: Something still refers to the tariff (error `in_use`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /tariffs/{tariffId}/versions:
+    get:
+      summary: List the versions of a tariff
+      description: |
+        Every version of the tariff, the newest first. A version never changes after it was
+        stored.
+      operationId: listTariffVersions
+      x-permission: cpms.station.read
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The versions of the tariff
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '../schemas/schemas.yaml#/components/schemas/TariffVersion'
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /tariffs/{tariffId}/versions/{version}:
+    get:
+      summary: Read a version of a tariff
+      description: |
+        One version of the tariff, also one that is not its current version any more.
+      operationId: getTariffVersion
+      x-permission: cpms.station.read
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version
+        in: path
+        description: The number of the version; the first version of a tariff is 1
+        required: true
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: The version
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TariffVersion'
+        '400':
+          description: The tariff id is not a UUID, or the version is not a number
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff, or a version that the tariff does not have
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /tariffs/{tariffId}/ocpi:
+    get:
+      summary: Render a tariff as OCPI
+      description: |
+        The OCPI 2.2.1 Tariff that the parties connected through OCPI receive for the current
+        version of the tariff. OCPI has no field for the extensions: the grace period of the
+        charging time is rendered as the restriction `min_duration` of the element of the `TIME`
+        component (which is an element of its own when its element has other components), the
+        grace period of the parking time is said in the English `tariff_alt_text`, and the price
+        of a component with a price per step is its price per hour.
+      operationId: getTariffOcpi
+      x-permission: cpms.station.read
+      parameters:
+      - name: tariffId
+        in: path
+        description: The id of the tariff
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The OCPI 2.2.1 Tariff
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: The tariff id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown tariff
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: The party of the tariff is not a party of its tenant (error `unknown_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep tariffs
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

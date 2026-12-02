@@ -496,7 +496,25 @@ func TestApproveRefusals(t *testing.T) {
 			f.assertNothingApproved(t, pendingStationOfA)
 		}
 
-		tariff := f.createTariff(t, orgA, "")
+		// the tariff must be one of the party of the location, for ad hoc payment
+		for name, tc := range map[string]struct{ ref, reason string }{
+			"a tariff of another party": {
+				f.storeTariff(t, &store.Tariff{OrgId: orgA, PartyRef: "another-party", Name: "Of another party"}, ptr(store.TariffTypeAdHocPayment)),
+				"is not a tariff of the party of the location",
+			},
+			"a tariff that is not for ad hoc payment": {
+				f.createTariff(t, orgA, ""),
+				"is not a tariff for ad hoc payment: the type of its current version is not AD_HOC_PAYMENT",
+			},
+		} {
+			rr := f.approve(pendingStationOfA, body(tc.ref))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"evses[0].connectors[1].adhoc_tariff_ref","reason":"`+tc.reason+`"}]}`,
+				rr.Body.String(), name)
+			f.assertNothingApproved(t, pendingStationOfA)
+		}
+
+		tariff := f.createAdHocTariff(t, orgA)
 		rr := f.approve(pendingStationOfA, body(tariff))
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 		evses, err := f.engine.ListAssetEvsesForStation(context.Background(), pendingStationOfA)

@@ -309,9 +309,9 @@ func (s *Store) DeleteTariff(ctx context.Context, tariffId string) error {
 	if err != nil {
 		return fmt.Errorf("delete tariff %s: count references: %w", tariffId, err)
 	}
-	if references.Connectors+references.Locations+references.TokenGroups > 0 {
-		return fmt.Errorf("delete tariff %s: %d connectors, %d locations, %d token groups: %w", tariffId,
-			references.Connectors, references.Locations, references.TokenGroups, store.ErrInUse)
+	if references.Connectors+references.Locations+references.TokenGroups+references.Tenants > 0 {
+		return fmt.Errorf("delete tariff %s: %d connectors, %d locations, %d token groups, the default tariff of %d tenants: %w", tariffId,
+			references.Connectors, references.Locations, references.TokenGroups, references.Tenants, store.ErrInUse)
 	}
 	if err := q.SoftDeleteTariff(ctx, id); err != nil {
 		return fmt.Errorf("delete tariff %s: %w", tariffId, err)

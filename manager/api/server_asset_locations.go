@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/assets"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
 )
@@ -262,8 +263,9 @@ func (s *Server) emitLocationUpdated(ctx context.Context, loc *store.AssetLocati
 }
 
 // checkLocation returns the fields of a location that break a rule: those of the asset
-// model, a party that is not a party of the tenant of the org and, on a change, an org
-// that is not the org of the location.
+// model, a party that is not a party of the tenant of the org, a default tariff that is
+// not a tariff of the org and of the party of the location and, on a change, an org that
+// is not the org of the location.
 func (s *Server) checkLocation(ctx context.Context, loc *store.AssetLocation, requestedOrg *openapi_types.UUID) error {
 	var more []assets.ValidationError
 	if requestedOrg != nil && !strings.EqualFold(requestedOrg.String(), loc.OrgId) {
@@ -278,7 +280,12 @@ func (s *Server) checkLocation(ctx context.Context, loc *store.AssetLocation, re
 			more = append(more, assets.ValidationError{Field: "party_ref", Reason: "is not a party of the tenant of the org"})
 		}
 	}
-	return validation(assets.ValidateLocation(loc), more...)
+	err := s.checkTariffRefs(ctx, loc.OrgId, tariffRef{field: "default_tariff_ref", id: loc.DefaultTariffRef, partyRef: loc.PartyRef})
+	var refs assets.ValidationErrors
+	if err != nil && !errors.As(err, &refs) {
+		return err
+	}
+	return validation(assets.ValidateLocation(loc), append(more, refs...)...)
 }
 
 // isPartyOf reports whether the party is a party of the tenant of the org. The party of an
@@ -448,8 +455,6 @@ func (s *Server) UpdateAssetLocation(w http.ResponseWriter, r *http.Request, loc
 		if in.Publish == nil {
 			loc.Publish = current.Publish
 		}
-		// the default tariff of a location is not a field of the API yet: it stays
-		loc.DefaultTariffRef = current.DefaultTariffRef
 		if err := s.checkLocation(ctx, loc, in.OrgId); err != nil {
 			return err
 		}
@@ -513,7 +518,7 @@ func (s *Server) GetAssetLocationOcpi(w http.ResponseWriter, r *http.Request, lo
 		renderAssetError(w, r, "location", fmt.Errorf("list the EVSEs of location %s: %w", loc.Id, err))
 		return
 	}
-	rendered, err := assets.RenderOcpiLocation(r.Context(), loc, evses, s.store, assets.TenantParties{Tenants: s.store}, nil)
+	rendered, err := assets.RenderOcpiLocation(r.Context(), loc, evses, s.store, assets.TenantParties{Tenants: s.store}, tariffs.OcpiIds(s.store))
 	if errors.Is(err, store.ErrNotFound) {
 		// the party of the location is not (or no longer) a party of its tenant
 		_ = render.Render(w, r, ErrConflict(errorUnknownParty+": the party of the location is not a party of its tenant"))
@@ -554,6 +559,7 @@ func storeAssetLocation(in *AssetLocationInput) *store.AssetLocation {
 		ChargingWhenClosed: in.ChargingWhenClosed,
 		Facilities:         []string{},
 		ExternalRefs:       []string{},
+		DefaultTariffRef:   in.DefaultTariffRef,
 	}
 	if in.OcpiId != nil {
 		loc.OcpiId = *in.OcpiId
@@ -620,6 +626,7 @@ func apiAssetLocation(loc *store.AssetLocation) AssetLocation {
 		Facilities:         nonNil(loc.Facilities),
 		ChargingWhenClosed: loc.ChargingWhenClosed,
 		ExternalRefs:       nonNil(loc.ExternalRefs),
+		DefaultTariffRef:   loc.DefaultTariffRef,
 		Version:            loc.Version,
 		CreatedAt:          loc.CreatedAt,
 		UpdatedAt:          loc.UpdatedAt,

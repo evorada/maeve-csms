@@ -52,14 +52,17 @@ func (s *Store) UpdateTokenGroup(ctx context.Context, g *store.TokenGroup) error
 		return fmt.Errorf("update token group %s: invalid override tariff ref %q: %w", g.Id, *g.OverrideTariffRef, err)
 	}
 
-	row, err := s.writeQueries(ctx).UpdateTokenGroup(ctx, UpdateTokenGroupParams{
+	q := s.writeQueries(ctx)
+	row, err := q.UpdateTokenGroup(ctx, UpdateTokenGroupParams{
 		ID:                id,
+		Version:           g.Version,
 		Name:              g.Name,
 		PrefixMatch:       g.PrefixMatch,
 		OverrideTariffRef: tariffRef,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("update token group %s: %w", g.Id, store.ErrNotFound)
+		_, getErr := q.GetTokenGroup(ctx, id)
+		return versionMismatch("update token group "+g.Id, getErr)
 	}
 	if err != nil {
 		return assetWriteError("update token group "+g.Id, err)
@@ -243,6 +246,7 @@ func tokenGroupFromRow(row TokenGroup) *store.TokenGroup {
 		Name:              row.Name,
 		PrefixMatch:       row.PrefixMatch,
 		OverrideTariffRef: optionalUUIDString(row.OverrideTariffRef),
+		Version:           row.Version,
 		CreatedAt:         fromPgTimestamptz(row.CreatedAt),
 		UpdatedAt:         fromPgTimestamptz(row.UpdatedAt),
 	}

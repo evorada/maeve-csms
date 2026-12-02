@@ -27,18 +27,52 @@ func createLocation(t *testing.T, r http.Handler, caller *tenancy.Principal, par
 }
 
 // createTariff stores a tariff of the org with the id (generated when empty) and returns
-// its id.
+// its id. The tariff belongs to the party of the org and has no type.
 func (m *multiTenant) createTariff(t *testing.T, orgId, id string) string {
 	t.Helper()
-	tariff := &store.Tariff{Id: id, OrgId: orgId, PartyRef: map[string]string{orgA: partyOfA, orgB: partyOfB}[orgId], Name: "Standard"}
+	return m.storeTariff(t, &store.Tariff{Id: id, OrgId: orgId, PartyRef: map[string]string{orgA: partyOfA, orgB: partyOfB}[orgId], Name: "Standard"}, nil)
+}
+
+// createAdHocTariff stores a tariff of the party of the org for ad hoc payment and
+// returns its id.
+func (m *multiTenant) createAdHocTariff(t *testing.T, orgId string) string {
+	t.Helper()
+	return m.storeTariff(t, &store.Tariff{OrgId: orgId, PartyRef: map[string]string{orgA: partyOfA, orgB: partyOfB}[orgId], Name: "Ad hoc"},
+		ptr(store.TariffTypeAdHocPayment))
+}
+
+// storeTariff stores the tariff with a version of the type (nil: no type) that charges
+// 0.30 per kWh, and returns its id.
+func (m *multiTenant) storeTariff(t *testing.T, tariff *store.Tariff, tariffType *store.TariffType) string {
+	t.Helper()
 	require.NoError(t, m.engine.CreateTariff(context.Background(), tariff, &store.TariffVersion{
 		Currency: "EUR",
+		Type:     tariffType,
 		Elements: []store.TariffElement{{PriceComponents: []store.PriceComponent{
 			{Type: store.PriceComponentEnergy, Price: 3000, StepSize: 1},
 		}}},
 		CreatedBy: "user:test",
 	}))
 	return tariff.Id
+}
+
+// secondPartyOfA is a second CPO party that addParties gives the tenant A.
+const secondPartyOfA = "cpo-a2"
+
+// addParties gives the tenant A a second CPO party, an eMSP party and an internal
+// identity, next to the party that it has.
+func (m *multiTenant) addParties(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	tenant, err := m.engine.GetTenant(ctx, orgA)
+	require.NoError(t, err)
+	require.NotNil(t, tenant)
+	tenant.Parties = append(tenant.Parties,
+		store.TenantParty{Id: secondPartyOfA, Role: "CPO", CountryCode: "BE", PartyId: "AA2"},
+		store.TenantParty{Id: "emsp-a", Role: "EMSP", CountryCode: "BE", PartyId: "AAM"},
+		store.TenantParty{Id: "internal-a", Role: "EMSP", CountryCode: "XX", PartyId: "AAI"})
+	require.NoError(t, m.engine.PutTenant(ctx, tenant))
+	m.scoper.Resolver.Invalidate(orgA)
 }
 
 func TestAssetEvseLifecycle(t *testing.T) {
@@ -378,8 +412,8 @@ func TestAssetConnectorLifecycle(t *testing.T) {
 	})
 }
 
-// An EVSE, or a connector of it, is not deleted while a transaction runs on it.
-// A connector can only refer to a tariff of its org that is in use.
+// A connector can only refer to a tariff of its org that is in use, of the party of its
+// location, and for ad hoc payment only to a tariff of that type.
 func TestAssetConnectorTariffRefs(t *testing.T) {
 	ctx := context.Background()
 	m := newMultiTenant(t)
@@ -388,8 +422,9 @@ func TestAssetConnectorTariffRefs(t *testing.T) {
 	ofA := m.assetsOf(t, orgA, stationOfA)
 	connectorsPath := ofA.evsePath() + "/connectors"
 
-	tariff := m.createTariff(t, orgA, "")
-	adhocTariff := m.createTariff(t, orgA, "")
+	m.addParties(t)
+	tariff := m.createAdHocTariff(t, orgA)
+	adhocTariff := m.createAdHocTariff(t, orgA)
 	deleted := m.createTariff(t, orgA, "")
 	require.NoError(t, m.engine.DeleteTariff(ctx, deleted))
 	notATariff := map[string]string{
@@ -434,6 +469,89 @@ func TestAssetConnectorTariffRefs(t *testing.T) {
 			assert.Equal(t, ofA.evse, got, "a refused connector changes nothing")
 		})
 	}
+
+	t.Run("a tariff of another party than the location", func(t *testing.T) {
+		const reason = "is not a tariff of the party of the location"
+		ofOtherParty := m.storeTariff(t, &store.Tariff{OrgId: orgA, PartyRef: secondPartyOfA, Name: "Of the second party"},
+			ptr(store.TariffTypeAdHocPayment))
+
+		evse := evseInput(stationOfA, 2, 1, 2)
+		(*evse.Connectors)[0].TariffRef = &ofOtherParty
+		(*evse.Connectors)[1].AdhocTariffRef = &ofOtherParty
+		rr := serve(r, as(callerOfA, http.MethodPost, ofA.locationPath()+"/evses", jsonBody(t, evse)))
+		assert.Equal(t, map[string]string{"connectors[0].tariff_ref": reason, "connectors[1].adhoc_tariff_ref": reason}, invalidFields(t, rr))
+
+		connector := connectorInput(3)
+		connector.TariffRef = &ofOtherParty
+		rr = serve(r, as(callerOfA, http.MethodPost, connectorsPath, jsonBody(t, connector)))
+		assert.Equal(t, map[string]string{"tariff_ref": reason}, invalidFields(t, rr))
+
+		connector = connectorInput(2)
+		connector.TariffRef, connector.AdhocTariffRef = &tariff, &ofOtherParty
+		rr = serve(r, as(callerOfA, http.MethodPut, ofA.connectorPath(), jsonBody(t, connector)))
+		assert.Equal(t, map[string]string{"adhoc_tariff_ref": reason}, invalidFields(t, rr))
+
+		got, err := m.engine.LookupAssetEvse(ctx, ofA.evse.Id)
+		require.NoError(t, err)
+		assert.Equal(t, ofA.evse, got, "a refused connector changes nothing")
+
+		// at a location of that party it is the tariff of the connectors
+		elsewhere := locationInput(secondPartyOfA, "Of the second party")
+		rr = serve(r, as(callerOfA, http.MethodPost, "/locations", jsonBody(t, elsewhere)))
+		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+		evse = evseInput(stationOfA, 2, 1)
+		(*evse.Connectors)[0].TariffRef, (*evse.Connectors)[0].AdhocTariffRef = &ofOtherParty, &ofOtherParty
+		rr = serve(r, as(callerOfA, http.MethodPost, "/locations/"+decode[api.AssetLocation](t, rr).Id+"/evses", jsonBody(t, evse)))
+		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+		created := decode[api.AssetEvse](t, rr)
+		// and the tariff of the first party is refused there
+		connector = connectorInput(1)
+		connector.TariffRef = &tariff
+		rr = serve(r, as(callerOfA, http.MethodPut, "/evses/"+created.Uid+"/connectors/"+created.Connectors[0].Uid, jsonBody(t, connector)))
+		assert.Equal(t, map[string]string{"tariff_ref": reason}, invalidFields(t, rr))
+		rr = serve(r, as(callerOfA, http.MethodDelete, "/evses/"+created.Uid, ""))
+		require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	})
+
+	t.Run("a tariff that is not for ad hoc payment", func(t *testing.T) {
+		const reason = "is not a tariff for ad hoc payment: the type of its current version is not AD_HOC_PAYMENT"
+		for name, ref := range map[string]string{
+			"a tariff without a type": m.createTariff(t, orgA, ""),
+			"a regular tariff":        m.storeTariff(t, &store.Tariff{OrgId: orgA, PartyRef: partyOfA, Name: "Regular"}, ptr(store.TariffTypeRegular)),
+		} {
+			evse := evseInput(stationOfA, 2, 1)
+			(*evse.Connectors)[0].AdhocTariffRef = &ref
+			rr := serve(r, as(callerOfA, http.MethodPost, ofA.locationPath()+"/evses", jsonBody(t, evse)))
+			assert.Equal(t, map[string]string{"connectors[0].adhoc_tariff_ref": reason}, invalidFields(t, rr), name)
+
+			connector := connectorInput(3)
+			connector.AdhocTariffRef = &ref
+			rr = serve(r, as(callerOfA, http.MethodPost, connectorsPath, jsonBody(t, connector)))
+			assert.Equal(t, map[string]string{"adhoc_tariff_ref": reason}, invalidFields(t, rr), name)
+
+			// it is the tariff of a connector all the same
+			connector = connectorInput(2)
+			connector.TariffRef, connector.AdhocTariffRef = &ref, &ref
+			rr = serve(r, as(callerOfA, http.MethodPut, ofA.connectorPath(), jsonBody(t, connector)))
+			assert.Equal(t, map[string]string{"adhoc_tariff_ref": reason}, invalidFields(t, rr), name)
+			connector.AdhocTariffRef = nil
+			rr = serve(r, as(callerOfA, http.MethodPut, ofA.connectorPath(), jsonBody(t, connector)))
+			require.Equal(t, http.StatusOK, rr.Code, "%s: %s", name, rr.Body.String())
+			connector.TariffRef = nil
+			rr = serve(r, as(callerOfA, http.MethodPut, ofA.connectorPath(), jsonBody(t, connector)))
+			require.Equal(t, http.StatusOK, rr.Code, "%s: %s", name, rr.Body.String())
+		}
+		// the type that counts is that of the current version of the tariff
+		versioned := m.createAdHocTariff(t, orgA)
+		require.NoError(t, m.engine.AddTariffVersion(ctx, versioned, 1, &store.TariffVersion{
+			Currency: "EUR", Type: ptr(store.TariffTypeRegular),
+			Elements: []store.TariffElement{{PriceComponents: []store.PriceComponent{{Type: store.PriceComponentEnergy, Price: 3500, StepSize: 1}}}},
+		}))
+		connector := connectorInput(3)
+		connector.AdhocTariffRef = &versioned
+		rr := serve(r, as(callerOfA, http.MethodPost, connectorsPath, jsonBody(t, connector)))
+		assert.Equal(t, map[string]string{"adhoc_tariff_ref": reason}, invalidFields(t, rr))
+	})
 
 	t.Run("tariffs of the org", func(t *testing.T) {
 		connector := connectorInput(3)

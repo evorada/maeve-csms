@@ -105,6 +105,7 @@ func TestTokenGroupStore(t *testing.T, newStore func(t *testing.T) store.Engine)
 		assertUUIDv7(t, g.Id)
 		assert.Equal(t, orgA, g.OrgId)
 		assert.Equal(t, &tariff.Id, g.OverrideTariffRef, "canonical form")
+		assert.Equal(t, int64(1), g.Version)
 		assert.True(t, g.CreatedAt.After(before))
 		assert.Equal(t, g.CreatedAt, g.UpdatedAt)
 		assert.Equal(t, time.UTC, g.CreatedAt.Location())
@@ -118,12 +119,13 @@ func TestTokenGroupStore(t *testing.T, newStore func(t *testing.T) store.Engine)
 		assert.Equal(t, g, lookupTokenGroup(t, s, g.Id))
 
 		// a group with a given id and nothing else
-		plain := &store.TokenGroup{Id: strings.ToUpper(testAssetId(1)), OrgId: strings.ToUpper(orgB), Name: "Plain"}
+		plain := &store.TokenGroup{Id: strings.ToUpper(testAssetId(1)), OrgId: strings.ToUpper(orgB), Name: "Plain", Version: 7}
 		createTokenGroup(t, s, plain)
 		assert.Equal(t, testAssetId(1), plain.Id, "canonical form")
 		assert.Equal(t, orgB, plain.OrgId, "canonical form")
 		assert.False(t, plain.PrefixMatch)
 		assert.Nil(t, plain.OverrideTariffRef)
+		assert.Equal(t, int64(1), plain.Version, "a new group has version 1, whatever it is given")
 		assert.Equal(t, plain, lookupTokenGroup(t, s, testAssetId(1)))
 
 		assert.Nil(t, lookupTokenGroup(t, s, testAssetId(99)))
@@ -150,6 +152,7 @@ func TestTokenGroupStore(t *testing.T, newStore func(t *testing.T) store.Engine)
 		assert.Equal(t, orgA, g.OrgId, "a group stays in its org")
 		assert.Equal(t, created.CreatedAt, g.CreatedAt)
 		assert.False(t, g.UpdatedAt.Before(created.UpdatedAt))
+		assert.Equal(t, int64(2), g.Version, "the next version")
 		assert.Equal(t, g, lookupTokenGroup(t, s, g.Id))
 
 		g.PrefixMatch = false
@@ -158,11 +161,47 @@ func TestTokenGroupStore(t *testing.T, newStore func(t *testing.T) store.Engine)
 		got := lookupTokenGroup(t, s, g.Id)
 		assert.False(t, got.PrefixMatch)
 		assert.Nil(t, got.OverrideTariffRef)
+		assert.Equal(t, int64(3), got.Version)
 
-		unknown := &store.TokenGroup{Id: testAssetId(99), OrgId: orgA, Name: "Unknown"}
+		unknown := &store.TokenGroup{Id: testAssetId(99), OrgId: orgA, Name: "Unknown", Version: 1}
 		assert.ErrorIs(t, s.UpdateTokenGroup(ctx, unknown), store.ErrNotFound)
 		unknown.Id = "not-a-uuid"
 		assert.ErrorIs(t, s.UpdateTokenGroup(ctx, unknown), store.ErrNotFound)
+	})
+
+	t.Run("an update names the version that it changes", func(t *testing.T) {
+		s := newStore(t)
+		g := createTokenGroup(t, s, testTokenGroup("Staff"))
+
+		// two changes that start from the same version: the first is stored
+		first, second := *g, *g
+		first.Name = "First"
+		require.NoError(t, s.UpdateTokenGroup(ctx, &first))
+		second.Name = "Second"
+		assert.ErrorIs(t, s.UpdateTokenGroup(ctx, &second), store.ErrVersionConflict)
+		assert.Equal(t, int64(1), second.Version, "a refused update leaves what it was given")
+		stored := lookupTokenGroup(t, s, g.Id)
+		assert.Equal(t, "First", stored.Name)
+		assert.Equal(t, int64(2), stored.Version)
+
+		for _, version := range []int64{0, 1, 3, -1} {
+			stale := *stored
+			stale.Version = version
+			stale.Name = "Stale"
+			assert.ErrorIs(t, s.UpdateTokenGroup(ctx, &stale), store.ErrVersionConflict, "version %d", version)
+		}
+		assert.Equal(t, stored, lookupTokenGroup(t, s, g.Id), "a refused update changes nothing")
+
+		// with the version that is stored it goes on
+		second.Version = stored.Version
+		require.NoError(t, s.UpdateTokenGroup(ctx, &second))
+		assert.Equal(t, int64(3), second.Version)
+		assert.Equal(t, "Second", lookupTokenGroup(t, s, g.Id).Name)
+
+		// the tokens of a group are not part of its version
+		addGroupToken(t, s, &second, "04A1B2C3")
+		require.NoError(t, s.SetTokenGroup(ctx, orgA, "04A1B2C3", nil))
+		assert.Equal(t, int64(3), lookupTokenGroup(t, s, g.Id).Version)
 	})
 
 	t.Run("the name of a group is unique in its org", func(t *testing.T) {

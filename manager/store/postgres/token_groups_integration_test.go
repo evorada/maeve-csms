@@ -7,6 +7,7 @@ package postgres_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 
@@ -336,4 +337,137 @@ func TestMigration_CreateTokenGroups(t *testing.T) {
 	assert.Zero(t, groups)
 	tokens, locations, transactions = counts()
 	assert.Equal(t, []int{2, 1, 1}, []int{tokens, locations, transactions})
+}
+
+// Migration 000052 gives the token groups a version and the CDRs an index on the time at
+// which they were stored; down takes both away again. Both ways work with groups, their
+// tokens and CDRs there, and the rows stay as they are.
+func TestMigration_AddTokenGroupVersion(t *testing.T) {
+	ctx := context.Background()
+
+	const (
+		versionBefore = 51
+		versionAfter  = 52
+		orgId         = "0193b2c4-0000-7000-8000-0000000000a1"
+		tariffId      = "0193b2c5-0000-7000-8000-000000000021"
+		groupId       = "0193b2c5-0000-7000-8000-000000000031"
+		otherGroupId  = "0193b2c5-0000-7000-8000-000000000032"
+		newGroupId    = "0193b2c5-0000-7000-8000-000000000033"
+		cdrId         = "0193b2c6-0000-7000-8000-0000000000c1"
+	)
+
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000052")
+
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, statement, args...)
+		require.NoError(t, err, statement)
+	}
+	added := func() []string {
+		rows, err := pool.Query(ctx, `
+			SELECT name FROM (
+				SELECT 'column ' || table_name || '.' || column_name FROM information_schema.columns
+				  WHERE table_name = 'token_groups' AND column_name = 'version'
+				UNION ALL SELECT 'index ' || indexname FROM pg_indexes WHERE indexname = 'idx_cdrs_org_created'
+			) objects(name)
+			ORDER BY name COLLATE "C"`)
+		require.NoError(t, err)
+		defer rows.Close()
+		names := []string{}
+		for rows.Next() {
+			var name string
+			require.NoError(t, rows.Scan(&name))
+			names = append(names, name)
+		}
+		require.NoError(t, rows.Err())
+		return names
+	}
+	wantAdded := []string{"column token_groups.version", "index idx_cdrs_org_created"}
+	// what the migration must leave as it is: the groups with their tokens, and the CDR
+	kept := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `
+			SELECT line FROM (
+				SELECT 'group ' || g.name || ' ' || g.prefix_match::text || ' ' || COALESCE(g.override_tariff_ref::text, '-') || ' ' ||
+				       COALESCE((SELECT string_agg(k.uid, ',' ORDER BY k.uid) FROM tokens k WHERE k.token_group_id = g.id), '-') AS line
+				FROM token_groups g
+				UNION ALL SELECT 'cdr ' || c.ocpi_id || ' ' || c.total_cost_incl_vat::text FROM cdrs c
+			) lines
+			ORDER BY line COLLATE "C"`)
+		require.NoError(t, err)
+		defer rows.Close()
+		lines := []string{}
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			lines = append(lines, line)
+		}
+		require.NoError(t, rows.Err())
+		return lines
+	}
+	versions := func() map[string]int64 {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT name, version FROM token_groups`)
+		require.NoError(t, err)
+		defer rows.Close()
+		got := map[string]int64{}
+		for rows.Next() {
+			var name string
+			var version int64
+			require.NoError(t, rows.Scan(&name, &version))
+			got[name] = version
+		}
+		require.NoError(t, rows.Err())
+		return got
+	}
+
+	// 1. before the migration: two groups, one with a tariff and a token, and a CDR
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, added())
+	exec(`INSERT INTO tariffs (id, org_id, party_ref, ocpi_id, name, current_version) VALUES ($1, $2, 'party-a', 'TARIFF-1', 'Staff', 1)`, tariffId, orgId)
+	exec(`INSERT INTO tariff_versions (tariff_id, version, currency, elements, created_by)
+	      VALUES ($1, 1, 'EUR', '[{"price_components": [{"type": "ENERGY", "price": 0.2, "step_size": 1}]}]', 'user:alice')`, tariffId)
+	exec(`INSERT INTO token_groups (id, org_id, name, prefix_match, override_tariff_ref)
+	      VALUES ($1, $3, 'Staff', true, $4), ($2, $3, 'Fleet', false, NULL)`, groupId, otherGroupId, orgId, tariffId)
+	exec(`INSERT INTO tokens (org_id, country_code, party_id, type, uid, contract_id, issuer, valid, cache_mode, last_updated, token_group_id)
+	      VALUES ($1, 'GB', 'TWK', 'RFID', 'TAG1', 'GBTWK012345678V', 'Issuer', true, 'ALWAYS', NOW(), $2)`, orgId, groupId)
+	exec(insertCdr, cdrId, orgId, "CDR-1", "DEBIT", nil, 5.80, 7.02)
+	wantKept := []string{"cdr CDR-1 7.0200", "group Fleet false - -", "group Staff true " + tariffId + " TAG1"}
+	require.Equal(t, wantKept, kept())
+
+	// 2. up: the groups that were there have version 1, and so has a new one
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantAdded, added())
+	assert.Equal(t, wantKept, kept())
+	exec(`INSERT INTO token_groups (id, org_id, name) VALUES ($1, $2, 'Guests')`, newGroupId, orgId)
+	assert.Equal(t, map[string]int64{"Staff": 1, "Fleet": 1, "Guests": 1}, versions())
+
+	// 3. the column counts, and takes no NULL
+	exec(`UPDATE token_groups SET version = version + 1, name = 'Employees' WHERE id = $1 AND version = 1`, groupId)
+	exec(`UPDATE token_groups SET version = version + 1 WHERE id = $1 AND version = 2`, groupId)
+	assert.Equal(t, map[string]int64{"Employees": 3, "Fleet": 1, "Guests": 1}, versions())
+	_, err := pool.Exec(ctx, `UPDATE token_groups SET version = NULL WHERE id = $1`, groupId)
+	assert.Error(t, err, "a group always has a version")
+	wantKept = []string{"cdr CDR-1 7.0200", "group Employees true " + tariffId + " TAG1", "group Fleet false - -", "group Guests false - -"}
+	require.Equal(t, wantKept, kept())
+
+	// 4. down, with the groups, the token and the CDR there: only the column and the index go
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, added())
+	assert.Equal(t, wantKept, kept())
+
+	// 5. up again: every group starts at version 1 again
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantAdded, added())
+	assert.Equal(t, wantKept, kept())
+	assert.Equal(t, map[string]int64{"Employees": 1, "Fleet": 1, "Guests": 1}, versions())
+
+	// 6. up when the column and the index are there already (a migration that is applied
+	// by hand): the versions stay
+	exec(`UPDATE token_groups SET version = 5 WHERE id = $1`, groupId)
+	up, err := os.ReadFile("migrations/000052_add_token_group_version.up.sql")
+	require.NoError(t, err)
+	exec(string(up))
+	assert.Equal(t, wantAdded, added())
+	assert.Equal(t, map[string]int64{"Employees": 5, "Fleet": 1, "Guests": 1}, versions())
 }

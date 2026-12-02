@@ -35,8 +35,10 @@ type Querier interface {
 	CountInventoryTokens(ctx context.Context, arg CountInventoryTokensParams) (int64, error)
 	CountMeterValues(ctx context.Context, arg CountMeterValuesParams) (int64, error)
 	// The records that refer to a tariff: the connectors that use it as their tariff or as
-	// their ad hoc tariff, the locations that have it as their default tariff and the token
-	// groups that have it as their override tariff.
+	// their ad hoc tariff, the locations that have it as their default tariff, the token
+	// groups that have it as their override tariff, and the tenant of the org of the tariff
+	// when its config names the tariff as its default tariff (default_tariff_ref, the id of
+	// the tariff in any case).
 	CountTariffReferences(ctx context.Context, tariffID pgtype.UUID) (CountTariffReferencesRow, error)
 	CountTransactionsFiltered(ctx context.Context, arg CountTransactionsFilteredParams) (int64, error)
 	// A connector belongs to the org of its EVSE. Returns no row when there is no such EVSE.
@@ -393,7 +395,8 @@ type Querier interface {
 	// The entitlement and config documents are only replaced by a document of the same or
 	// a newer version. The status, the slug and the org key are never changed here.
 	UpdateTenant(ctx context.Context, arg UpdateTenantParams) error
-	// An update of a group that does not exist returns no row.
+	// An update that names a version that is not stored returns no row: the group does not
+	// exist, or it was changed since the caller read it.
 	UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupParams) (TokenGroup, error)
 	UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (Transaction, error)
 	UpdateTransactionDetails(ctx context.Context, arg UpdateTransactionDetailsParams) (int64, error)

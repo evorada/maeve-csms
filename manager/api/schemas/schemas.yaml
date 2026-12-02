@@ -426,6 +426,11 @@ components:
           type: string
           format: uuid
           description: The org that owns the token. When a token is set it defaults to the org of the caller and must be an org that the caller may reach. Absent in a response when the storage does not keep it
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The token group of the org that the token is in; absent for a token in no group. It is changed with the token group operations, and ignored when a token is set
     RemoteStartTransactionRequest:
       type: object
       description: Request to remotely start a charging transaction
@@ -2284,6 +2289,14 @@ components:
           items:
             type: string
             maxLength: 255
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: |
+            The id of the tariff of the connectors at the location that have none of their
+            own: a tariff of the org and of the party of the location. A change that leaves
+            it out takes it away
     AssetLocation:
       type: object
       description: A location of an org, with the charge stations at it
@@ -2306,6 +2319,7 @@ components:
       - facilities
       - charging_when_closed
       - external_refs
+      - default_tariff_ref
       - version
       - created_at
       - updated_at
@@ -2361,6 +2375,12 @@ components:
           type: array
           items:
             type: string
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          nullable: true
+          description: The id of the tariff of the connectors at the location that have none of their own
         version:
           type: integer
           format: int64
@@ -2540,12 +2560,12 @@ components:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the tariff of the connector
+          description: The id of the tariff of the connector - a tariff of the org and of the party of the location
         adhoc_tariff_ref:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the ad hoc payment tariff of the connector
+          description: The id of the ad hoc payment tariff of the connector - a tariff of the org and of the party of the location whose current version has the type `AD_HOC_PAYMENT`
     AssetConnector:
       type: object
       description: A connector of an EVSE
@@ -3509,3 +3529,472 @@ components:
           format: uuid
           x-go-type: string
           description: The CDR of the transaction that can be corrected - its newest debit CDR; left out when the transaction has none, because its last correction only took back
+    TariffType:
+      type: string
+      description: The kind of a tariff (OCPI TariffType)
+      enum:
+      - AD_HOC_PAYMENT
+      - PROFILE_CHEAP
+      - PROFILE_FAST
+      - PROFILE_GREEN
+      - REGULAR
+      x-enum-varnames:
+      - TariffTypeAdHocPayment
+      - TariffTypeProfileCheap
+      - TariffTypeProfileFast
+      - TariffTypeProfileGreen
+      - TariffTypeRegular
+    TariffDisplayText:
+      type: object
+      description: A text in a language (OCPI DisplayText)
+      required:
+      - language
+      - text
+      properties:
+        language:
+          type: string
+          minLength: 2
+          maxLength: 2
+          description: ISO 639-1 language code
+        text:
+          type: string
+          maxLength: 512
+    TariffPriceComponent:
+      type: object
+      description: |
+        One price of a tariff element (OCPI PriceComponent), with two extensions for the time
+        dimensions - a grace period and a price per step
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          description: What the component charges for (OCPI TariffDimensionType)
+          enum:
+          - ENERGY
+          - FLAT
+          - PARKING_TIME
+          - TIME
+          x-enum-varnames:
+          - TariffPriceComponentTypeEnergy
+          - TariffPriceComponentTypeFlat
+          - TariffPriceComponentTypeParkingTime
+          - TariffPriceComponentTypeTime
+        price:
+          type: number
+          minimum: 0
+          description: |
+            The price without VAT, with at most 4 decimals: per kWh (`ENERGY`), per hour (`TIME`,
+            `PARKING_TIME`) or per session (`FLAT`). It is required, unless the component has
+            a `pricePerStep`: it is then the price per hour that follows from it, and can be
+            left out
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        vat:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: The VAT of the price in percent, with at most 2 decimals; left out when no VAT applies
+          x-go-type: money.Percent
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        stepSize:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The smallest amount that is billed - Wh (`ENERGY`) or seconds (`TIME`, `PARKING_TIME`); 1 when left out or 0. It has no meaning for `FLAT`
+        gracePeriodS:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            (`TIME`, `PARKING_TIME`) The first seconds of the dimension that are free - of the
+            session for the charging time, after the session stopped charging for the parking
+            time. Every component of a dimension of a tariff has the same grace period
+        pricePerStep:
+          type: number
+          minimum: 0
+          description: (`TIME`, `PARKING_TIME`) The price without VAT of one step of `stepSize` seconds, with at most 4 decimals. The time is then billed as started steps times this price
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    TariffRestrictions:
+      type: object
+      description: When a tariff element applies (OCPI TariffRestrictions). Times and dates are local to the location of the session
+      properties:
+        startTime:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Time of day from which the element applies, `HH:MM`
+        endTime:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Time of day before which the element applies, `HH:MM`; before `startTime` it is on the next day
+        startDate:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Date from which the element applies, `YYYY-MM-DD`
+        endDate:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Date before which the element applies, `YYYY-MM-DD`
+        minKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh from which the element applies
+        maxKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh below which the element applies
+        minCurrent:
+          type: number
+          format: double
+          description: Current in A, the sum over the phases, from which the element applies
+        maxCurrent:
+          type: number
+          format: double
+          description: Current in A below which the element applies
+        minPower:
+          type: number
+          format: double
+          description: Power in kW from which the element applies
+        maxPower:
+          type: number
+          format: double
+          description: Power in kW below which the element applies
+        minDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session from which the element applies
+        maxDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session before which the element applies
+        dayOfWeek:
+          type: array
+          description: The days of the week on which the element applies, each at most once
+          items:
+            type: string
+            enum:
+            - MONDAY
+            - TUESDAY
+            - WEDNESDAY
+            - THURSDAY
+            - FRIDAY
+            - SATURDAY
+            - SUNDAY
+            x-enum-varnames:
+            - TariffDayOfWeekMonday
+            - TariffDayOfWeekTuesday
+            - TariffDayOfWeekWednesday
+            - TariffDayOfWeekThursday
+            - TariffDayOfWeekFriday
+            - TariffDayOfWeekSaturday
+            - TariffDayOfWeekSunday
+        reservation:
+          type: string
+          description: The element is for a reservation, or for a reservation that expires (OCPI ReservationRestrictionType)
+          enum:
+          - RESERVATION
+          - RESERVATION_EXPIRES
+          x-enum-varnames:
+          - TariffReservationReservation
+          - TariffReservationReservationExpires
+    TariffElement:
+      type: object
+      description: A group of price components that applies when its restrictions hold (OCPI TariffElement). Of the elements with a component of a dimension, the first one that applies charges it
+      required:
+      - priceComponents
+      properties:
+        priceComponents:
+          type: array
+          minItems: 1
+          description: The prices of the element, at most one of each type
+          items:
+            $ref: '#/components/schemas/TariffPriceComponent'
+        restrictions:
+          $ref: '#/components/schemas/TariffRestrictions'
+    TariffIdleDetection:
+      type: object
+      description: |
+        How the sessions of a tariff are told to have stopped charging - a session is idle
+        while it draws less than the higher of the two powers. What is left out comes from
+        the settings of the manager
+      properties:
+        chargingPowerShare:
+          type: number
+          format: double
+          maximum: 1
+          description: A share of the highest power of the connector, above 0 and at most 1
+        minChargingPowerW:
+          type: number
+          format: double
+          minimum: 0
+          description: A power in W
+    TariffVersionInput:
+      type: object
+      description: The content of a tariff - an OCPI 2.2.1 Tariff with the extensions of the price components and the idle detection settings
+      required:
+      - currency
+      - elements
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: The currency of the prices (ISO 4217)
+        type:
+          $ref: '#/components/schemas/TariffType'
+        tariffAltText:
+          type: array
+          description: Texts that describe the tariff, one per language
+          items:
+            $ref: '#/components/schemas/TariffDisplayText'
+        tariffAltUrl:
+          type: string
+          maxLength: 255
+          description: The address of a page that describes the tariff
+        minPrice:
+          allOf:
+          - $ref: '#/components/schemas/Price'
+          description: What a session costs at least
+        maxPrice:
+          allOf:
+          - $ref: '#/components/schemas/Price'
+          description: What a session costs at most
+        startDateTime:
+          type: string
+          format: date-time
+          description: From when the tariff is chosen for new sessions; from now on when left out
+        endDateTime:
+          type: string
+          format: date-time
+          description: Until when the tariff is chosen for new sessions; without an end when left out
+        elements:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TariffElement'
+        energyMix:
+          type: object
+          additionalProperties: true
+          description: An OCPI 2.2.1 EnergyMix document, with the field names of OCPI; it is kept as it is given
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        idleDetection:
+          $ref: '#/components/schemas/TariffIdleDetection'
+    TariffInput:
+      description: A new tariff - what identifies it, and the content of its first version
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        required:
+        - partyRef
+        - name
+        properties:
+          orgId:
+            type: string
+            format: uuid
+            description: The org of the tariff - the org of the caller when left out, or an org in its scope
+          partyRef:
+            type: string
+            minLength: 1
+            description: The id of the party of the tenant that publishes the tariff, a CPO party
+          ocpiId:
+            type: string
+            minLength: 1
+            maxLength: 36
+            description: The OCPI id of the tariff, unique per party; the id of the tariff when left out
+          name:
+            type: string
+            minLength: 1
+            maxLength: 255
+            description: A label for the owner of the tariff; it can change and is not part of a version
+    TariffRename:
+      type: object
+      description: The new name of a tariff
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+    TariffVersion:
+      description: The content of a tariff at one version. A stored version never changes
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        required:
+        - tariffId
+        - version
+        - createdAt
+        properties:
+          tariffId:
+            type: string
+            format: uuid
+            x-go-type: string
+          version:
+            type: integer
+            description: The number of the version - 1 for the first version of a tariff
+          createdAt:
+            type: string
+            format: date-time
+          createdBy:
+            type: string
+            description: Who made the version - the subject of the caller, followed by `;act=` and whoever acted as the subject when somebody did
+    Tariff:
+      type: object
+      description: A tariff of an org, published through OCPI by one of the parties of the org. What a session is charged is in the versions of the tariff
+      required:
+      - id
+      - orgId
+      - partyRef
+      - ocpiId
+      - name
+      - currentVersion
+      - createdAt
+      - updatedAt
+      - current
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        partyRef:
+          type: string
+          description: The id of the party of the tenant that publishes the tariff
+        ocpiId:
+          type: string
+          description: The OCPI id of the tariff, unique per party
+        name:
+          type: string
+        currentVersion:
+          type: integer
+          description: The number of the newest version; the `ETag` of the tariff
+        current:
+          $ref: '#/components/schemas/TariffVersion'
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the tariff was deleted; left out for a tariff that is in use
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TariffPage:
+      type: object
+      description: A page of tariffs
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tariff'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenGroupInput:
+      type: object
+      description: The fields of a token group that its owner sets
+      required:
+      - name
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: |
+            The org of the token group: on a create the org of the caller when left out, or
+            an org in its scope; on a change the org that the group has
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The name of the group, unique in its org
+        prefixMatch:
+          type: boolean
+          default: false
+          description: The UIDs of the tokens of the group are prefixes - a presented UID that starts with one of them, in any case, belongs to the group
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with, whatever the tariff of the connector - a tariff of the org. A change that leaves it out takes it away
+    TokenGroup:
+      type: object
+      description: A group of tokens of an org, which the org can charge with a tariff of their own
+      required:
+      - id
+      - orgId
+      - name
+      - prefixMatch
+      - version
+      - createdAt
+      - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        name:
+          type: string
+        prefixMatch:
+          type: boolean
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with; left out for a group without one
+        version:
+          type: integer
+          format: int64
+          description: Changes with every change of the group (not of its tokens); the `ETag` of the group
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TokenGroupPage:
+      type: object
+      description: A page of token groups
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenGroup'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenPage:
+      type: object
+      description: A page of tokens
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Token'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page

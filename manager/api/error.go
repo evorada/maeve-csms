@@ -79,6 +79,16 @@ func ErrPreconditionFailed(msg string) render.Renderer {
 	}
 }
 
+// ErrPreconditionRequired answers a change that must name the version that it changes
+// (If-Match) and does not.
+func ErrPreconditionRequired(msg string) render.Renderer {
+	return &ErrResponse{
+		HTTPStatusCode: http.StatusPreconditionRequired,
+		StatusText:     http.StatusText(http.StatusPreconditionRequired),
+		ErrorText:      msg,
+	}
+}
+
 // ErrUnauthorized answers a request without a verified caller.
 var ErrUnauthorized = &ErrResponse{
 	HTTPStatusCode: http.StatusUnauthorized,

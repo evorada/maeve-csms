@@ -382,3 +382,21 @@ type CdrCorrectedData struct {
 	Token         CdrToken    `json:"token"`
 	Adhoc         bool        `json:"adhoc"`
 }
+
+// TariffUpdatedData is the payload of tariff.updated: a tariff of an org was created, got
+// a new version, got a new name or was deleted. It is emitted in the org of the tariff,
+// in the database transaction of the change.
+//
+// OcpiId is the OCPI id of the tariff and PartyRef the party of the org that publishes
+// it. Version is the current version of the tariff after the change: 1 for a new tariff,
+// the new version for one that got it, and the version that it had for a tariff that was
+// renamed or deleted. Change is "created", "versioned", "renamed" or "deleted". The
+// content of the tariff is not in the event: a consumer reads the tariff when it needs
+// it. A session that runs keeps the version that it started with.
+type TariffUpdatedData struct {
+	TariffId string `json:"tariff_id"`
+	OcpiId   string `json:"ocpi_id"`
+	PartyRef string `json:"party_ref"`
+	Version  int    `json:"version"`
+	Change   string `json:"change"` // TariffChange*
+}

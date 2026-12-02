@@ -496,6 +496,40 @@ func TestTariffStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		assert.NotNil(t, lookupTariff(t, s, again.Id).DeletedAt)
 	})
 
+	t.Run("the default tariff of the tenant is not deleted", func(t *testing.T) {
+		s := newStore(t)
+		byTenant := createTariff(t, s, testTariff("Default of the tenant"), testTariffVersion(3000))
+		ofOtherOrg := testTariff("Of another org")
+		ofOtherOrg.OrgId = orgB
+		createTariff(t, s, ofOtherOrg, testTariffVersion(2000))
+		unused := createTariff(t, s, testTariff("Unused"), testTariffVersion(2500))
+		tenant := func(orgId, slug, orgKey string, version int64, config string) *store.Tenant {
+			return &store.Tenant{OrgId: orgId, Path: tenantPath(orgId), Slug: slug, OrgKey: orgKey, ConfigVersion: version, Config: []byte(config)}
+		}
+		// the tenant of the org names its default tariff, in any case; the tenant of
+		// another org names tariffs that are not its own, which it is not charged with
+		require.NoError(t, s.PutTenant(ctx, tenant(orgA, "tenant-a", "aaaa", 1,
+			`{"version":1,"default_tariff_ref":"`+strings.ToUpper(byTenant.Id)+`"}`)))
+		require.NoError(t, s.PutTenant(ctx, tenant(orgB, "tenant-b", "bbbb", 1,
+			`{"version":1,"default_tariff_ref":"`+unused.Id+`"}`)))
+
+		assert.ErrorIs(t, s.DeleteTariff(ctx, byTenant.Id), store.ErrInUse, "the default tariff of the tenant")
+		assert.Nil(t, lookupTariff(t, s, byTenant.Id).DeletedAt)
+		require.NoError(t, s.DeleteTariff(ctx, unused.Id), "the config of another tenant holds no tariff of this org")
+		assert.NotNil(t, lookupTariff(t, s, unused.Id).DeletedAt)
+		require.NoError(t, s.DeleteTariff(ctx, ofOtherOrg.Id))
+
+		// a tenant that names another default tariff, or none, frees it
+		require.NoError(t, s.PutTenant(ctx, tenant(orgA, "tenant-a", "aaaa", 2, `{"version":2}`)))
+		require.NoError(t, s.DeleteTariff(ctx, byTenant.Id))
+		assert.NotNil(t, lookupTariff(t, s, byTenant.Id).DeletedAt)
+
+		// a default tariff that is not the id of a tariff holds nothing
+		other := createTariff(t, s, testTariff("Other"), testTariffVersion(2500))
+		require.NoError(t, s.PutTenant(ctx, tenant(orgA, "tenant-a", "aaaa", 3, `{"version":3,"default_tariff_ref":"the usual one"}`)))
+		require.NoError(t, s.DeleteTariff(ctx, other.Id))
+	})
+
 	t.Run("a deleted tariff stays readable and takes no changes", func(t *testing.T) {
 		s := newStore(t)
 		v := testTariffVersion(3000)

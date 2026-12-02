@@ -301,6 +301,12 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"delta":{"excl_vat":-5.8,"incl_vat":-7.02},"mode":"credit_only","reason":"charged twice","actor":"svc:billing",` +
 				`"token":{"uid":"DEADBEEF","type":"RFID","contract_id":"DEADBEEF","country_code":"","party_id":""},"adhoc":false}`,
 		},
+		"tariff.updated": {
+			payload: events.TariffUpdatedData{TariffId: "0193b2c5-0000-7000-8000-000000000021", OcpiId: "TARIFF-1",
+				PartyRef: "cpo-1", Version: 3, Change: events.TariffChangeVersioned},
+			want: `{"tariff_id":"0193b2c5-0000-7000-8000-000000000021","ocpi_id":"TARIFF-1","party_ref":"cpo-1",` +
+				`"version":3,"change":"versioned"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -328,12 +334,13 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 18)
+	assert.Len(t, events.AllTypes, 19)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
+		"tariff.updated",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

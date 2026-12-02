@@ -241,7 +241,8 @@ func (s *Server) approve(ctx context.Context, p *tenancy.Principal, orgId, csId 
 	}
 	approval.LocationId = loc.Id
 	for i, evse := range approval.Evses {
-		err := s.checkTariffRefs(ctx, orgId, evse.Connectors, func(j int) string { return fmt.Sprintf("evses[%d].connectors[%d].", i, j) })
+		err := s.checkTariffRefs(ctx, orgId, connectorTariffRefs(evse.Connectors, loc.PartyRef,
+			func(j int) string { return fmt.Sprintf("evses[%d].connectors[%d].", i, j) })...)
 		if err != nil {
 			return approved{}, err
 		}

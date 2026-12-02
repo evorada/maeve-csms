@@ -618,6 +618,7 @@ type TokenGroup struct {
 	OverrideTariffRef pgtype.UUID        `db:"override_tariff_ref" json:"override_tariff_ref"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Version           int64              `db:"version" json:"version"`
 }
 
 type Transaction struct {

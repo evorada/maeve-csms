@@ -14,7 +14,7 @@ import (
 const CreateTokenGroup = `-- name: CreateTokenGroup :one
 INSERT INTO token_groups (id, org_id, name, prefix_match, override_tariff_ref)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at
+RETURNING id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at, version
 `
 
 type CreateTokenGroupParams struct {
@@ -42,6 +42,7 @@ func (q *Queries) CreateTokenGroup(ctx context.Context, arg CreateTokenGroupPara
 		&i.OverrideTariffRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -57,7 +58,7 @@ func (q *Queries) DeleteTokenGroup(ctx context.Context, id pgtype.UUID) error {
 }
 
 const FindExactTokenGroup = `-- name: FindExactTokenGroup :one
-SELECT g.id, g.org_id, g.name, g.prefix_match, g.override_tariff_ref, g.created_at, g.updated_at FROM tokens t
+SELECT g.id, g.org_id, g.name, g.prefix_match, g.override_tariff_ref, g.created_at, g.updated_at, g.version FROM tokens t
 JOIN token_groups g ON g.id = t.token_group_id
 WHERE t.org_id = $1::uuid AND g.org_id = $1::uuid
   AND t.uid = $2::text
@@ -82,12 +83,13 @@ func (q *Queries) FindExactTokenGroup(ctx context.Context, arg FindExactTokenGro
 		&i.OverrideTariffRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
 
 const FindPrefixTokenGroup = `-- name: FindPrefixTokenGroup :one
-SELECT g.id, g.org_id, g.name, g.prefix_match, g.override_tariff_ref, g.created_at, g.updated_at FROM tokens t
+SELECT g.id, g.org_id, g.name, g.prefix_match, g.override_tariff_ref, g.created_at, g.updated_at, g.version FROM tokens t
 JOIN token_groups g ON g.id = t.token_group_id
 WHERE t.org_id = $1::uuid AND g.org_id = $1::uuid
   AND g.prefix_match
@@ -117,12 +119,13 @@ func (q *Queries) FindPrefixTokenGroup(ctx context.Context, arg FindPrefixTokenG
 		&i.OverrideTariffRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
 
 const GetTokenGroup = `-- name: GetTokenGroup :one
-SELECT id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at FROM token_groups WHERE id = $1
+SELECT id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at, version FROM token_groups WHERE id = $1
 `
 
 func (q *Queries) GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup, error) {
@@ -136,6 +139,7 @@ func (q *Queries) GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup
 		&i.OverrideTariffRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -195,7 +199,7 @@ func (q *Queries) ListTokenGroupMembers(ctx context.Context, arg ListTokenGroupM
 }
 
 const ListTokenGroups = `-- name: ListTokenGroups :many
-SELECT id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at FROM token_groups
+SELECT id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at, version FROM token_groups
 WHERE org_id = ANY($1::uuid[])
   AND id > $2::uuid
 ORDER BY id
@@ -225,6 +229,7 @@ func (q *Queries) ListTokenGroups(ctx context.Context, arg ListTokenGroupsParams
 			&i.OverrideTariffRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -265,9 +270,10 @@ UPDATE token_groups SET
     name = $1,
     prefix_match = $2,
     override_tariff_ref = $3,
+    version = version + 1,
     updated_at = NOW()
-WHERE id = $4
-RETURNING id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at
+WHERE id = $4 AND version = $5
+RETURNING id, org_id, name, prefix_match, override_tariff_ref, created_at, updated_at, version
 `
 
 type UpdateTokenGroupParams struct {
@@ -275,15 +281,18 @@ type UpdateTokenGroupParams struct {
 	PrefixMatch       bool        `db:"prefix_match" json:"prefix_match"`
 	OverrideTariffRef pgtype.UUID `db:"override_tariff_ref" json:"override_tariff_ref"`
 	ID                pgtype.UUID `db:"id" json:"id"`
+	Version           int64       `db:"version" json:"version"`
 }
 
-// An update of a group that does not exist returns no row.
+// An update that names a version that is not stored returns no row: the group does not
+// exist, or it was changed since the caller read it.
 func (q *Queries) UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupParams) (TokenGroup, error) {
 	row := q.db.QueryRow(ctx, UpdateTokenGroup,
 		arg.Name,
 		arg.PrefixMatch,
 		arg.OverrideTariffRef,
 		arg.ID,
+		arg.Version,
 	)
 	var i TokenGroup
 	err := row.Scan(
@@ -294,6 +303,7 @@ func (q *Queries) UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupPara
 		&i.OverrideTariffRef,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
