@@ -734,7 +734,7 @@ func TestCommandsInSingleMode(t *testing.T) {
 	require.NoError(t, err)
 	caller := callerOf(testOrgId, tenancy.OrgScopeSelf)
 	// requests are checked against the API spec, as on a single-tenant manager
-	r := routerOf(t, srv, scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware)
+	r := routerOf(t, srv, scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware(""))
 
 	rr := serve(r, as(caller, http.MethodPost, "/cs/"+csId+"/commands", resetSoft))
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())

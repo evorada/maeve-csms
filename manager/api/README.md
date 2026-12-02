@@ -43,6 +43,15 @@ The API is described by an OpenAPI spec that is split over several files:
    `400` by the generated code before the permission and the scope are checked; the answer says nothing about
    the charge station.
 
+   After `api.AuthzMiddleware`, `api.ValidationMiddleware` checks the request against the spec: its
+   parameters, and its body of at most 1 MiB (`413` above that). A request that breaks the spec is answered
+   `400` with the reason and never reaches the operation, so the schema of a request should state only what
+   every request must meet (types, required properties, enums, limits). What depends on the store, and what the
+   operation answers in its own way (`422` with the fields that break a rule), is checked in the operation,
+   after the spec. The defaults of the spec are not filled in: the operation applies them. Both middlewares
+   take the operation from the route that the router chose, so they are in `ChiServerOptions.Middlewares`
+   (the last one of the list runs first) and not on the router that mounts the API.
+
    An operation that creates or changes something that a tenant owns has one of `tenancy.WritePermissions` and
    is answered with `403` and the error `tenant_suspended` while that tenant is suspended: on a charge station
    by `api.AuthzMiddleware`, anywhere else by `Server.targetOrg`, which gives the operation the org that it
