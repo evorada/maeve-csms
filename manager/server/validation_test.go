@@ -347,6 +347,32 @@ func TestApiListenerAcceptsTheRequestsOfTheEndToEndSetup(t *testing.T) {
 	assert.Len(t, tokens, 2)
 }
 
+// A charge station is registered without a security profile, or with null, when the
+// default of its tenant is wanted: the spec allows what the operation accepts.
+func TestApiListenerRegistersAChargeStationWithoutASecurityProfile(t *testing.T) {
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	handler := newApiHandler(engine, devVerifier)
+
+	for csId, body := range map[string]string{
+		"cs001": `{}`,
+		"cs002": `{"securityProfile":null}`,
+		"cs003": `{"securityProfile":null,"base64SHA256Password":"DEADBEEF"}`,
+	} {
+		rr := requestWithBody(handler, http.MethodPost, "/api/v0/cs/"+csId, body)
+		require.Equal(t, http.StatusCreated, rr.Code, "%s: %s", body, rr.Body.String())
+		auth, err := engine.LookupChargeStationAuth(ctx, csId)
+		require.NoError(t, err)
+		require.NotNil(t, auth, csId)
+		assert.Equal(t, store.TLSWithBasicAuth, auth.SecurityProfile, body)
+
+		// the answer of the lookup always has the security profile
+		rr = get(handler, "/api/v0/cs/"+csId+"/auth", "")
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), `"securityProfile":1`)
+	}
+}
+
 // A query parameter that is sent empty is checked as an empty value, and a date-time
 // needs a time and a time zone.
 func TestApiListenerValidatesEmptyQueryParametersAndDateTimes(t *testing.T) {

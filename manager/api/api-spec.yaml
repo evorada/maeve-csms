@@ -2,7 +2,13 @@ openapi: 3.0.0
 info:
   version: 0.0.0
   title: MaEVe CSMS
-  description: Internal API to interact with the MaEVe CSMS, external clients should use OCPI.
+  description: |
+    Internal API to interact with the MaEVe CSMS, external clients should use OCPI.
+
+    A request that does not match this specification (a path or query parameter, a
+    header or the body) is answered with `400` and the reason, before its operation
+    runs. An operation that also answers `422` does so for the rules that its schema
+    does not state. A request with a body of more than 1 MiB is answered with `413`.
   contact:
     name: MaEVe team
     email: maeve-team@thoughtworks.com
