@@ -517,6 +517,134 @@ func (q *Queries) NextOcpp16TransactionId(ctx context.Context) (int32, error) {
 	return id, err
 }
 
+const QueryTransactions = `-- name: QueryTransactions :many
+SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at, t.no_cdr,
+       e.location_id,
+       (SELECT c.id FROM cdrs c
+        WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id AND c.financial_type = 'DEBIT'
+          AND c.revision = (SELECT max(d.revision) FROM cdrs d
+                            WHERE d.station_key = t.charge_station_id AND d.transaction_id = t.id AND d.financial_type = 'DEBIT')
+          AND NOT EXISTS (SELECT 1 FROM cdrs k WHERE k.credit_reference_id = c.id))::uuid AS cdr_id
+FROM transactions t
+LEFT JOIN asset_evses e ON e.station_key = t.charge_station_id
+    AND e.ocpp_evse_id = COALESCE(t.evse_id, t.connector_id)
+    AND e.org_id = t.org_id
+WHERE t.org_id = ANY($1::uuid[])
+  AND ($2::text IS NULL OR t.charge_station_id = $2::text)
+  AND ($3::uuid IS NULL OR e.location_id = $3::uuid)
+  AND ($4::text IS NULL
+       OR ($4::text = 'active' AND t.stop_timestamp IS NULL)
+       OR ($4::text = 'completed' AND t.stop_timestamp IS NOT NULL))
+  AND ($5::text IS NULL OR t.token_uid = $5::text)
+  AND ($6::timestamp IS NULL OR t.start_timestamp >= $6::timestamp)
+  AND ($7::timestamp IS NULL OR t.start_timestamp < $7::timestamp)
+  AND ($8::boolean
+       OR (t.start_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C")
+          < ($9::timestamp, $10::text COLLATE "C", $11::text COLLATE "C"))
+ORDER BY t.start_timestamp DESC, t.charge_station_id COLLATE "C" DESC, t.id COLLATE "C" DESC
+LIMIT $12
+`
+
+type QueryTransactionsParams struct {
+	OrgIds       []pgtype.UUID    `db:"org_ids" json:"org_ids"`
+	StationKey   pgtype.Text      `db:"station_key" json:"station_key"`
+	LocationID   pgtype.UUID      `db:"location_id" json:"location_id"`
+	Status       pgtype.Text      `db:"status" json:"status"`
+	TokenUid     pgtype.Text      `db:"token_uid" json:"token_uid"`
+	FromTime     pgtype.Timestamp `db:"from_time" json:"from_time"`
+	ToTime       pgtype.Timestamp `db:"to_time" json:"to_time"`
+	FirstPage    bool             `db:"first_page" json:"first_page"`
+	AfterStart   pgtype.Timestamp `db:"after_start" json:"after_start"`
+	AfterStation string           `db:"after_station" json:"after_station"`
+	AfterID      string           `db:"after_id" json:"after_id"`
+	RowLimit     int32            `db:"row_limit" json:"row_limit"`
+}
+
+type QueryTransactionsRow struct {
+	Transaction Transaction `db:"transaction" json:"transaction"`
+	LocationID  pgtype.UUID `db:"location_id" json:"location_id"`
+	CdrID       pgtype.UUID `db:"cdr_id" json:"cdr_id"`
+}
+
+// A page of the transactions of the orgs, of every charge station: the transaction that
+// started last first, then by charge station and id (by their bytes, the last first). The
+// page after the transaction with after_start, after_station and after_id, or the first
+// page.
+//
+// location_id is the location of the EVSE of the transaction in the asset model, when
+// that EVSE belongs to the org of the transaction (the EVSE id of an OCPP 1.6 transaction
+// is its connector id). cdr_id is the debit CDR of the transaction that stands: its
+// newest debit CDR, unless a credit CDR takes that one back.
+func (q *Queries) QueryTransactions(ctx context.Context, arg QueryTransactionsParams) ([]QueryTransactionsRow, error) {
+	rows, err := q.db.Query(ctx, QueryTransactions,
+		arg.OrgIds,
+		arg.StationKey,
+		arg.LocationID,
+		arg.Status,
+		arg.TokenUid,
+		arg.FromTime,
+		arg.ToTime,
+		arg.FirstPage,
+		arg.AfterStart,
+		arg.AfterStation,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []QueryTransactionsRow{}
+	for rows.Next() {
+		var i QueryTransactionsRow
+		if err := rows.Scan(
+			&i.Transaction.ID,
+			&i.Transaction.ChargeStationID,
+			&i.Transaction.TokenUid,
+			&i.Transaction.TokenType,
+			&i.Transaction.MeterStart,
+			&i.Transaction.MeterStop,
+			&i.Transaction.StartTimestamp,
+			&i.Transaction.StopTimestamp,
+			&i.Transaction.StoppedReason,
+			&i.Transaction.UpdatedSeqNo,
+			&i.Transaction.Offline,
+			&i.Transaction.CreatedAt,
+			&i.Transaction.UpdatedAt,
+			&i.Transaction.LastCost,
+			&i.Transaction.EvseID,
+			&i.Transaction.ConnectorID,
+			&i.Transaction.EnergyWh,
+			&i.Transaction.IDTokenGroup,
+			&i.Transaction.ReservationID,
+			&i.Transaction.OrgID,
+			&i.Transaction.TariffID,
+			&i.Transaction.TariffVersion,
+			&i.Transaction.TariffSource,
+			&i.Transaction.IdleStartedAt,
+			&i.Transaction.IdleS,
+			&i.Transaction.ChargingS,
+			&i.Transaction.AveragePowerW,
+			&i.Transaction.AnalysedAt,
+			&i.Transaction.CostCurrency,
+			&i.Transaction.CostExclVat,
+			&i.Transaction.CostInclVat,
+			&i.Transaction.CostFinal,
+			&i.Transaction.CostRatedAt,
+			&i.Transaction.NoCdr,
+			&i.LocationID,
+			&i.CdrID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const SetTransactionAnalysis = `-- name: SetTransactionAnalysis :execrows
 UPDATE transactions SET
     idle_started_at = $1::timestamptz,

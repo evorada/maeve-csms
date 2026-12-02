@@ -103,32 +103,38 @@ func (s *Server) ListTransactions(w http.ResponseWriter, r *http.Request, csId s
 	}
 
 	for _, txn := range transactions {
-		startTime, stopTime, meterStart, meterStop := transactionView(txn)
-
-		txnStatus := TransactionSummaryStatusActive
-		if txn.EndedSeqNo > 0 {
-			txnStatus = TransactionSummaryStatusCompleted
-		}
-
-		summary := TransactionSummary{
-			TransactionId: txn.TransactionId,
-			IdTag:         txn.IdToken,
-			StartTime:     startTime,
-			StopTime:      stopTime,
-			MeterStart:    meterStart,
-			MeterStop:     meterStop,
-			Status:        txnStatus,
-			ConnectorId:   txn.ConnectorId,
-			EvseId:        txn.EvseId,
-			StopReason:    txn.StopReason,
-			EnergyWh:      txn.EnergyWh,
-		}
-		summary.IdleStartedAt, summary.IdleS, summary.ChargingS, summary.AveragePowerW = analysisView(txn)
-		summary.TariffId, summary.TariffVersion, summary.Cost = txn.TariffId, txn.TariffVersion, costView(txn)
-		response.Transactions = append(response.Transactions, summary)
+		response.Transactions = append(response.Transactions, apiTransactionSummary(txn))
 	}
 
 	_ = render.Render(w, r, response)
+}
+
+// apiTransactionSummary is a transaction as the lists of the API show it, without its
+// meter values.
+func apiTransactionSummary(txn *store.Transaction) TransactionSummary {
+	startTime, stopTime, meterStart, meterStop := transactionView(txn)
+
+	txnStatus := TransactionSummaryStatusActive
+	if txn.EndedSeqNo > 0 {
+		txnStatus = TransactionSummaryStatusCompleted
+	}
+
+	summary := TransactionSummary{
+		TransactionId: txn.TransactionId,
+		IdTag:         txn.IdToken,
+		StartTime:     startTime,
+		StopTime:      stopTime,
+		MeterStart:    meterStart,
+		MeterStop:     meterStop,
+		Status:        txnStatus,
+		ConnectorId:   txn.ConnectorId,
+		EvseId:        txn.EvseId,
+		StopReason:    txn.StopReason,
+		EnergyWh:      txn.EnergyWh,
+	}
+	summary.IdleStartedAt, summary.IdleS, summary.ChargingS, summary.AveragePowerW = analysisView(txn)
+	summary.TariffId, summary.TariffVersion, summary.Cost = txn.TariffId, txn.TariffVersion, costView(txn)
+	return summary
 }
 
 // GetTransactionDetails answers with a transaction of the charge station. A transaction

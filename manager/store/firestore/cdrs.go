@@ -10,7 +10,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
-// The Firestore backend has no CDRs.
+// The Firestore backend has no CDRs, and no list of the transactions of every charge
+// station.
 
 func (s *Store) CreateCdr(context.Context, *store.Cdr) error {
 	return fmt.Errorf("CreateCdr: %w", store.ErrNotImplemented)
@@ -38,4 +39,12 @@ func (s *Store) CreateCdrCorrection(context.Context, *store.Cdr, *store.Cdr) err
 
 func (s *Store) ListEndedTransactionsWithoutCdr(context.Context, time.Time, int, int) ([]*store.Transaction, error) {
 	return nil, fmt.Errorf("ListEndedTransactionsWithoutCdr: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) SummarizeCdrs(context.Context, store.CdrFilter) ([]store.CdrSummaryRow, error) {
+	return nil, fmt.Errorf("SummarizeCdrs: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) QueryTransactions(context.Context, store.TransactionQuery) ([]*store.TransactionRecord, string, error) {
+	return nil, "", fmt.Errorf("QueryTransactions: %w", store.ErrNotImplemented)
 }

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/go-chi/render"
@@ -18,6 +20,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
 
 // The errors of the answers to a correction of a CDR that cannot be corrected start with
@@ -280,6 +283,14 @@ func apiCdr(cdr *store.Cdr) (*Cdr, error) {
 	if cdr.Id != "" {
 		out.Id, out.OcpiId = &cdr.Id, &cdr.OcpiId
 	}
+	if cdr.Tariff != nil {
+		out.Tariff = apiCdrTariff(cdr.Tariff)
+	}
+	priceInfo, err := json.Marshal(breakdown.PriceInfo())
+	if err != nil {
+		return nil, fmt.Errorf("%s: price info: %w", what, err)
+	}
+	out.PriceInfo = (*CdrPriceInfo)(&priceInfo)
 	if !cdr.CreatedAt.IsZero() {
 		out.CreatedAt = &cdr.CreatedAt
 	}
@@ -345,4 +356,425 @@ func apiTimeBreakdown(b rating.TimeBreakdown) CdrTimeBreakdown {
 		Minutes:   b.Minutes,
 		Cost:      apiPrice(b.Cost),
 	}
+}
+
+// apiCdrTariff is the tariff version that a CDR was rated with as the API shows it. The
+// price of the manager for sessions without a tariff is no version of a tariff: it has no
+// tariff id, no version number and no time at which it was made.
+func apiCdrTariff(version *store.TariffVersion) *CdrTariff {
+	v := apiTariffVersion(version)
+	out := &CdrTariff{
+		Currency:      v.Currency,
+		Type:          v.Type,
+		TariffAltText: v.TariffAltText,
+		TariffAltUrl:  v.TariffAltUrl,
+		MinPrice:      v.MinPrice,
+		MaxPrice:      v.MaxPrice,
+		StartDateTime: v.StartDateTime,
+		EndDateTime:   v.EndDateTime,
+		Elements:      v.Elements,
+		EnergyMix:     v.EnergyMix,
+		IdleDetection: v.IdleDetection,
+		CreatedBy:     v.CreatedBy,
+	}
+	if version.TariffId != "" {
+		out.TariffId = &v.TariffId
+	}
+	if version.Version > 0 {
+		out.Version = &v.Version
+	}
+	if !version.CreatedAt.IsZero() {
+		out.CreatedAt = &v.CreatedAt
+	}
+	return out
+}
+
+// maxExportPeriod is the longest period that the CDRs can be exported for.
+const maxExportPeriod = 366 * 24 * time.Hour
+
+// emspPattern is the issuer of tokens of a filter of CDRs: a country code and a party id,
+// as "CC*PID".
+var emspPattern = regexp.MustCompile(`^([A-Za-z]{2})\*([A-Za-z0-9]{1,3})$`)
+
+// cdrSelection is what the parameters of the operations on a selection of CDRs (the
+// list, the export and the sums) have in common.
+type cdrSelection struct {
+	From, To         *time.Time
+	PeriodField      *CdrPeriodField
+	PartyRef         *string
+	Emsp             *string
+	LocationId       *openapi_types.UUID
+	ChargeStationId  *string
+	TransactionId    *string
+	FinancialType    *CdrFinancialType
+	IncludeFree      *bool
+	ContractIdPrefix *string
+}
+
+// cdrFilter returns the filter of a selection of CDRs of the orgs that the caller may
+// reach, without a page. When a parameter has a value that it cannot have, or the scope
+// of the caller cannot be resolved, the request is answered and false is reported.
+func (s *Server) cdrFilter(w http.ResponseWriter, r *http.Request, p *tenancy.Principal, selection cdrSelection) (store.CdrFilter, bool) {
+	filter := store.CdrFilter{
+		PartyRef:         selection.PartyRef,
+		StationKey:       selection.ChargeStationId,
+		TransactionId:    selection.TransactionId,
+		From:             selection.From,
+		To:               selection.To,
+		ContractIdPrefix: selection.ContractIdPrefix,
+	}
+	invalid := func(format string, args ...any) (store.CdrFilter, bool) {
+		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf(format, args...)))
+		return store.CdrFilter{}, false
+	}
+	if selection.PeriodField != nil {
+		switch *selection.PeriodField {
+		case CdrPeriodFieldStart:
+			filter.PeriodField = store.CdrPeriodStart
+		case CdrPeriodFieldCreated:
+			filter.PeriodField = store.CdrPeriodCreated
+		default:
+			return invalid("periodField %q is not known: start or created", *selection.PeriodField)
+		}
+	}
+	if selection.Emsp != nil {
+		switch match := emspPattern.FindStringSubmatch(*selection.Emsp); {
+		case *selection.Emsp == cdrs.NoIssuer:
+			filter.NoEmsp = true
+		case match != nil:
+			filter.EmspCountryCode, filter.EmspPartyId = &match[1], &match[2]
+		default:
+			return invalid("emsp %q is not a party as CC*PID, or none", *selection.Emsp)
+		}
+	}
+	if selection.LocationId != nil {
+		locationId := selection.LocationId.String()
+		filter.LocationId = &locationId
+	}
+	if selection.FinancialType != nil {
+		financialType := store.CdrFinancialType(*selection.FinancialType)
+		if financialType != store.CdrFinancialTypeDebit && financialType != store.CdrFinancialTypeCredit {
+			return invalid("financialType %q is not known: DEBIT or CREDIT", *selection.FinancialType)
+		}
+		filter.FinancialType = &financialType
+	}
+	if selection.IncludeFree != nil {
+		filter.IncludeFree = *selection.IncludeFree
+	}
+	// a CDR belongs to the org of its transaction, which is never the org of what belongs
+	// to no org: the orgs of the caller are the orgs of its CDRs
+	orgIds, err := s.scoper.OrgIds(r.Context(), p)
+	if err != nil {
+		renderScopeError(w, r, err)
+		return store.CdrFilter{}, false
+	}
+	filter.OrgIds = orgIds
+	return filter, true
+}
+
+// renderCdrReadError answers a read of CDRs that failed with err.
+func renderCdrReadError(w http.ResponseWriter, r *http.Request, doing string, err error) {
+	var answer *assetAnswer
+	switch {
+	case errors.As(err, &answer):
+		_ = render.Render(w, r, answer.answer)
+	case errors.Is(err, store.ErrInvalidCursor):
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New("cursor is not the nextCursor of a page")))
+	case errors.Is(err, store.ErrNotImplemented):
+		_ = render.Render(w, r, errCdrsNotAvailable)
+	default:
+		slog.Error(doing, "method", r.Method, "path", r.URL.Path, "err", err)
+		_ = render.Render(w, r, errInternal)
+	}
+}
+
+// ListCdrs answers a page of the CDRs of the orgs that the caller may reach: the CDRs
+// that belong to those orgs, whoever owns their charge stations now.
+func (s *Server) ListCdrs(w http.ResponseWriter, r *http.Request, params ListCdrsParams) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := pageLimit(w, r, params.Limit)
+	if !ok {
+		return
+	}
+	filter, ok := s.cdrFilter(w, r, p, cdrSelection{
+		From: params.From, To: params.To, PeriodField: params.PeriodField, PartyRef: params.PartyRef, Emsp: params.Emsp,
+		LocationId: params.LocationId, ChargeStationId: params.ChargeStationId, TransactionId: params.TransactionId,
+		FinancialType: params.FinancialType, IncludeFree: params.IncludeFree, ContractIdPrefix: params.ContractIdPrefix,
+	})
+	if !ok {
+		return
+	}
+	filter.Page = store.PageRequest{Limit: limit}
+	if params.Cursor != nil {
+		filter.Page.Cursor = *params.Cursor
+	}
+
+	found, next, err := s.store.ListCdrs(r.Context(), filter)
+	if err != nil {
+		renderCdrReadError(w, r, "listing CDRs", err)
+		return
+	}
+	page := CdrPage{Items: make([]Cdr, len(found))}
+	for i, cdr := range found {
+		item, err := apiCdr(cdr)
+		if err != nil {
+			renderCdrReadError(w, r, "listing CDRs", err)
+			return
+		}
+		page.Items[i] = *item
+	}
+	if next != "" {
+		page.NextCursor = &next
+	}
+	render.JSON(w, r, page)
+}
+
+// GetCdr answers the CDR with the CDRs of its transaction. A CDR of an org that the
+// caller may not reach is answered like one that does not exist.
+func (s *Server) GetCdr(w http.ResponseWriter, r *http.Request, cdrId openapi_types.UUID) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	var cdr *store.Cdr
+	var chain []*store.Cdr
+	// in one store transaction: the CDR and the CDRs of its transaction as they are
+	// together
+	err := s.store.RunInTx(r.Context(), func(ctx context.Context) error {
+		var err error
+		if cdr, err = s.store.LookupCdr(ctx, cdrId.String()); err != nil {
+			return fmt.Errorf("look up CDR %s: %w", cdrId, err)
+		}
+		if cdr == nil {
+			return answerWith(ErrNotFound)
+		}
+		if err := s.visible(ctx, p, cdr.OrgId); err != nil {
+			return err
+		}
+		if chain, err = s.store.ListCdrsForTransaction(ctx, cdr.StationKey, cdr.TransactionId); err != nil {
+			return fmt.Errorf("list the CDRs of transaction %s/%s: %w", cdr.StationKey, cdr.TransactionId, err)
+		}
+		return nil
+	})
+	if err != nil {
+		renderCdrReadError(w, r, "reading a CDR", err)
+		return
+	}
+
+	out, err := apiCdr(cdr)
+	if err != nil {
+		renderCdrReadError(w, r, "reading a CDR", err)
+		return
+	}
+	entries := make([]CdrChainEntry, 0, len(chain))
+	for _, link := range chain {
+		// the CDRs of a transaction belong to one org; a CDR of another one is not shown
+		if !strings.EqualFold(link.OrgId, cdr.OrgId) {
+			continue
+		}
+		entry := CdrChainEntry{
+			Id:                link.Id,
+			OcpiId:            link.OcpiId,
+			Revision:          link.Revision,
+			FinancialType:     CdrFinancialType(link.FinancialType),
+			CreditReferenceId: link.CreditReferenceId,
+			Currency:          link.Currency,
+			TotalCost:         apiPrice(link.TotalCost),
+			CreatedAt:         link.CreatedAt,
+		}
+		if correction := link.Correction; correction != nil {
+			entry.Correction = &CdrCorrection{
+				Mode:          CdrCorrectionMode(correction.Mode),
+				Reason:        correction.Reason,
+				Actor:         correction.Actor,
+				OriginalCdrId: correction.OriginalCdrId,
+				At:            correction.At,
+			}
+		}
+		entries = append(entries, entry)
+	}
+	out.Chain = &entries
+	render.JSON(w, r, out)
+}
+
+// exportWriter counts what an export has written of its answer.
+type exportWriter struct {
+	http.ResponseWriter
+	written int
+}
+
+func (e *exportWriter) Write(p []byte) (int, error) {
+	n, err := e.ResponseWriter.Write(p)
+	e.written += n
+	return n, err
+}
+
+// Flush sends what was written so far to the caller.
+func (e *exportWriter) Flush() {
+	if flusher, ok := e.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// exporter returns what writes the CDRs of an export: with the decimals of the rounding
+// of the manager, the slug of the tenant of an org as its code and its name (the manager
+// keeps no other name of a tenant), and the names of the tariffs as they are now.
+func (s *Server) exporter() *cdrs.Exporter {
+	exporter := &cdrs.Exporter{
+		Decimals: rating.DefaultRounding().Scale,
+		Org: func(ctx context.Context, orgId string) (string, string, error) {
+			tenant, err := s.store.GetTenant(ctx, orgId)
+			if err != nil && !errors.Is(err, store.ErrNotImplemented) {
+				return "", "", err
+			}
+			if tenant == nil {
+				return "", "", nil
+			}
+			return tenant.Slug, tenant.Slug, nil
+		},
+		TariffName: func(ctx context.Context, tariffId string) (string, error) {
+			tariff, err := s.store.LookupTariff(ctx, tariffId)
+			if err != nil && !errors.Is(err, store.ErrNotImplemented) {
+				return "", err
+			}
+			if tariff == nil {
+				return "", nil
+			}
+			return tariff.Name, nil
+		},
+	}
+	if s.cdrs != nil && s.cdrs.Sessions != nil {
+		exporter.Decimals = s.cdrs.Sessions.Rater.EffectiveRounding().Scale
+	}
+	return exporter
+}
+
+// exportFileName returns the name of the file of an export: the period, the issuer of the
+// tokens and the party that the export is for, or ALL.
+func exportFileName(from, to time.Time, emsp, partyRef *string) string {
+	part := func(value *string) string {
+		if value == nil {
+			return "ALL"
+		}
+		// only what a file name can have on every system
+		return strings.Map(func(c rune) rune {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '.':
+				return c
+			case c == '*':
+				return -1
+			}
+			return '_'
+		}, *value)
+	}
+	moment := func(t time.Time) string {
+		t = t.UTC()
+		if t.Equal(t.Truncate(24 * time.Hour)) {
+			return t.Format("2006-01-02")
+		}
+		return t.Format("2006-01-02T150405Z")
+	}
+	return fmt.Sprintf("%s_%s_%s_%s.csv", moment(from), moment(to), part(emsp), part(partyRef))
+}
+
+// ExportCdrs answers the CDRs of a period as the CDR export (CSV, 44 columns). The CDRs
+// are written while they are read. An export that fails after its first lines were sent
+// cannot be answered with an error any more: its connection is closed, so that the caller
+// does not take what it got for the whole export.
+func (s *Server) ExportCdrs(w http.ResponseWriter, r *http.Request, params ExportCdrsParams) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	switch {
+	case !params.From.Before(params.To):
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New("to must be after from")))
+		return
+	case params.To.Sub(params.From) > maxExportPeriod:
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New("the period from from to to must not be longer than 366 days")))
+		return
+	}
+	filter, ok := s.cdrFilter(w, r, p, cdrSelection{
+		From: &params.From, To: &params.To, PeriodField: params.PeriodField, PartyRef: params.PartyRef, Emsp: params.Emsp,
+		LocationId: params.LocationId, ChargeStationId: params.ChargeStationId, TransactionId: params.TransactionId,
+		FinancialType: params.FinancialType, IncludeFree: params.IncludeFree, ContractIdPrefix: params.ContractIdPrefix,
+	})
+	if !ok {
+		return
+	}
+
+	// the headers are sent with the first line of the export
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFileName(params.From, params.To, params.Emsp, params.PartyRef)+`"`)
+	out := &exportWriter{ResponseWriter: w}
+	if _, err := s.exporter().Export(r.Context(), out, s.store, filter); err != nil {
+		if out.written == 0 {
+			w.Header().Del("Content-Type")
+			w.Header().Del("Content-Disposition")
+			renderCdrReadError(w, r, "exporting CDRs", err)
+			return
+		}
+		slog.Error("exporting CDRs: the export is cut off", "path", r.URL.Path, "err", err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// SummarizeCdrs answers the sums of a selection of the CDRs of the orgs that the caller
+// may reach, for each issuer of tokens and currency, as JSON or as CSV.
+func (s *Server) SummarizeCdrs(w http.ResponseWriter, r *http.Request, params SummarizeCdrsParams) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	asCsv := false
+	if params.Format != nil {
+		switch *params.Format {
+		case CdrSummaryFormatJson:
+		case CdrSummaryFormatCsv:
+			asCsv = true
+		default:
+			_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("format %q is not known: json or csv", *params.Format)))
+			return
+		}
+	}
+	filter, ok := s.cdrFilter(w, r, p, cdrSelection{
+		From: params.From, To: params.To, PeriodField: params.PeriodField, PartyRef: params.PartyRef, Emsp: params.Emsp,
+		LocationId: params.LocationId, ChargeStationId: params.ChargeStationId, TransactionId: params.TransactionId,
+		FinancialType: params.FinancialType, IncludeFree: params.IncludeFree, ContractIdPrefix: params.ContractIdPrefix,
+	})
+	if !ok {
+		return
+	}
+
+	rows, err := s.store.SummarizeCdrs(r.Context(), filter)
+	if err != nil {
+		renderCdrReadError(w, r, "summing CDRs", err)
+		return
+	}
+	if asCsv {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		if err := s.exporter().WriteSummary(w, rows); err != nil {
+			slog.Error("writing the sums of CDRs", "path", r.URL.Path, "err", err)
+		}
+		return
+	}
+	summary := CdrSummary{Rows: make([]CdrSummaryRow, len(rows))}
+	for i, row := range rows {
+		summary.Rows[i] = CdrSummaryRow{
+			Emsp:           cdrs.IssuerOf(row.EmspCountryCode, row.EmspPartyId),
+			Currency:       row.Currency,
+			CdrCount:       row.CdrCount,
+			TotalExclVat:   row.Total.ExclVat,
+			TotalInclVat:   row.Total.InclVat,
+			TotalEnergyKwh: float64(row.TotalEnergyWh) / 1000,
+		}
+		if row.EmspCountryCode != "" || row.EmspPartyId != "" {
+			countryCode, partyId := row.EmspCountryCode, row.EmspPartyId
+			summary.Rows[i].CountryCode, summary.Rows[i].PartyId = &countryCode, &partyId
+		}
+	}
+	render.JSON(w, r, summary)
 }

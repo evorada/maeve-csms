@@ -490,6 +490,77 @@ func (s *Store) ListTransactionsForChargeStation(ctx context.Context, chargeStat
 	return result, total, nil
 }
 
+// QueryTransactions lists a page of the transactions of the orgs of the query, of every
+// charge station, without their meter values, with the location of their EVSE and the
+// debit CDR that stands.
+func (s *Store) QueryTransactions(ctx context.Context, q store.TransactionQuery) ([]*store.TransactionRecord, string, error) {
+	if err := store.CheckTransactionQuery(q); err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	after, first, err := store.DecodeTransactionCursor(q.Page.Cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	orgIds, err := orgIdArray(q.OrgIds)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	if len(orgIds) == 0 {
+		return []*store.TransactionRecord{}, "", nil
+	}
+	params := QueryTransactionsParams{
+		OrgIds:     orgIds,
+		StationKey: toPgText(q.StationKey),
+		Status:     toPgText(q.Status),
+		TokenUid:   toPgText(q.TokenUid),
+		// the start of a transaction is stored without a time zone, in UTC
+		FromTime:     toNullTimestamp(q.From),
+		ToTime:       toNullTimestamp(q.To),
+		FirstPage:    first,
+		AfterStart:   timestampFromTime(after.Start.UTC()),
+		AfterStation: after.StationKey,
+		AfterID:      after.Id,
+	}
+	if q.LocationId != nil {
+		locationId, ok := assetId(*q.LocationId)
+		if !ok {
+			// an id that is not a UUID names no location
+			return []*store.TransactionRecord{}, "", nil
+		}
+		params.LocationID = locationId
+	}
+	limit := q.Page.EffectiveLimit()
+	// one more row than the page tells whether there is a next page
+	if params.RowLimit, err = safeIntToInt32(limit + 1); err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+
+	rows, err := s.readQueries(ctx).QueryTransactions(ctx, params)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	records := make([]*store.TransactionRecord, len(rows))
+	for i := range rows {
+		records[i] = &store.TransactionRecord{
+			Transaction: transactionSummary(&rows[i].Transaction),
+			LocationId:  optionalUUIDString(rows[i].LocationID),
+			CdrId:       optionalUUIDString(rows[i].CdrID),
+		}
+	}
+	nextCursor := ""
+	if more {
+		last := rows[limit-1].Transaction
+		nextCursor = store.EncodeTransactionCursor(store.TransactionCursor{
+			Start: timeFromTimestamp(last.StartTimestamp), StationKey: last.ChargeStationID, Id: last.ID,
+		})
+	}
+	return records, nextCursor, nil
+}
+
 // Helper function to convert PostgreSQL Transaction to store.Transaction
 func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*store.Transaction, error) {
 	// Retrieve meter values for this transaction

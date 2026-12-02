@@ -36,6 +36,18 @@ func TestEndedTransactionsWithoutCdr(t *testing.T) {
 	})
 }
 
+func TestQueryTransactions(t *testing.T) {
+	storetest.TestQueryTransactions(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
+func TestCdrSummary(t *testing.T) {
+	storetest.TestCdrSummary(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 // Nothing marks a transaction of the in-memory store but MarkTransactionNoCdr, which is
 // for the tests: the store is never upgraded.
 func TestMarkTransactionNoCdr(t *testing.T) {

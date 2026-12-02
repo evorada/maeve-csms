@@ -207,7 +207,9 @@ type Querier interface {
 	ListAssetLocations(ctx context.Context, arg ListAssetLocationsParams) ([]AssetLocation, error)
 	// A page of the CDRs of the orgs, by the start of the session and the id: the page after
 	// the CDR with after_start and after_id. The issuer is given in capital letters, as it is
-	// stored; the contract id prefix is a LIKE pattern, in which the store escapes %, _ and \.
+	// stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
+	// pattern, in which the store escapes %, _ and \. The period is one of the start of the
+	// session, or with by_created of the time at which the CDR was stored.
 	ListCdrs(ctx context.Context, arg ListCdrsParams) ([]Cdr, error)
 	// The CDRs of a transaction: by revision, the debit CDR of a revision before its credit
 	// CDR.
@@ -310,6 +312,16 @@ type Querier interface {
 	// The optional filters are nullable parameters: NULL means "no filter". No org is every
 	// org.
 	QueryMeterValues(ctx context.Context, arg QueryMeterValuesParams) ([]MeterValue, error)
+	// A page of the transactions of the orgs, of every charge station: the transaction that
+	// started last first, then by charge station and id (by their bytes, the last first). The
+	// page after the transaction with after_start, after_station and after_id, or the first
+	// page.
+	//
+	// location_id is the location of the EVSE of the transaction in the asset model, when
+	// that EVSE belongs to the org of the transaction (the EVSE id of an OCPP 1.6 transaction
+	// is its connector id). cdr_id is the debit CDR of the transaction that stands: its
+	// newest debit CDR, unless a credit CDR takes that one back.
+	QueryTransactions(ctx context.Context, arg QueryTransactionsParams) ([]QueryTransactionsRow, error)
 	// Like the other connectivity statements, it decides in its WHERE clause whether the
 	// event still applies, so that the events of one station that several manager replicas
 	// handle at the same time cannot interleave between a read and a write.
@@ -367,6 +379,10 @@ type Querier interface {
 	// transaction when the transaction is known, else the org of its charge station, else
 	// the legacy org (a charge station that is not registered).
 	StoreMeterValue(ctx context.Context, arg StoreMeterValueParams) error
+	// The sums of the CDRs that the filters of ListCdrs select, for each issuer of tokens and
+	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
+	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
+	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another

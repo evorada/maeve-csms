@@ -35,6 +35,14 @@ func TestCdrCorrection(t *testing.T) {
 	storetest.TestCdrCorrection(t, emptyTestStore)
 }
 
+func TestQueryTransactions(t *testing.T) {
+	storetest.TestQueryTransactions(t, emptyTestStore)
+}
+
+func TestCdrSummary(t *testing.T) {
+	storetest.TestCdrSummary(t, emptyTestStore)
+}
+
 func TestEndedTransactionsWithoutCdr(t *testing.T) {
 	storetest.TestEndedTransactionsWithoutCdr(t, emptyTestStore, func(t *testing.T, _ store.Engine, chargeStationId, transactionId string) {
 		markNoCdr(t, chargeStationId, transactionId)

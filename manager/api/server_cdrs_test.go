@@ -218,6 +218,23 @@ func TestCorrectCdr(t *testing.T) {
 		Correction: correction, CreatedAt: ptr(m.clock.Now()),
 	}
 	require.NotNil(t, result.Debit)
+	// the tariff version that it was rated with, as it was, and its price as a flat list
+	require.NotNil(t, result.Debit.Tariff)
+	tariffDocument, err := json.Marshal(result.Debit.Tariff)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"tariffId": "`+*original.TariffId+`", "version": 1, "currency": "EUR", "createdAt": "2026-01-02T03:04:05Z", "createdBy": "user:test",
+		"elements": [{"priceComponents": [
+			{"type": "ENERGY", "price": 0.3, "vat": 21, "stepSize": 1},
+			{"type": "PARKING_TIME", "price": 0, "vat": 21, "stepSize": 900, "gracePeriodS": 1800, "pricePerStep": 0.5}
+		]}]
+	}`, string(tariffDocument), "the tariff as the test stored it, with a price per step alone")
+	require.NotNil(t, result.Debit.PriceInfo)
+	assert.JSONEq(t, `{
+		"startPrice": 0, "energyPrice": 3.3, "chargingTimePrice": 0, "parkingTimePrice": 0, "totalPrice": 3.3,
+		"totalChargingTimeInMinutes": 135, "totalChargingTimeSteps": 0, "totalParkingTimeInMinutes": 25, "totalParkingTimeSteps": 0
+	}`, string(*result.Debit.PriceInfo))
+	want.Tariff, want.PriceInfo = result.Debit.Tariff, result.Debit.PriceInfo
 	assert.Equal(t, want, *result.Debit)
 	require.NotNil(t, result.Original.Location)
 	assert.Equal(t, &api.CdrLocation{

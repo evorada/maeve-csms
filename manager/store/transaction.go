@@ -4,10 +4,13 @@ package store
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/money"
@@ -232,6 +235,101 @@ func RoundWh(wh float64) (whole int64, ok bool) {
 	return 0, false
 }
 
+// The statuses that a TransactionQuery can ask for.
+const (
+	// TransactionStatusActive is a transaction that has not ended.
+	TransactionStatusActive = "active"
+	// TransactionStatusCompleted is a transaction that has ended.
+	TransactionStatusCompleted = "completed"
+)
+
+// TransactionQuery selects the transactions that QueryTransactions returns. Every set
+// field narrows the list.
+type TransactionQuery struct {
+	// OrgIds are the orgs whose transactions are listed: the orgs that the transactions
+	// belong to (Transaction.OrgId), which a transaction keeps when its charge station
+	// moves to another org. No org lists nothing.
+	OrgIds     []string
+	StationKey *string
+	// LocationId is the location of the EVSE of the transaction
+	// (TransactionRecord.LocationId).
+	LocationId *string
+	// Status is TransactionStatusActive or TransactionStatusCompleted; nil lists both.
+	Status   *string
+	TokenUid *string
+	// From and To are a period of the start of the transaction: from From, before To.
+	From *time.Time
+	To   *time.Time
+	// Page is the page to return. The cursor holds the start, the charge station and the
+	// id of the last transaction of the previous page (EncodeTransactionCursor).
+	Page PageRequest
+}
+
+// TransactionRecord is a transaction in a list across charge stations: the transaction
+// without its meter values, with what such a list shows next to it.
+type TransactionRecord struct {
+	Transaction *Transaction
+	// LocationId is the location (AssetLocation.Id) of the EVSE of the transaction in the
+	// asset model as it is now: the EVSE of the charge station with the EVSE id of the
+	// transaction (for OCPP 1.6 its connector id), when that EVSE belongs to the org of
+	// the transaction. It is nil when there is no such EVSE: the EVSEs of a charge
+	// station that moved to another org are EVSEs of that org.
+	LocationId *string
+	// CdrId is the debit CDR of the transaction that stands: its newest debit CDR, unless
+	// a credit CDR takes that one back. It is nil for a transaction that runs, for one
+	// that has no CDR, and for one whose last correction only took back.
+	CdrId *string
+}
+
+// TransactionCursor is where a page of QueryTransactions starts: after the transaction
+// with the start, the charge station and the id.
+type TransactionCursor struct {
+	Start      time.Time
+	StationKey string
+	Id         string
+}
+
+// EncodeTransactionCursor returns the cursor of the page of QueryTransactions that
+// follows the transaction.
+func EncodeTransactionCursor(after TransactionCursor) string {
+	// a JSON list, so that no character of a station key or of an id can end a part
+	document, _ := json.Marshal([]string{after.Start.UTC().Format(time.RFC3339Nano), after.StationKey, after.Id})
+	return base64.RawURLEncoding.EncodeToString(document)
+}
+
+// DecodeTransactionCursor returns the transaction after which a page of QueryTransactions
+// starts; first is true for "", the first page. A cursor that EncodeTransactionCursor did
+// not make is an error wrapping ErrInvalidCursor.
+func DecodeTransactionCursor(cursor string) (after TransactionCursor, first bool, err error) {
+	if cursor == "" {
+		return TransactionCursor{}, true, nil
+	}
+	document, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return TransactionCursor{}, false, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+	}
+	var parts []string
+	if err := json.Unmarshal(document, &parts); err != nil || len(parts) != 3 {
+		return TransactionCursor{}, false, fmt.Errorf("%w: not a start, a charge station and an id", ErrInvalidCursor)
+	}
+	start, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return TransactionCursor{}, false, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+	}
+	if parts[1] == "" || parts[2] == "" || strings.ContainsRune(parts[1]+parts[2], 0) {
+		return TransactionCursor{}, false, fmt.Errorf("%w: not a charge station and an id", ErrInvalidCursor)
+	}
+	return TransactionCursor{Start: start.UTC(), StationKey: parts[1], Id: parts[2]}, false, nil
+}
+
+// CheckTransactionQuery checks what QueryTransactions is given: a status that it knows.
+func CheckTransactionQuery(q TransactionQuery) error {
+	if q.Status != nil && *q.Status != TransactionStatusActive && *q.Status != TransactionStatusCompleted {
+		return fmt.Errorf("%q is not a status of a transaction: %s or %s", *q.Status, TransactionStatusActive, TransactionStatusCompleted)
+	}
+	return nil
+}
+
 // TransactionStore stores the charging transactions.
 //
 // A transaction is identified by (chargeStationId, transactionId) in every backend:
@@ -294,6 +392,13 @@ type TransactionStore interface {
 	// and no meter value to tell it from) is not listed either: nothing says when its
 	// session was. Firestore returns ErrNotImplemented.
 	ListEndedTransactionsWithoutCdr(ctx context.Context, endedBefore time.Time, offset, limit int) ([]*Transaction, error)
+	// QueryTransactions returns a page of the transactions of the orgs of the query, of
+	// every charge station, without their meter values: the transaction that started
+	// last first, then by charge station and id (by their bytes, the last first). It
+	// also returns the cursor of the next page ("" after the last page). A cursor that
+	// is not one of a previous page is an error wrapping ErrInvalidCursor; a query that
+	// CheckTransactionQuery refuses is an error. Firestore returns ErrNotImplemented.
+	QueryTransactions(ctx context.Context, q TransactionQuery) ([]*TransactionRecord, string, error)
 }
 
 // CheckTransactionTariff checks what SetTransactionTariff is given: a source, and a

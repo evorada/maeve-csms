@@ -394,6 +394,14 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListEndedTransactionsWithoutCdr(ctx, time.Now(), 0, 10)
 			return err
 		},
+		"SummarizeCdrs": func() error {
+			_, err := s.SummarizeCdrs(ctx, store.CdrFilter{OrgIds: []string{"org001"}})
+			return err
+		},
+		"QueryTransactions": func() error {
+			_, _, err := s.QueryTransactions(ctx, store.TransactionQuery{OrgIds: []string{"org001"}})
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

@@ -28,4 +28,8 @@
 // references of the credit CDRs tell. A cdr.corrected event is stored with the CDRs of a
 // correction. Nothing here moves money: what follows from a CDR or from a correction is
 // for whoever reads the events.
+//
+// The Exporter writes CDRs as the CDR export (CSV, 44 columns, ExportColumns): a line for
+// each CDR with its amounts without VAT as they are stored, read from the store page by
+// page and written as it is read, and the sums of CDRs for each issuer of tokens as CSV.
 package cdrs

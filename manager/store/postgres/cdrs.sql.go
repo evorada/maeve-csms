@@ -346,17 +346,22 @@ WHERE org_id = ANY($1::uuid[])
   AND ($2::text IS NULL OR party_ref = $2::text)
   AND ($3::text IS NULL OR emsp_country_code = $3::text)
   AND ($4::text IS NULL OR emsp_party_id = $4::text)
-  AND ($5::uuid IS NULL OR location_id = $5::uuid)
-  AND ($6::text IS NULL OR station_key = $6::text)
-  AND ($7::text IS NULL OR transaction_id = $7::text)
-  AND ($8::timestamptz IS NULL OR start_date_time >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR start_date_time < $9::timestamptz)
-  AND ($10::text IS NULL OR financial_type = $10::text)
-  AND ($11::boolean OR total_cost_excl_vat <> 0)
-  AND ($12::text IS NULL OR contract_id ILIKE $12::text || '%')
-  AND (start_date_time, id) > ($13::timestamptz, $14::uuid)
+  AND (NOT $5::boolean OR emsp_country_code IS NULL)
+  AND ($6::uuid IS NULL OR location_id = $6::uuid)
+  AND ($7::text IS NULL OR station_key = $7::text)
+  AND ($8::text IS NULL OR transaction_id = $8::text)
+  AND ($9::timestamptz IS NULL
+       OR (NOT $10::boolean AND start_date_time >= $9::timestamptz)
+       OR ($10::boolean AND created_at >= $9::timestamptz))
+  AND ($11::timestamptz IS NULL
+       OR (NOT $10::boolean AND start_date_time < $11::timestamptz)
+       OR ($10::boolean AND created_at < $11::timestamptz))
+  AND ($12::text IS NULL OR financial_type = $12::text)
+  AND ($13::boolean OR total_cost_excl_vat <> 0)
+  AND ($14::text IS NULL OR contract_id ILIKE $14::text || '%')
+  AND (start_date_time, id) > ($15::timestamptz, $16::uuid)
 ORDER BY start_date_time, id
-LIMIT $15
+LIMIT $17
 `
 
 type ListCdrsParams struct {
@@ -364,10 +369,12 @@ type ListCdrsParams struct {
 	PartyRef         pgtype.Text        `db:"party_ref" json:"party_ref"`
 	EmspCountryCode  pgtype.Text        `db:"emsp_country_code" json:"emsp_country_code"`
 	EmspPartyID      pgtype.Text        `db:"emsp_party_id" json:"emsp_party_id"`
+	NoEmsp           bool               `db:"no_emsp" json:"no_emsp"`
 	LocationID       pgtype.UUID        `db:"location_id" json:"location_id"`
 	StationKey       pgtype.Text        `db:"station_key" json:"station_key"`
 	TransactionID    pgtype.Text        `db:"transaction_id" json:"transaction_id"`
 	FromTime         pgtype.Timestamptz `db:"from_time" json:"from_time"`
+	ByCreated        bool               `db:"by_created" json:"by_created"`
 	ToTime           pgtype.Timestamptz `db:"to_time" json:"to_time"`
 	FinancialType    pgtype.Text        `db:"financial_type" json:"financial_type"`
 	IncludeFree      bool               `db:"include_free" json:"include_free"`
@@ -379,17 +386,21 @@ type ListCdrsParams struct {
 
 // A page of the CDRs of the orgs, by the start of the session and the id: the page after
 // the CDR with after_start and after_id. The issuer is given in capital letters, as it is
-// stored; the contract id prefix is a LIKE pattern, in which the store escapes %, _ and \.
+// stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
+// pattern, in which the store escapes %, _ and \. The period is one of the start of the
+// session, or with by_created of the time at which the CDR was stored.
 func (q *Queries) ListCdrs(ctx context.Context, arg ListCdrsParams) ([]Cdr, error) {
 	rows, err := q.db.Query(ctx, ListCdrs,
 		arg.OrgIds,
 		arg.PartyRef,
 		arg.EmspCountryCode,
 		arg.EmspPartyID,
+		arg.NoEmsp,
 		arg.LocationID,
 		arg.StationKey,
 		arg.TransactionID,
 		arg.FromTime,
+		arg.ByCreated,
 		arg.ToTime,
 		arg.FinancialType,
 		arg.IncludeFree,
@@ -546,6 +557,107 @@ func (q *Queries) ListCdrsForTransaction(ctx context.Context, arg ListCdrsForTra
 			&i.Remark,
 			&i.Correction,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SummarizeCdrs = `-- name: SummarizeCdrs :many
+SELECT emsp_country_code, emsp_party_id, currency,
+       count(*)::bigint AS cdr_count,
+       sum(total_cost_excl_vat)::numeric AS total_excl_vat,
+       sum(total_cost_incl_vat)::numeric AS total_incl_vat,
+       sum(CASE WHEN financial_type = 'CREDIT' THEN -total_energy_wh ELSE total_energy_wh END)::bigint AS total_energy_wh
+FROM cdrs
+WHERE org_id = ANY($1::uuid[])
+  AND ($2::text IS NULL OR party_ref = $2::text)
+  AND ($3::text IS NULL OR emsp_country_code = $3::text)
+  AND ($4::text IS NULL OR emsp_party_id = $4::text)
+  AND (NOT $5::boolean OR emsp_country_code IS NULL)
+  AND ($6::uuid IS NULL OR location_id = $6::uuid)
+  AND ($7::text IS NULL OR station_key = $7::text)
+  AND ($8::text IS NULL OR transaction_id = $8::text)
+  AND ($9::timestamptz IS NULL
+       OR (NOT $10::boolean AND start_date_time >= $9::timestamptz)
+       OR ($10::boolean AND created_at >= $9::timestamptz))
+  AND ($11::timestamptz IS NULL
+       OR (NOT $10::boolean AND start_date_time < $11::timestamptz)
+       OR ($10::boolean AND created_at < $11::timestamptz))
+  AND ($12::text IS NULL OR financial_type = $12::text)
+  AND ($13::boolean OR total_cost_excl_vat <> 0)
+  AND ($14::text IS NULL OR contract_id ILIKE $14::text || '%')
+GROUP BY emsp_country_code, emsp_party_id, currency
+ORDER BY count(*) DESC, emsp_country_code COLLATE "C" NULLS LAST, emsp_party_id COLLATE "C" NULLS LAST, currency COLLATE "C"
+`
+
+type SummarizeCdrsParams struct {
+	OrgIds           []pgtype.UUID      `db:"org_ids" json:"org_ids"`
+	PartyRef         pgtype.Text        `db:"party_ref" json:"party_ref"`
+	EmspCountryCode  pgtype.Text        `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID      pgtype.Text        `db:"emsp_party_id" json:"emsp_party_id"`
+	NoEmsp           bool               `db:"no_emsp" json:"no_emsp"`
+	LocationID       pgtype.UUID        `db:"location_id" json:"location_id"`
+	StationKey       pgtype.Text        `db:"station_key" json:"station_key"`
+	TransactionID    pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	FromTime         pgtype.Timestamptz `db:"from_time" json:"from_time"`
+	ByCreated        bool               `db:"by_created" json:"by_created"`
+	ToTime           pgtype.Timestamptz `db:"to_time" json:"to_time"`
+	FinancialType    pgtype.Text        `db:"financial_type" json:"financial_type"`
+	IncludeFree      bool               `db:"include_free" json:"include_free"`
+	ContractIDPrefix pgtype.Text        `db:"contract_id_prefix" json:"contract_id_prefix"`
+}
+
+type SummarizeCdrsRow struct {
+	EmspCountryCode pgtype.Text    `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID     pgtype.Text    `db:"emsp_party_id" json:"emsp_party_id"`
+	Currency        string         `db:"currency" json:"currency"`
+	CdrCount        int64          `db:"cdr_count" json:"cdr_count"`
+	TotalExclVat    pgtype.Numeric `db:"total_excl_vat" json:"total_excl_vat"`
+	TotalInclVat    pgtype.Numeric `db:"total_incl_vat" json:"total_incl_vat"`
+	TotalEnergyWh   int64          `db:"total_energy_wh" json:"total_energy_wh"`
+}
+
+// The sums of the CDRs that the filters of ListCdrs select, for each issuer of tokens and
+// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
+// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
+func (q *Queries) SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error) {
+	rows, err := q.db.Query(ctx, SummarizeCdrs,
+		arg.OrgIds,
+		arg.PartyRef,
+		arg.EmspCountryCode,
+		arg.EmspPartyID,
+		arg.NoEmsp,
+		arg.LocationID,
+		arg.StationKey,
+		arg.TransactionID,
+		arg.FromTime,
+		arg.ByCreated,
+		arg.ToTime,
+		arg.FinancialType,
+		arg.IncludeFree,
+		arg.ContractIDPrefix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SummarizeCdrsRow{}
+	for rows.Next() {
+		var i SummarizeCdrsRow
+		if err := rows.Scan(
+			&i.EmspCountryCode,
+			&i.EmspPartyID,
+			&i.Currency,
+			&i.CdrCount,
+			&i.TotalExclVat,
+			&i.TotalInclVat,
+			&i.TotalEnergyWh,
 		); err != nil {
 			return nil, err
 		}

@@ -215,47 +215,18 @@ func (s *Store) ListCdrs(_ context.Context, filter store.CdrFilter) ([]*store.Cd
 	if err != nil {
 		return nil, "", fmt.Errorf("list CDRs: %w", err)
 	}
-	orgIds := make([]string, len(filter.OrgIds))
-	for i, orgId := range filter.OrgIds {
-		parsed, err := uuid.Parse(orgId)
-		if err != nil {
-			return nil, "", fmt.Errorf("list CDRs: invalid org id %q: %w", orgId, err)
-		}
-		orgIds[i] = parsed.String()
-	}
-	locationId := ""
-	if filter.LocationId != nil {
-		key, ok := assetKey(*filter.LocationId)
-		if !ok {
-			// an id that is not a UUID names no location
-			return []*store.Cdr{}, "", nil
-		}
-		locationId = key
+	selects, err := cdrSelection(filter)
+	if err != nil {
+		return nil, "", fmt.Errorf("list CDRs: %w", err)
 	}
 
 	s.Lock()
 	defer s.Unlock()
 	var matching []*store.Cdr
 	for _, cdr := range s.cdrs {
-		// a CDR without an issuer is found by no filter on the issuer
-		countryCode, partyId, hasIssuer := cdr.Issuer()
-		switch {
-		case !slices.Contains(orgIds, cdr.OrgId),
-			filter.PartyRef != nil && (cdr.PartyRef == nil || *cdr.PartyRef != *filter.PartyRef),
-			filter.EmspCountryCode != nil && (!hasIssuer || countryCode != strings.ToUpper(*filter.EmspCountryCode)),
-			filter.EmspPartyId != nil && (!hasIssuer || partyId != strings.ToUpper(*filter.EmspPartyId)),
-			filter.LocationId != nil && (cdr.LocationId == nil || *cdr.LocationId != locationId),
-			filter.StationKey != nil && cdr.StationKey != *filter.StationKey,
-			filter.TransactionId != nil && cdr.TransactionId != *filter.TransactionId,
-			filter.From != nil && cdr.StartDateTime.Before(*filter.From),
-			filter.To != nil && !cdr.StartDateTime.Before(*filter.To),
-			filter.FinancialType != nil && cdr.FinancialType != *filter.FinancialType,
-			!filter.IncludeFree && cdr.TotalCost.ExclVat == 0,
-			filter.ContractIdPrefix != nil && !hasPrefixFold(cdr.Token.ContractId, *filter.ContractIdPrefix),
-			!first && compareCdrPosition(cdr.StartDateTime, cdr.Id, afterStart, afterId) <= 0:
-			continue
+		if selects(cdr) && (first || compareCdrPosition(cdr.StartDateTime, cdr.Id, afterStart, afterId) > 0) {
+			matching = append(matching, cdr)
 		}
-		matching = append(matching, cdr)
 	}
 	slices.SortFunc(matching, func(a, b *store.Cdr) int {
 		return compareCdrPosition(a.StartDateTime, a.Id, b.StartDateTime, b.Id)
@@ -274,6 +245,114 @@ func (s *Store) ListCdrs(_ context.Context, filter store.CdrFilter) ([]*store.Cd
 		}
 	}
 	return cdrs, nextCursor, nil
+}
+
+// cdrSelection returns what tells whether the filter selects a CDR, whatever its page.
+func cdrSelection(filter store.CdrFilter) (func(cdr *store.Cdr) bool, error) {
+	if err := store.CheckCdrFilter(filter); err != nil {
+		return nil, err
+	}
+	orgIds := make([]string, len(filter.OrgIds))
+	for i, orgId := range filter.OrgIds {
+		parsed, err := uuid.Parse(orgId)
+		if err != nil {
+			return nil, fmt.Errorf("invalid org id %q: %w", orgId, err)
+		}
+		orgIds[i] = parsed.String()
+	}
+	locationId := ""
+	if filter.LocationId != nil {
+		key, ok := assetKey(*filter.LocationId)
+		if !ok {
+			// an id that is not a UUID names no location
+			return func(*store.Cdr) bool { return false }, nil
+		}
+		locationId = key
+	}
+
+	return func(cdr *store.Cdr) bool {
+		// a CDR without an issuer is found by no filter on the issuer
+		countryCode, partyId, hasIssuer := cdr.Issuer()
+		// the period is one of the start of the session, or of the time of the CDR
+		at := cdr.StartDateTime
+		if filter.PeriodField == store.CdrPeriodCreated {
+			at = cdr.CreatedAt
+		}
+		switch {
+		case !slices.Contains(orgIds, cdr.OrgId),
+			filter.PartyRef != nil && (cdr.PartyRef == nil || *cdr.PartyRef != *filter.PartyRef),
+			filter.EmspCountryCode != nil && (!hasIssuer || countryCode != strings.ToUpper(*filter.EmspCountryCode)),
+			filter.EmspPartyId != nil && (!hasIssuer || partyId != strings.ToUpper(*filter.EmspPartyId)),
+			filter.NoEmsp && hasIssuer,
+			filter.LocationId != nil && (cdr.LocationId == nil || *cdr.LocationId != locationId),
+			filter.StationKey != nil && cdr.StationKey != *filter.StationKey,
+			filter.TransactionId != nil && cdr.TransactionId != *filter.TransactionId,
+			filter.From != nil && at.Before(*filter.From),
+			filter.To != nil && !at.Before(*filter.To),
+			filter.FinancialType != nil && cdr.FinancialType != *filter.FinancialType,
+			!filter.IncludeFree && cdr.TotalCost.ExclVat == 0,
+			filter.ContractIdPrefix != nil && !hasPrefixFold(cdr.Token.ContractId, *filter.ContractIdPrefix):
+			return false
+		}
+		return true
+	}, nil
+}
+
+// SummarizeCdrs sums the CDRs that the filter selects, one row for each issuer of tokens
+// and currency.
+func (s *Store) SummarizeCdrs(_ context.Context, filter store.CdrFilter) ([]store.CdrSummaryRow, error) {
+	selects, err := cdrSelection(filter)
+	if err != nil {
+		return nil, fmt.Errorf("summarize CDRs: %w", err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	type key struct{ countryCode, partyId, currency string }
+	sums := map[key]*store.CdrSummaryRow{}
+	for _, cdr := range s.cdrs {
+		if !selects(cdr) {
+			continue
+		}
+		// a CDR without an issuer has neither a country code nor a party id
+		countryCode, partyId, _ := cdr.Issuer()
+		k := key{countryCode, partyId, cdr.Currency}
+		row := sums[k]
+		if row == nil {
+			row = &store.CdrSummaryRow{EmspCountryCode: countryCode, EmspPartyId: partyId, Currency: cdr.Currency}
+			sums[k] = row
+		}
+		row.CdrCount++
+		row.Total.ExclVat += cdr.TotalCost.ExclVat
+		row.Total.InclVat += cdr.TotalCost.InclVat
+		if cdr.FinancialType == store.CdrFinancialTypeCredit {
+			row.TotalEnergyWh -= cdr.TotalEnergyWh
+		} else {
+			row.TotalEnergyWh += cdr.TotalEnergyWh
+		}
+	}
+
+	summary := make([]store.CdrSummaryRow, 0, len(sums))
+	for _, row := range sums {
+		summary = append(summary, *row)
+	}
+	// the CDRs without an issuer come after those of every issuer
+	withoutIssuer := func(row store.CdrSummaryRow) int {
+		if row.EmspCountryCode == "" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(summary, func(a, b store.CdrSummaryRow) int {
+		return cmp.Or(
+			cmp.Compare(b.CdrCount, a.CdrCount),
+			cmp.Compare(withoutIssuer(a), withoutIssuer(b)),
+			strings.Compare(a.EmspCountryCode, b.EmspCountryCode),
+			strings.Compare(a.EmspPartyId, b.EmspPartyId),
+			strings.Compare(a.Currency, b.Currency),
+		)
+	})
+	return summary, nil
 }
 
 // compareCdrPosition orders two CDRs of a list by their start and then by their id, as
@@ -408,4 +487,160 @@ func transactionEnd(transaction *store.Transaction) (at time.Time, ended bool) {
 		}
 	}
 	return at, ended
+}
+
+// transactionStart returns when a transaction started: its stored start or, for a
+// transaction without one, the time of its first meter value. known is false for a
+// transaction without either.
+func transactionStart(transaction *store.Transaction) (at time.Time, known bool) {
+	if transaction.StartedAt != nil {
+		return *transaction.StartedAt, true
+	}
+	for _, meterValue := range transaction.MeterValues {
+		sampledAt, err := time.Parse(time.RFC3339, meterValue.Timestamp)
+		if err == nil && (!known || sampledAt.Before(at)) {
+			at, known = sampledAt, true
+		}
+	}
+	return at, known
+}
+
+// standingCdr returns the id of the debit CDR of a transaction that stands: its newest
+// debit CDR, unless a credit CDR takes that one back. The caller holds the lock.
+func (s *Store) standingCdr(stationKey, transactionId string) *string {
+	var newest *store.Cdr
+	credited := map[string]bool{}
+	for _, cdr := range s.cdrs {
+		if cdr.StationKey != stationKey || cdr.TransactionId != transactionId {
+			continue
+		}
+		switch {
+		case cdr.CreditReferenceId != nil:
+			credited[*cdr.CreditReferenceId] = true
+		case newest == nil || cdr.Revision > newest.Revision:
+			newest = cdr
+		}
+	}
+	if newest == nil || credited[newest.Id] {
+		return nil
+	}
+	id := newest.Id
+	return &id
+}
+
+// evseLocation returns the location of the EVSE of a transaction: the EVSE of its charge
+// station with its EVSE id (for OCPP 1.6 its connector id), when that EVSE belongs to the
+// org of the transaction. The caller holds the lock.
+func (s *Store) evseLocation(transaction *store.Transaction) *string {
+	evseId := transaction.EvseId
+	if evseId == nil {
+		evseId = transaction.ConnectorId
+	}
+	if evseId == nil {
+		return nil
+	}
+	for _, evse := range s.assetEvses {
+		if evse.StationKey == transaction.ChargeStationId && evse.OcppEvseId == *evseId &&
+			evse.OrgId == stationOrgId(transaction.OrgId) {
+			locationId := evse.LocationId
+			return &locationId
+		}
+	}
+	return nil
+}
+
+// QueryTransactions lists a page of the transactions of the orgs of the query, of every
+// charge station, without their meter values. A transaction without a stored start or
+// stop (the store keeps none for an OCPP 2.0.1 transaction) is listed with the time of
+// its first meter value as its start and, when it has ended, that of its last one as its
+// stop.
+func (s *Store) QueryTransactions(_ context.Context, q store.TransactionQuery) ([]*store.TransactionRecord, string, error) {
+	if err := store.CheckTransactionQuery(q); err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	after, first, err := store.DecodeTransactionCursor(q.Page.Cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	orgs, err := orgIdSet(q.OrgIds)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	locationId := ""
+	if q.LocationId != nil {
+		key, ok := assetKey(*q.LocationId)
+		if !ok {
+			// an id that is not a UUID names no location
+			return []*store.TransactionRecord{}, "", nil
+		}
+		locationId = key
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	type listed struct {
+		record *store.TransactionRecord
+		start  time.Time
+	}
+	// the order of a list: the start, the charge station and the id, the last first
+	position := func(start time.Time, stationKey, id string, otherStart time.Time, otherStationKey, otherId string) int {
+		return cmp.Or(otherStart.Compare(start), strings.Compare(otherStationKey, stationKey), strings.Compare(otherId, id))
+	}
+	var matching []listed
+	for _, transaction := range s.transactions {
+		start, startKnown := transactionStart(transaction)
+		// the times of a transaction are kept to the microsecond, as PostgreSQL keeps them
+		start = tariffTime(start)
+		end, ended := transactionEnd(transaction)
+		completed := ended || transaction.EndedSeqNo > 0
+		location := s.evseLocation(transaction)
+		switch {
+		case !orgs[stationOrgId(transaction.OrgId)],
+			q.StationKey != nil && transaction.ChargeStationId != *q.StationKey,
+			q.LocationId != nil && (location == nil || *location != locationId),
+			q.Status != nil && (*q.Status == store.TransactionStatusCompleted) != completed,
+			q.TokenUid != nil && transaction.IdToken != *q.TokenUid,
+			q.From != nil && start.Before(*q.From),
+			q.To != nil && !start.Before(*q.To),
+			!first && position(start, transaction.ChargeStationId, transaction.TransactionId, after.Start, after.StationKey, after.Id) <= 0:
+			continue
+		}
+
+		summary := *transaction
+		summary.MeterValues = nil
+		if startKnown {
+			summary.StartedAt = &start
+		}
+		if ended {
+			end = tariffTime(end)
+			summary.StoppedAt = &end
+		}
+		matching = append(matching, listed{
+			record: &store.TransactionRecord{
+				Transaction: &summary,
+				LocationId:  location,
+				CdrId:       s.standingCdr(transaction.ChargeStationId, transaction.TransactionId),
+			},
+			start: start,
+		})
+	}
+	slices.SortFunc(matching, func(a, b listed) int {
+		return position(a.start, a.record.Transaction.ChargeStationId, a.record.Transaction.TransactionId,
+			b.start, b.record.Transaction.ChargeStationId, b.record.Transaction.TransactionId)
+	})
+
+	limit := q.Page.EffectiveLimit()
+	nextCursor := ""
+	if len(matching) > limit {
+		matching = matching[:limit]
+		last := matching[limit-1]
+		nextCursor = store.EncodeTransactionCursor(store.TransactionCursor{
+			Start: last.start, StationKey: last.record.Transaction.ChargeStationId, Id: last.record.Transaction.TransactionId,
+		})
+	}
+	records := make([]*store.TransactionRecord, len(matching))
+	for i, m := range matching {
+		records[i] = m.record
+	}
+	return records, nextCursor, nil
 }

@@ -843,6 +843,71 @@ each new CDR (the credit CDR with its negative `total_cost` and its `credit_refe
 The manager moves no money: a correction only writes CDRs and events, and a consumer of `cdr.corrected` decides
 what follows from it. With Firestore storage there are no CDRs, and the operation is answered with `501`.
 
+#### Sessions, CDRs and the CDR export
+
+The sessions and the CDRs of an org are read through the API (`/api/v0`), across all its charge stations, with
+the permission `cpms.session.read`. The fields and the parameters are in camelCase. A session and its CDRs belong
+to the org that owned the charge station when the session started, and stay with it when the charge station
+moves to another org: each caller gets what belongs to the orgs that it may reach, and a CDR of another org is
+answered with `404`, like one that does not exist. A suspended tenant can still read.
+
+| Operation | What it answers |
+|-----------|-----------------|
+| `GET /sessions` | A page of the transactions of every charge station, the one that started last first: what `GET /cs/{csId}/transactions` shows of a transaction, with `chargeStationId`, `orgId`, `locationId` (the location of its EVSE in the asset model as it is now, when that EVSE belongs to the org of the session), `tariffSource` and `cdrId` (its newest debit CDR, unless a correction took that one back and charged nothing in its place). Filters: `chargeStationId`, `locationId`, `status` (`active`, `completed`), `tokenUid`, `from` and `to` (the start of the session) |
+| `GET /cdrs` | A page of CDRs, by the start of their session and then by their id. Filters: see below |
+| `GET /cdrs/{cdrId}` | One CDR with the tariff version that the session was rated with (`tariff`), the charging periods, the price by its parts (`priceBreakdown`, and `priceInfo`, the same amounts as a flat list) and `chain`: every CDR of its transaction, by revision, the debit CDR of a revision before its credit CDR |
+| `GET /cdrs/export` | The CDRs of a period as CSV: the CDR export |
+| `GET /cdrs/summary` | The number of CDRs, their total cost and their energy for each issuer of tokens and currency, the row with the most CDRs first; with `format=csv` as CSV |
+
+The lists come in pages of `limit` (50, at most 200) with `nextCursor`, which is the `cursor` of the next page.
+The transactions that had ended before the database was upgraded to keep CDRs are in the list of the sessions,
+without a CDR.
+
+The list, the export and the sums of the CDRs have the same filters:
+
+| Parameter | Selects |
+|-----------|---------|
+| `from`, `to` | A period: from `from`, before `to`. The export needs both, at most 366 days apart |
+| `periodField` | What the period is about: `start` (the default), the start of the session, or `created`, the time at which the CDR was stored. With `start` the credit and the new debit CDR of a correction are in the period of their session, so an export of a past month changes when one of its sessions is corrected; with `created` they are in the period in which the correction was made, and a period that is over does not change any more |
+| `partyRef` | The CDRs of the locations of a party of the org |
+| `emsp` | The CDRs whose token was issued by a party, as `CC*PID` in any case, or `none` for the CDRs whose token has no issuer |
+| `locationId`, `chargeStationId`, `transactionId` | The CDRs of a location, of a charge station (as in `/cs/{csId}`), of a transaction |
+| `financialType` | `DEBIT` or `CREDIT` |
+| `includeFree` | Also the CDRs whose total cost without VAT is zero (sessions without energy, with a free tariff, or without a price), which are left out otherwise |
+| `contractIdPrefix` | The CDRs whose token has a contract id that starts with a text, in any case |
+
+**The CDR export** is CSV with 44 columns: a first line with their names, then a line for each CDR, by the start
+of the session and then by the id. The fields are separated by `;`, numbers have a decimal point, and the file
+is named after the period and the filters (`Content-Disposition`, `<from>_<to>_<emsp or ALL>_<party or ALL>.csv`).
+The amounts are without VAT and are those of the CDRs as they are stored: nothing is rated again and nothing is
+rounded. They have 2 decimals (`rounding_scale` when that is more), and never fewer than the stored amount has. A
+credit CDR has the negative amounts that it is stored with and a negative `Volume`, so the lines of a CDR and of
+its credit CDR add up to nothing, and the sums of `GET /cdrs/summary` with the same filters are the sums of the
+lines. The CDRs are written while they are read, 200 at a time; an export that fails after its first lines were
+sent closes the connection before the answer is complete.
+
+| Columns | Value |
+|---------|-------|
+| `CDR_ID` | The OCPI id of the CDR |
+| `Start_datetime`, `End_datetime` | The start and the end of the session in UTC (`2026-10-01T10:00:00Z`) |
+| `LocalStart_datetime`, `LocalEnd_datetime`, `Timezone` | The same in the time zone of the location, with its offset (`2026-10-01T12:00:00+02:00`), and that time zone; UTC for a CDR without a location |
+| `Duration`, `Volume` | The duration in hours, with 4 decimals, and the energy in kWh, with 3 |
+| `Charge_Point_Address`, `Charge_Point_ZIP`, `Charge_Point_City`, `Charge_Point_Country`, `Location_ID`, `ExternalReference` | The location as the CDR recorded it: address, postal code, city, country, OCPI id, and the first of its external references |
+| `Charge_Point_ID`, `ConnectorId` | The id of the charge station without its org key, and that id with the OCPI id of the connector (`CP001-1`) |
+| `Authentication_ID`, `Contract_ID` | The UID and the contract id of the token |
+| `Service_Provider_ID`, `Token_OU_Code` | The country code and the party id of the issuer of the token (`ESABC`), and its party id |
+| `Infra_Provider_ID` | The country code and the party id of the party of the location |
+| `OU_Code`, `OU_Name` | The slug of the tenant (the manager keeps no other name of a tenant) |
+| `Tariff_Name`, `Tariff_kWh` | The name that the tariff has now, and the price per kWh without VAT of the first energy component of the tariff version of the CDR, with 4 decimals |
+| `Calculated_Cost` | The total cost |
+| `Start_Tariff`, `EnergyCosts`, `Charging_Time_Cost`, `Parking_Time_Cost` | The start fee, and the cost of the energy, of the charging time and of the parking time |
+| `Meter_ID`, `MeterStart`, `MeterStop` | The serial number of the meter, and the meter start and stop in Wh |
+| `TransactionId` | The id that the transaction is stored with |
+| `ApprovalStatus` | `APPROVED` for a debit CDR, `CREDIT` for a credit CDR |
+| `Charge_Point_Type`, `Product_Type`, `Tariff_Type`, `OBIS_Code`, `Token_OU_Name`, `Owner`, `Operator`, `Sub_Operator`, `FirstSuccessfulSync` | Empty: the manager has nothing for them |
+
+With Firestore storage these operations answer `501`.
+
 ### Root certificate provider
 
 There are several implementations of RootCertProvider:

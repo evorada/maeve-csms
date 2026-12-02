@@ -123,53 +123,26 @@ func (s *Store) ListCdrs(ctx context.Context, filter store.CdrFilter) ([]*store.
 	if err != nil {
 		return nil, "", fmt.Errorf("list CDRs: %w", err)
 	}
-	// the first page starts before every CDR
-	params := ListCdrsParams{
-		AfterStart: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
-		AfterID:    pgtype.UUID{Valid: true},
+	params, nothing, err := cdrFilterParams(filter)
+	if err != nil {
+		return nil, "", fmt.Errorf("list CDRs: %w", err)
 	}
+	if nothing {
+		return []*store.Cdr{}, "", nil
+	}
+	// the first page starts before every CDR
+	params.AfterStart = pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
+	params.AfterID = pgtype.UUID{Valid: true}
 	if !first {
 		params.AfterStart = pgtype.Timestamptz{Time: afterStart, Valid: true}
 		if params.AfterID, err = pgUUID(afterId); err != nil {
 			return nil, "", fmt.Errorf("list CDRs: %w", err)
 		}
 	}
-
-	params.OrgIds = make([]pgtype.UUID, len(filter.OrgIds))
-	for i, orgId := range filter.OrgIds {
-		if params.OrgIds[i], err = pgUUID(orgId); err != nil {
-			return nil, "", fmt.Errorf("list CDRs: invalid org id %q: %w", orgId, err)
-		}
-	}
-	if len(params.OrgIds) == 0 {
-		return []*store.Cdr{}, "", nil
-	}
-	if filter.LocationId != nil {
-		locationId, ok := assetId(*filter.LocationId)
-		if !ok {
-			// an id that is not a UUID names no location
-			return []*store.Cdr{}, "", nil
-		}
-		params.LocationID = locationId
-	}
 	limit := filter.Page.EffectiveLimit()
 	// one more row than the page tells whether there is a next page
 	if params.RowLimit, err = safeIntToInt32(limit + 1); err != nil {
 		return nil, "", fmt.Errorf("list CDRs: %w", err)
-	}
-	params.PartyRef = toPgText(filter.PartyRef)
-	params.EmspCountryCode = upperPgText(filter.EmspCountryCode)
-	params.EmspPartyID = upperPgText(filter.EmspPartyId)
-	params.StationKey = toPgText(filter.StationKey)
-	params.TransactionID = toPgText(filter.TransactionId)
-	params.FromTime = toNullTimestamptz(filter.From)
-	params.ToTime = toNullTimestamptz(filter.To)
-	params.IncludeFree = filter.IncludeFree
-	if filter.FinancialType != nil {
-		params.FinancialType = pgtype.Text{String: string(*filter.FinancialType), Valid: true}
-	}
-	if filter.ContractIdPrefix != nil {
-		params.ContractIDPrefix = pgtype.Text{String: likeEscaper.Replace(*filter.ContractIdPrefix), Valid: true}
 	}
 
 	rows, err := s.readQueries(ctx).ListCdrs(ctx, params)
@@ -191,6 +164,98 @@ func (s *Store) ListCdrs(ctx context.Context, filter store.CdrFilter) ([]*store.
 		nextCursor = store.EncodeCdrCursor(cdrs[limit-1].StartDateTime, cdrs[limit-1].Id)
 	}
 	return cdrs, nextCursor, nil
+}
+
+// cdrFilterParams returns the filters of a CDR filter as the parameters of ListCdrs,
+// without those of its page. nothing is true for a filter that selects no CDR whatever
+// is stored: one without an org, and one with a location id that is not an id.
+func cdrFilterParams(filter store.CdrFilter) (params ListCdrsParams, nothing bool, err error) {
+	if err := store.CheckCdrFilter(filter); err != nil {
+		return ListCdrsParams{}, false, err
+	}
+	if params.OrgIds, err = orgIdArray(filter.OrgIds); err != nil {
+		return ListCdrsParams{}, false, err
+	}
+	if len(params.OrgIds) == 0 {
+		return ListCdrsParams{}, true, nil
+	}
+	if filter.LocationId != nil {
+		locationId, ok := assetId(*filter.LocationId)
+		if !ok {
+			// an id that is not a UUID names no location
+			return ListCdrsParams{}, true, nil
+		}
+		params.LocationID = locationId
+	}
+	params.PartyRef = toPgText(filter.PartyRef)
+	params.EmspCountryCode = upperPgText(filter.EmspCountryCode)
+	params.EmspPartyID = upperPgText(filter.EmspPartyId)
+	params.NoEmsp = filter.NoEmsp
+	params.StationKey = toPgText(filter.StationKey)
+	params.TransactionID = toPgText(filter.TransactionId)
+	params.FromTime = toNullTimestamptz(filter.From)
+	params.ToTime = toNullTimestamptz(filter.To)
+	params.ByCreated = filter.PeriodField == store.CdrPeriodCreated
+	params.IncludeFree = filter.IncludeFree
+	if filter.FinancialType != nil {
+		params.FinancialType = pgtype.Text{String: string(*filter.FinancialType), Valid: true}
+	}
+	if filter.ContractIdPrefix != nil {
+		params.ContractIDPrefix = pgtype.Text{String: likeEscaper.Replace(*filter.ContractIdPrefix), Valid: true}
+	}
+	return params, false, nil
+}
+
+// SummarizeCdrs sums the CDRs that the filter selects in the database, one row for each
+// issuer of tokens and currency.
+func (s *Store) SummarizeCdrs(ctx context.Context, filter store.CdrFilter) ([]store.CdrSummaryRow, error) {
+	params, nothing, err := cdrFilterParams(filter)
+	if err != nil {
+		return nil, fmt.Errorf("summarize CDRs: %w", err)
+	}
+	if nothing {
+		return []store.CdrSummaryRow{}, nil
+	}
+	rows, err := s.readQueries(ctx).SummarizeCdrs(ctx, SummarizeCdrsParams{
+		OrgIds:           params.OrgIds,
+		PartyRef:         params.PartyRef,
+		EmspCountryCode:  params.EmspCountryCode,
+		EmspPartyID:      params.EmspPartyID,
+		NoEmsp:           params.NoEmsp,
+		LocationID:       params.LocationID,
+		StationKey:       params.StationKey,
+		TransactionID:    params.TransactionID,
+		FromTime:         params.FromTime,
+		ByCreated:        params.ByCreated,
+		ToTime:           params.ToTime,
+		FinancialType:    params.FinancialType,
+		IncludeFree:      params.IncludeFree,
+		ContractIDPrefix: params.ContractIDPrefix,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("summarize CDRs: %w", err)
+	}
+	summary := make([]store.CdrSummaryRow, len(rows))
+	for i, row := range rows {
+		exclVat, _, err := amountFromNumeric(row.TotalExclVat)
+		if err != nil {
+			return nil, fmt.Errorf("summarize CDRs: total without VAT: %w", err)
+		}
+		inclVat, _, err := amountFromNumeric(row.TotalInclVat)
+		if err != nil {
+			return nil, fmt.Errorf("summarize CDRs: total with VAT: %w", err)
+		}
+		summary[i] = store.CdrSummaryRow{
+			// a CDR without an issuer has neither
+			EmspCountryCode: row.EmspCountryCode.String,
+			EmspPartyId:     row.EmspPartyID.String,
+			Currency:        row.Currency,
+			CdrCount:        row.CdrCount,
+			Total:           money.Price{ExclVat: exclVat, InclVat: inclVat},
+			TotalEnergyWh:   row.TotalEnergyWh,
+		}
+	}
+	return summary, nil
 }
 
 func (s *Store) ListCdrsForTransaction(ctx context.Context, stationKey, transactionId string) ([]*store.Cdr, error) {

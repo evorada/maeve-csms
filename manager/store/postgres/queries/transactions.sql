@@ -140,3 +140,39 @@ WHERE t.stop_timestamp IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM cdrs c WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id)
 ORDER BY t.stop_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C"
 LIMIT sqlc.arg('row_limit') OFFSET sqlc.arg('row_offset');
+
+-- A page of the transactions of the orgs, of every charge station: the transaction that
+-- started last first, then by charge station and id (by their bytes, the last first). The
+-- page after the transaction with after_start, after_station and after_id, or the first
+-- page.
+--
+-- location_id is the location of the EVSE of the transaction in the asset model, when
+-- that EVSE belongs to the org of the transaction (the EVSE id of an OCPP 1.6 transaction
+-- is its connector id). cdr_id is the debit CDR of the transaction that stands: its
+-- newest debit CDR, unless a credit CDR takes that one back.
+-- name: QueryTransactions :many
+SELECT sqlc.embed(t),
+       e.location_id,
+       (SELECT c.id FROM cdrs c
+        WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id AND c.financial_type = 'DEBIT'
+          AND c.revision = (SELECT max(d.revision) FROM cdrs d
+                            WHERE d.station_key = t.charge_station_id AND d.transaction_id = t.id AND d.financial_type = 'DEBIT')
+          AND NOT EXISTS (SELECT 1 FROM cdrs k WHERE k.credit_reference_id = c.id))::uuid AS cdr_id
+FROM transactions t
+LEFT JOIN asset_evses e ON e.station_key = t.charge_station_id
+    AND e.ocpp_evse_id = COALESCE(t.evse_id, t.connector_id)
+    AND e.org_id = t.org_id
+WHERE t.org_id = ANY(sqlc.arg('org_ids')::uuid[])
+  AND (sqlc.narg('station_key')::text IS NULL OR t.charge_station_id = sqlc.narg('station_key')::text)
+  AND (sqlc.narg('location_id')::uuid IS NULL OR e.location_id = sqlc.narg('location_id')::uuid)
+  AND (sqlc.narg('status')::text IS NULL
+       OR (sqlc.narg('status')::text = 'active' AND t.stop_timestamp IS NULL)
+       OR (sqlc.narg('status')::text = 'completed' AND t.stop_timestamp IS NOT NULL))
+  AND (sqlc.narg('token_uid')::text IS NULL OR t.token_uid = sqlc.narg('token_uid')::text)
+  AND (sqlc.narg('from_time')::timestamp IS NULL OR t.start_timestamp >= sqlc.narg('from_time')::timestamp)
+  AND (sqlc.narg('to_time')::timestamp IS NULL OR t.start_timestamp < sqlc.narg('to_time')::timestamp)
+  AND (sqlc.arg('first_page')::boolean
+       OR (t.start_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C")
+          < (sqlc.arg('after_start')::timestamp, sqlc.arg('after_station')::text COLLATE "C", sqlc.arg('after_id')::text COLLATE "C"))
+ORDER BY t.start_timestamp DESC, t.charge_station_id COLLATE "C" DESC, t.id COLLATE "C" DESC
+LIMIT sqlc.arg('row_limit');

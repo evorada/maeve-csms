@@ -145,6 +145,16 @@ paths:
     $ref: 'paths/assets.yaml#/paths/~1evses~1{evseUid}~1connectors~1{connectorUid}'
   /cdrs/{cdrId}/corrections:
     $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1{cdrId}~1corrections'
+  /cdrs:
+    $ref: 'paths/cdrs.yaml#/paths/~1cdrs'
+  /cdrs/export:
+    $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1export'
+  /cdrs/summary:
+    $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1summary'
+  /cdrs/{cdrId}:
+    $ref: 'paths/cdrs.yaml#/paths/~1cdrs~1{cdrId}'
+  /sessions:
+    $ref: 'paths/sessions.yaml#/paths/~1sessions'
   /tariffs:
     $ref: 'paths/tariffs.yaml#/paths/~1tariffs'
   /tariffs/{tariffId}:
@@ -446,3 +456,23 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroupPage'
     TokenPage:
       $ref: 'schemas/schemas.yaml#/components/schemas/TokenPage'
+    CdrTariff:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrTariff'
+    CdrPriceInfo:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrPriceInfo'
+    CdrChainEntry:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrChainEntry'
+    CdrPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrPage'
+    CdrSummaryRow:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrSummaryRow'
+    CdrSummary:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrSummary'
+    Session:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Session'
+    SessionPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionPage'
+    CdrPeriodField:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrPeriodField'
+    CdrSummaryFormat:
+      $ref: 'schemas/schemas.yaml#/components/schemas/CdrSummaryFormat'

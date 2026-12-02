@@ -3,8 +3,10 @@
 package store_test
 
 import (
+	"encoding/base64"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -172,5 +174,66 @@ func TestRoundWh(t *testing.T) {
 			assert.Equal(t, tc.wantOk, ok)
 			assert.Equal(t, tc.want, got)
 		})
+	}
+}
+
+// The cursor of a list of transactions holds the start, the charge station and the id of
+// a transaction, whatever characters they have, and nothing else is a cursor.
+func TestTransactionCursor(t *testing.T) {
+	start := time.Date(2026, 10, 1, 12, 0, 0, 123456000, time.FixedZone("CEST", 7200))
+	for _, after := range []store.TransactionCursor{
+		{Start: start, StationKey: "k7f2.CP001", Id: "7f3c2a10-0000-4000-8000-00000000002a"},
+		{Start: start, StationKey: `a|b "c",d`, Id: "tx|1"},
+		{Start: time.Time{}, StationKey: "cs001", Id: "1"},
+	} {
+		got, first, err := store.DecodeTransactionCursor(store.EncodeTransactionCursor(after))
+		assert.NoError(t, err)
+		assert.False(t, first)
+		assert.Equal(t, store.TransactionCursor{Start: after.Start.UTC(), StationKey: after.StationKey, Id: after.Id}, got)
+		assert.Equal(t, time.UTC, got.Start.Location())
+	}
+
+	got, first, err := store.DecodeTransactionCursor("")
+	assert.NoError(t, err)
+	assert.True(t, first, "no cursor is the first page")
+	assert.Equal(t, store.TransactionCursor{}, got)
+
+	encode := func(document string) string {
+		return base64.RawURLEncoding.EncodeToString([]byte(document))
+	}
+	for name, cursor := range map[string]string{
+		"not base64":            "%%%",
+		"not a list":            encode(`{"start":"2026-10-01T10:00:00Z"}`),
+		"two parts":             encode(`["2026-10-01T10:00:00Z","cs001"]`),
+		"four parts":            encode(`["2026-10-01T10:00:00Z","cs001","tx-1","more"]`),
+		"a start that is none":  encode(`["yesterday","cs001","tx-1"]`),
+		"no charge station":     encode(`["2026-10-01T10:00:00Z","","tx-1"]`),
+		"no id":                 encode(`["2026-10-01T10:00:00Z","cs001",""]`),
+		"a zero byte in a part": encode(`["2026-10-01T10:00:00Z","cs\u0000001","tx-1"]`),
+		"a zero byte in the id": encode(`["2026-10-01T10:00:00Z","cs001","tx\u00001"]`),
+		"the cursor of a CDR":   store.EncodeCdrCursor(start, "0193b2c6-0000-7000-8000-0000000000c1"),
+		"the cursor of an id":   store.EncodeCursor("0193b2c6-0000-7000-8000-0000000000c1"),
+	} {
+		_, _, err := store.DecodeTransactionCursor(cursor)
+		assert.ErrorIs(t, err, store.ErrInvalidCursor, name)
+	}
+}
+
+func TestCheckTransactionQuery(t *testing.T) {
+	for _, status := range []string{store.TransactionStatusActive, store.TransactionStatusCompleted} {
+		assert.NoError(t, store.CheckTransactionQuery(store.TransactionQuery{Status: &status}))
+	}
+	assert.NoError(t, store.CheckTransactionQuery(store.TransactionQuery{}))
+	for _, status := range []string{"all", "", "Active"} {
+		assert.Error(t, store.CheckTransactionQuery(store.TransactionQuery{Status: &status}), status)
+	}
+}
+
+func TestCheckCdrFilter(t *testing.T) {
+	for _, field := range []string{"", store.CdrPeriodStart, store.CdrPeriodCreated} {
+		assert.NoError(t, store.CheckCdrFilter(store.CdrFilter{PeriodField: field}), field)
+	}
+	for _, field := range []string{"end", "Start", "created_at"} {
+		assert.Error(t, store.CheckCdrFilter(store.CdrFilter{PeriodField: field}), field)
 	}
 }

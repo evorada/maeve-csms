@@ -163,7 +163,16 @@ type Cdr struct {
 	CreatedAt  time.Time // set by the store
 }
 
-// CdrFilter selects the CDRs that ListCdrs returns. Every set field narrows the list.
+// The times of a CDR that the period of a CdrFilter can be about (CdrFilter.PeriodField).
+const (
+	// CdrPeriodStart is the start of the session.
+	CdrPeriodStart = "start"
+	// CdrPeriodCreated is the time at which the CDR was stored.
+	CdrPeriodCreated = "created"
+)
+
+// CdrFilter selects the CDRs that ListCdrs and SummarizeCdrs work on. Every set field
+// narrows the selection.
 type CdrFilter struct {
 	// OrgIds are the orgs whose CDRs are listed (the principal's org, or its subtree,
 	// resolved by the caller). No org lists nothing.
@@ -173,12 +182,20 @@ type CdrFilter struct {
 	// without regard to case.
 	EmspCountryCode *string
 	EmspPartyId     *string
-	LocationId      *string
-	StationKey      *string
-	TransactionId   *string
-	// From and To are a period of the start of the session: from From, before To.
+	// NoEmsp selects the CDRs whose token has no issuer that is an OCPI party
+	// (Cdr.Issuer): the CDRs that no filter on the issuer finds. With a filter on the
+	// issuer next to it nothing is selected.
+	NoEmsp        bool
+	LocationId    *string
+	StationKey    *string
+	TransactionId *string
+	// From and To are a period: from From, before To. PeriodField says of what: of the
+	// start of the session (CdrPeriodStart, also for ""), or of the time at which the
+	// CDR was stored (CdrPeriodCreated). The order of a list is by the start of the
+	// session either way.
 	From          *time.Time
 	To            *time.Time
+	PeriodField   string
 	FinancialType *CdrFinancialType
 	// IncludeFree also lists the CDRs whose total cost without VAT is zero.
 	IncludeFree bool
@@ -188,6 +205,34 @@ type CdrFilter struct {
 	// Page is the page to return. The cursor holds the start and the id of the last CDR
 	// of the previous page (EncodeCdrCursor).
 	Page PageRequest
+}
+
+// CheckCdrFilter checks what ListCdrs and SummarizeCdrs are given: a period field that
+// they know.
+func CheckCdrFilter(filter CdrFilter) error {
+	switch filter.PeriodField {
+	case "", CdrPeriodStart, CdrPeriodCreated:
+		return nil
+	}
+	return fmt.Errorf("%q is not a period field of a CDR: %s or %s", filter.PeriodField, CdrPeriodStart, CdrPeriodCreated)
+}
+
+// CdrSummaryRow is the sum of the CDRs of one issuer of tokens in one currency.
+type CdrSummaryRow struct {
+	// EmspCountryCode and EmspPartyId are the party that issued the tokens of the CDRs,
+	// in capital letters; both are "" for the CDRs whose token has no issuer that is an
+	// OCPI party.
+	EmspCountryCode string
+	EmspPartyId     string
+	Currency        string
+	// CdrCount is the number of CDRs, debit and credit CDRs alike.
+	CdrCount int64
+	// Total is the sum of the total costs. The amounts of a credit CDR are negative, so
+	// a CDR and its credit CDR add up to nothing.
+	Total money.Price
+	// TotalEnergyWh is the energy of the debit CDRs less that of the credit CDRs (a
+	// credit CDR has the energy of the CDR that it takes back).
+	TotalEnergyWh int64
 }
 
 // CdrStore holds the CDRs. A CDR is created and never changed: the store has no update.
@@ -206,8 +251,15 @@ type CdrStore interface {
 	LookupCdr(ctx context.Context, cdrId string) (*Cdr, error)
 	LookupCdrByOcpiId(ctx context.Context, ocpiId string) (*Cdr, error)
 	// ListCdrs returns a page ordered by the start of the session, then the id, and the
-	// cursor of the next page ("" after the last page).
+	// cursor of the next page ("" after the last page). A filter that CheckCdrFilter
+	// refuses is an error.
 	ListCdrs(ctx context.Context, filter CdrFilter) ([]*Cdr, string, error)
+	// SummarizeCdrs returns the sums of the CDRs that the filter selects (its page is not
+	// used), one row for each issuer of tokens and currency: the row with the most CDRs
+	// first, then by the country code and the party id of the issuer (the CDRs without
+	// an issuer last) and by the currency. A filter that CheckCdrFilter refuses is an
+	// error.
+	SummarizeCdrs(ctx context.Context, filter CdrFilter) ([]CdrSummaryRow, error)
 	// ListCdrsForTransaction returns every CDR of the transaction of the charge station,
 	// ordered by revision, the debit CDR of a revision before its credit CDR; none for a
 	// transaction without a CDR.

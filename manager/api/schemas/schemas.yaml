@@ -3384,12 +3384,16 @@ components:
         tariffSource:
           type: string
           description: The rule that chose the tariff at the start of the session, or `correction` for a tariff that a correction named
+        tariff:
+          $ref: '#/components/schemas/CdrTariff'
         chargingPeriods:
           type: array
           items:
             $ref: '#/components/schemas/CdrChargingPeriod'
         priceBreakdown:
           $ref: '#/components/schemas/CdrPriceBreakdown'
+        priceInfo:
+          $ref: '#/components/schemas/CdrPriceInfo'
         totalEnergyWh:
           type: integer
           format: int64
@@ -3426,6 +3430,236 @@ components:
           type: string
           format: date-time
           description: When the CDR was stored; left out for a CDR that is not stored
+        chain:
+          type: array
+          description: |
+            Every CDR of the transaction of the CDR, the CDR itself among them, by revision,
+            the debit CDR of a revision before the credit CDR that takes it back. It is only
+            in the answer to a read of one CDR
+          items:
+            $ref: '#/components/schemas/CdrChainEntry'
+    CdrTariff:
+      description: |
+        The tariff version that a session was rated with, as it was. A session that was
+        rated with the price of the manager for sessions without a tariff has that price
+        here, without `tariffId`, `version` and `createdAt`
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        properties:
+          tariffId:
+            type: string
+            format: uuid
+            x-go-type: string
+          version:
+            type: integer
+            description: The number of the version
+          createdAt:
+            type: string
+            format: date-time
+          createdBy:
+            type: string
+            description: Who made the version
+    CdrPriceInfo:
+      type: object
+      description: |
+        The price of a session as a flat list of amounts without VAT, as billing systems
+        read it, with the minutes and the steps of the charging and the parking time. The
+        amounts are those of `priceBreakdown`
+      x-go-type: json.RawMessage
+      properties:
+        startPrice:
+          type: number
+          description: The start fee
+        energyPrice:
+          type: number
+        chargingTimePrice:
+          type: number
+        parkingTimePrice:
+          type: number
+        totalPrice:
+          type: number
+        totalChargingTimeInMinutes:
+          type: number
+        totalChargingTimeSteps:
+          type: integer
+          format: int64
+        totalParkingTimeInMinutes:
+          type: number
+        totalParkingTimeSteps:
+          type: integer
+          format: int64
+    CdrChainEntry:
+      type: object
+      description: A CDR of a transaction, in the list of the CDRs that its corrections made
+      required:
+      - id
+      - ocpiId
+      - revision
+      - financialType
+      - currency
+      - totalCost
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        ocpiId:
+          type: string
+        revision:
+          type: integer
+        financialType:
+          $ref: '#/components/schemas/CdrFinancialType'
+        creditReferenceId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that a credit CDR takes back; left out for a debit CDR
+        currency:
+          type: string
+        totalCost:
+          $ref: '#/components/schemas/Price'
+        correction:
+          $ref: '#/components/schemas/CdrCorrection'
+        createdAt:
+          type: string
+          format: date-time
+    CdrPeriodField:
+      type: string
+      description: What a period of CDRs is about - the start of the session, or the time at which the CDR was stored
+      default: start
+      enum:
+      - start
+      - created
+      x-enum-varnames:
+      - CdrPeriodFieldStart
+      - CdrPeriodFieldCreated
+    CdrSummaryFormat:
+      type: string
+      description: The form of the answer with the sums of CDRs
+      default: json
+      enum:
+      - json
+      - csv
+      x-enum-varnames:
+      - CdrSummaryFormatJson
+      - CdrSummaryFormatCsv
+    CdrPage:
+      type: object
+      description: A page of CDRs
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cdr'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    CdrSummaryRow:
+      type: object
+      description: The sums of the CDRs of one issuer of tokens in one currency
+      required:
+      - emsp
+      - currency
+      - cdrCount
+      - totalExclVat
+      - totalInclVat
+      - totalEnergyKwh
+      properties:
+        emsp:
+          type: string
+          description: The party that issued the tokens of the CDRs, as `CC*PID`, or `none` for the CDRs whose token has no issuer
+        countryCode:
+          type: string
+          description: The country code of that party; left out for `none`
+        partyId:
+          type: string
+          description: The party id of that party; left out for `none`
+        currency:
+          type: string
+          description: The currency of the amounts (ISO 4217)
+        cdrCount:
+          type: integer
+          format: int64
+          description: The number of CDRs, debit and credit CDRs alike
+        totalExclVat:
+          type: number
+          description: The sum of the total costs without VAT. The amounts of a credit CDR are negative, so a CDR and its credit CDR add up to nothing
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        totalInclVat:
+          type: number
+          description: The sum of the total costs with VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        totalEnergyKwh:
+          type: number
+          format: double
+          description: The energy of the debit CDRs less that of the credit CDRs, in kWh
+    CdrSummary:
+      type: object
+      description: The sums of a selection of CDRs for each issuer of tokens and currency, the row with the most CDRs first
+      required:
+      - rows
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrSummaryRow'
+    Session:
+      description: |
+        A charging session - a transaction of a charge station, in the list of the
+        sessions of every charge station
+      allOf:
+      - $ref: '#/components/schemas/TransactionSummary'
+      - type: object
+        required:
+        - chargeStationId
+        - orgId
+        properties:
+          chargeStationId:
+            type: string
+            description: The charge station of the session, as in `/cs/{csId}`
+          orgId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The org of the session - the org that owned the charge station when the session started, also after the charge station has moved to another org
+          locationId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The location of the EVSE of the session in the asset model as it is now; left out when the asset model has no such EVSE of the org of the session
+          tariffSource:
+            type: string
+            description: The rule that chose the tariff at the start of the session; left out for a session whose tariff was not chosen
+          cdrId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The CDR of the session - its newest debit CDR, unless a correction took that one back and charged nothing in its place. Left out for a session that runs, and for one without a CDR
+    SessionPage:
+      type: object
+      description: A page of sessions
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
     CdrManualComponent:
       type: object
       description: The amount of one part of a price that a manual correction sets

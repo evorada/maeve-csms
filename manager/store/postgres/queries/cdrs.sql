@@ -35,24 +35,61 @@ SELECT * FROM cdrs WHERE ocpi_id = $1;
 
 -- A page of the CDRs of the orgs, by the start of the session and the id: the page after
 -- the CDR with after_start and after_id. The issuer is given in capital letters, as it is
--- stored; the contract id prefix is a LIKE pattern, in which the store escapes %, _ and \.
+-- stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
+-- pattern, in which the store escapes %, _ and \. The period is one of the start of the
+-- session, or with by_created of the time at which the CDR was stored.
 -- name: ListCdrs :many
 SELECT * FROM cdrs
 WHERE org_id = ANY(sqlc.arg('org_ids')::uuid[])
   AND (sqlc.narg('party_ref')::text IS NULL OR party_ref = sqlc.narg('party_ref')::text)
   AND (sqlc.narg('emsp_country_code')::text IS NULL OR emsp_country_code = sqlc.narg('emsp_country_code')::text)
   AND (sqlc.narg('emsp_party_id')::text IS NULL OR emsp_party_id = sqlc.narg('emsp_party_id')::text)
+  AND (NOT sqlc.arg('no_emsp')::boolean OR emsp_country_code IS NULL)
   AND (sqlc.narg('location_id')::uuid IS NULL OR location_id = sqlc.narg('location_id')::uuid)
   AND (sqlc.narg('station_key')::text IS NULL OR station_key = sqlc.narg('station_key')::text)
   AND (sqlc.narg('transaction_id')::text IS NULL OR transaction_id = sqlc.narg('transaction_id')::text)
-  AND (sqlc.narg('from_time')::timestamptz IS NULL OR start_date_time >= sqlc.narg('from_time')::timestamptz)
-  AND (sqlc.narg('to_time')::timestamptz IS NULL OR start_date_time < sqlc.narg('to_time')::timestamptz)
+  AND (sqlc.narg('from_time')::timestamptz IS NULL
+       OR (NOT sqlc.arg('by_created')::boolean AND start_date_time >= sqlc.narg('from_time')::timestamptz)
+       OR (sqlc.arg('by_created')::boolean AND created_at >= sqlc.narg('from_time')::timestamptz))
+  AND (sqlc.narg('to_time')::timestamptz IS NULL
+       OR (NOT sqlc.arg('by_created')::boolean AND start_date_time < sqlc.narg('to_time')::timestamptz)
+       OR (sqlc.arg('by_created')::boolean AND created_at < sqlc.narg('to_time')::timestamptz))
   AND (sqlc.narg('financial_type')::text IS NULL OR financial_type = sqlc.narg('financial_type')::text)
   AND (sqlc.arg('include_free')::boolean OR total_cost_excl_vat <> 0)
   AND (sqlc.narg('contract_id_prefix')::text IS NULL OR contract_id ILIKE sqlc.narg('contract_id_prefix')::text || '%')
   AND (start_date_time, id) > (sqlc.arg('after_start')::timestamptz, sqlc.arg('after_id')::uuid)
 ORDER BY start_date_time, id
 LIMIT sqlc.arg('row_limit');
+
+-- The sums of the CDRs that the filters of ListCdrs select, for each issuer of tokens and
+-- currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
+-- they are stored; its energy, which is that of the CDR that it takes back, is taken off.
+-- name: SummarizeCdrs :many
+SELECT emsp_country_code, emsp_party_id, currency,
+       count(*)::bigint AS cdr_count,
+       sum(total_cost_excl_vat)::numeric AS total_excl_vat,
+       sum(total_cost_incl_vat)::numeric AS total_incl_vat,
+       sum(CASE WHEN financial_type = 'CREDIT' THEN -total_energy_wh ELSE total_energy_wh END)::bigint AS total_energy_wh
+FROM cdrs
+WHERE org_id = ANY(sqlc.arg('org_ids')::uuid[])
+  AND (sqlc.narg('party_ref')::text IS NULL OR party_ref = sqlc.narg('party_ref')::text)
+  AND (sqlc.narg('emsp_country_code')::text IS NULL OR emsp_country_code = sqlc.narg('emsp_country_code')::text)
+  AND (sqlc.narg('emsp_party_id')::text IS NULL OR emsp_party_id = sqlc.narg('emsp_party_id')::text)
+  AND (NOT sqlc.arg('no_emsp')::boolean OR emsp_country_code IS NULL)
+  AND (sqlc.narg('location_id')::uuid IS NULL OR location_id = sqlc.narg('location_id')::uuid)
+  AND (sqlc.narg('station_key')::text IS NULL OR station_key = sqlc.narg('station_key')::text)
+  AND (sqlc.narg('transaction_id')::text IS NULL OR transaction_id = sqlc.narg('transaction_id')::text)
+  AND (sqlc.narg('from_time')::timestamptz IS NULL
+       OR (NOT sqlc.arg('by_created')::boolean AND start_date_time >= sqlc.narg('from_time')::timestamptz)
+       OR (sqlc.arg('by_created')::boolean AND created_at >= sqlc.narg('from_time')::timestamptz))
+  AND (sqlc.narg('to_time')::timestamptz IS NULL
+       OR (NOT sqlc.arg('by_created')::boolean AND start_date_time < sqlc.narg('to_time')::timestamptz)
+       OR (sqlc.arg('by_created')::boolean AND created_at < sqlc.narg('to_time')::timestamptz))
+  AND (sqlc.narg('financial_type')::text IS NULL OR financial_type = sqlc.narg('financial_type')::text)
+  AND (sqlc.arg('include_free')::boolean OR total_cost_excl_vat <> 0)
+  AND (sqlc.narg('contract_id_prefix')::text IS NULL OR contract_id ILIKE sqlc.narg('contract_id_prefix')::text || '%')
+GROUP BY emsp_country_code, emsp_party_id, currency
+ORDER BY count(*) DESC, emsp_country_code COLLATE "C" NULLS LAST, emsp_party_id COLLATE "C" NULLS LAST, currency COLLATE "C";
 
 -- The CDRs of a transaction: by revision, the debit CDR of a revision before its credit
 -- CDR.
