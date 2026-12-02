@@ -343,7 +343,6 @@ func TestAssetLocationValidation(t *testing.T) {
 		"a time zone that is not IANA":  {func(in *api.AssetLocationInput) { in.TimeZone = "CET+1" }, []string{"time_zone"}},
 		"no address and no city":        {func(in *api.AssetLocationInput) { in.Address, in.City = "", "" }, []string{"address", "city"}},
 		"an unknown facility":           {func(in *api.AssetLocationInput) { in.Facilities = &[]string{"SPA"} }, []string{"facilities[0]"}},
-		"four external references":      {func(in *api.AssetLocationInput) { in.ExternalRefs = &[]string{"a", "b", "c", "d"} }, []string{"external_refs"}},
 		"open all the time and on Mondays": {func(in *api.AssetLocationInput) {
 			in.OpeningTimes = &api.OpeningTimes{Twentyfourseven: true, RegularHours: &[]api.RegularHours{{Weekday: 1, PeriodBegin: "08:00", PeriodEnd: "20:00"}}}
 		}, []string{"opening_times.regular_hours"}},
@@ -371,6 +370,17 @@ func TestAssetLocationValidation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("fields that break the API spec", func(t *testing.T) {
+		in := locationInput(partyOfA, "Invalid")
+		in.ExternalRefs = &[]string{"a", "b", "c", "d"}
+		for _, req := range []*http.Request{
+			as(callerOfA, http.MethodPost, "/locations", jsonBody(t, in)),
+			as(callerOfA, http.MethodPut, existing.locationPath(), jsonBody(t, in)),
+		} {
+			assertBreaksSpec(t, serve(r, req), `Error at "/external_refs": maximum number of items is 3`)
+		}
+	})
 
 	t.Run("the answer", func(t *testing.T) {
 		in := locationInput(partyOfA, "Invalid")

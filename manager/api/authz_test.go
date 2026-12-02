@@ -83,8 +83,7 @@ func newMultiTenant(t *testing.T) *multiTenant {
 }
 
 // router creates the router of the API server of the manager. The caller of a request
-// is the principal that the test put in its context with as. Requests are not
-// validated against the API spec.
+// is the principal that the test put in its context with as.
 func (m *multiTenant) router(t *testing.T) *chi.Mux {
 	t.Helper()
 	ocpiApi := ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId)

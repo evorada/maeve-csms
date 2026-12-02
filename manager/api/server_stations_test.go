@@ -348,28 +348,38 @@ func TestUpdateChargeStation(t *testing.T) {
 
 	t.Run("fields that break a rule", func(t *testing.T) {
 		before := lookupStation(t, f.engine, stationOfA)
-		tooLong := strings.Repeat("é", 256)
 		for body, want := range map[string]string{
 			`{"state":"active"}`:                       `[{"field":"state","reason":"is not a field of a charge station that can be changed"}]`,
-			`{"display_name":5}`:                       `[{"field":"display_name","reason":"must be a string or null"}]`,
 			`{"display_name":"  "}`:                    `[{"field":"display_name","reason":"must be 1 to 255 characters, or null to clear it"}]`,
-			`{"display_name":"` + tooLong + `"}`:       `[{"field":"display_name","reason":"must be 1 to 255 characters, or null to clear it"}]`,
-			`{"max_capacity_kw":0}`:                    `[{"field":"max_capacity_kw","reason":"must be above 0 and at most 9999999.999 kW, or null to clear it"}]`,
-			`{"max_capacity_kw":-1}`:                   `[{"field":"max_capacity_kw","reason":"must be above 0 and at most 9999999.999 kW, or null to clear it"}]`,
-			`{"max_capacity_kw":10000000}`:             `[{"field":"max_capacity_kw","reason":"must be above 0 and at most 9999999.999 kW, or null to clear it"}]`,
-			`{"max_capacity_kw":"22"}`:                 `[{"field":"max_capacity_kw","reason":"must be a number or null"}]`,
-			`{"allow_any_token":null}`:                 `[{"field":"allow_any_token","reason":"must be true or false"}]`,
-			`{"allow_any_token":"yes"}`:                `[{"field":"allow_any_token","reason":"must be true or false"}]`,
 			`{"location_id":"depot"}`:                  `[{"field":"location_id","reason":"must be the id (a UUID) of a location or null"}]`,
 			`{"location_id":"` + unknownAssetId + `"}`: `[{"field":"location_id","reason":"is not a location of the org of the charge station"}]`,
-			`{"display_name":"ok","state":"x","max_capacity_kw":0,"allow_any_token":1}`: `[` +
-				`{"field":"allow_any_token","reason":"must be true or false"},` +
-				`{"field":"max_capacity_kw","reason":"must be above 0 and at most 9999999.999 kW, or null to clear it"},` +
+			`{"display_name":" ","state":"x","location_id":"depot","max_capacity_kw":22}`: `[` +
+				`{"field":"display_name","reason":"must be 1 to 255 characters, or null to clear it"},` +
+				`{"field":"location_id","reason":"must be the id (a UUID) of a location or null"},` +
 				`{"field":"state","reason":"is not a field of a charge station that can be changed"}]`,
 		} {
 			rr := patchStation(r, callerOfA, stationOfA, body)
 			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", body, rr.Body.String())
 			assert.JSONEq(t, `{"status":"invalid","errors":`+want+`}`, rr.Body.String(), body)
+		}
+		assert.Equal(t, before, lookupStation(t, f.engine, stationOfA), "nothing is changed")
+	})
+
+	t.Run("fields that break the API spec", func(t *testing.T) {
+		before := lookupStation(t, f.engine, stationOfA)
+		tooLong := strings.Repeat("é", 256)
+		for body, want := range map[string]string{
+			`{"display_name":5}`:                 `Error at "/display_name": value must be a string`,
+			`{"display_name":"` + tooLong + `"}`: `Error at "/display_name": maximum string length is 255`,
+			`{"max_capacity_kw":0}`:              `Error at "/max_capacity_kw": number must be more than 0`,
+			`{"max_capacity_kw":-1}`:             `Error at "/max_capacity_kw": number must be more than 0`,
+			`{"max_capacity_kw":10000000}`:       `Error at "/max_capacity_kw": number must be at most 9.999999999e+06`,
+			`{"max_capacity_kw":"22"}`:           `Error at "/max_capacity_kw": value must be a number`,
+			`{"allow_any_token":null}`:           `Error at "/allow_any_token": Value is not nullable`,
+			`{"allow_any_token":"yes"}`:          `Error at "/allow_any_token": value must be a boolean`,
+			`[]`:                                 `value must be an object`,
+		} {
+			assertBreaksSpec(t, patchStation(r, callerOfA, stationOfA, body), want)
 		}
 		assert.Equal(t, before, lookupStation(t, f.engine, stationOfA), "nothing is changed")
 	})
@@ -662,17 +672,15 @@ func TestDecommissionChargeStationRefusals(t *testing.T) {
 	r := m.router(t)
 	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
 
-	for body, wantCode := range map[string]int{
-		`{"reason":"` + strings.Repeat("x", 256) + `"}`: http.StatusUnprocessableEntity,
-		`{"reason":5}`: http.StatusBadRequest,
-		`[`:            http.StatusBadRequest,
+	for body, want := range map[string]string{
+		`{"reason":"` + strings.Repeat("x", 256) + `"}`: `Error at "/reason": maximum string length is 255`,
+		`{"reason":5}`: `Error at "/reason": value must be a string`,
+		`[`:            `failed to decode request body`,
 	} {
 		rr := serve(r, as(callerOfA, http.MethodPost, "/cs/"+stationOfA+"/decommission", body))
-		require.Equal(t, wantCode, rr.Code, "%s: %s", body, rr.Body.String())
+		assertBreaksSpec(t, rr, want)
 	}
 	assert.Equal(t, store.StationStateActive, lookupStation(t, m.engine, stationOfA).State)
-	rr := serve(r, as(callerOfA, http.MethodPost, "/cs/"+stationOfA+"/decommission", `{"reason":"`+strings.Repeat("x", 256)+`"}`))
-	assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"reason","reason":"must be at most 255 characters"}]}`, rr.Body.String())
 
 	t.Run("a pending charge station is decommissioned too", func(t *testing.T) {
 		require.NoError(t, m.engine.SetChargeStationState(ctx, stationOfA, store.StationStatePending, nil))
