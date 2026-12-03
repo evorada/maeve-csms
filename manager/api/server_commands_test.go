@@ -261,6 +261,8 @@ func TestEnqueueCommandRefusesWhatCannotBeSent(t *testing.T) {
 	f := newCommandsFixture(t)
 	now := f.clock.Now()
 	readOnly := withPerms(commandCaller(), tenancy.PermStationRead)
+	// the start of the error of a body that the API spec does not allow
+	const breaksCommandSchema = `request body has an error: doesn't match schema #/components/schemas/CommandRequest: Error at `
 
 	tests := map[string]struct {
 		caller     *tenancy.Principal
@@ -274,19 +276,20 @@ func TestEnqueueCommandRefusesWhatCannotBeSent(t *testing.T) {
 		"a payload without a required field":       {commandCaller(), stationOfA, "", `{"action":"UnlockConnector","payload":{}}`, http.StatusBadRequest, "invalid_payload: "},
 		"an unknown action":                        {commandCaller(), stationOfA, "", `{"action":"Explode","payload":{}}`, http.StatusBadRequest, "unknown_action: "},
 		"an action of another OCPP version":        {commandCaller(), stationOfA, "", `{"action":"SetVariables","payload":{}}`, http.StatusBadRequest, "unknown_action: "},
-		"no action":                                {commandCaller(), stationOfA, "", `{"payload":{}}`, http.StatusBadRequest, "action is required"},
-		"no payload":                               {commandCaller(), stationOfA, "", `{"action":"ClearCache"}`, http.StatusBadRequest, "payload must be a JSON object"},
-		"a payload that is null":                   {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":null}`, http.StatusBadRequest, "payload must be a JSON object"},
-		"a payload that is not an object":          {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":["x"]}`, http.StatusBadRequest, "payload must be a JSON object"},
+		"no action":                                {commandCaller(), stationOfA, "", `{"payload":{}}`, http.StatusBadRequest, breaksCommandSchema + `"/action": property "action" is missing`},
+		"an empty action":                          {commandCaller(), stationOfA, "", `{"action":"","payload":{}}`, http.StatusBadRequest, "action is required"},
+		"no payload":                               {commandCaller(), stationOfA, "", `{"action":"ClearCache"}`, http.StatusBadRequest, breaksCommandSchema + `"/payload": property "payload" is missing`},
+		"a payload that is null":                   {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":null}`, http.StatusBadRequest, breaksCommandSchema + `"/payload": Value is not nullable`},
+		"a payload that is not an object":          {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":["x"]}`, http.StatusBadRequest, breaksCommandSchema + `"/payload": value must be an object`},
 		"no body":                                  {commandCaller(), stationOfA, "", ``, http.StatusBadRequest, ""},
 		"a body that is not JSON":                  {commandCaller(), stationOfA, "", `Reset`, http.StatusBadRequest, ""},
 		"an expiry and a time to live":             {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"ttlSeconds":60,"expiresAt":"` + now.Add(time.Hour).Format(time.RFC3339) + `"}`, http.StatusBadRequest, "expiresAt and ttlSeconds cannot be given together"},
-		"a time to live of 0":                      {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"ttlSeconds":0}`, http.StatusBadRequest, "ttlSeconds must be at least 1"},
+		"a time to live of 0":                      {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"ttlSeconds":0}`, http.StatusBadRequest, breaksCommandSchema + `"/ttlSeconds": number must be at least 1`},
 		"a time to live beyond the maximum":        {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"ttlSeconds":604801}`, http.StatusBadRequest, "invalid_expiry: "},
 		"a time to live beyond a duration":         {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"ttlSeconds":9223372036854775807}`, http.StatusBadRequest, "invalid_expiry: "},
 		"an expiry in the past":                    {commandCaller(), stationOfA, "", `{"action":"ClearCache","payload":{},"expiresAt":"` + now.Add(-time.Second).Format(time.RFC3339) + `"}`, http.StatusBadRequest, "invalid_expiry: "},
-		"a negative wait":                          {commandCaller(), stationOfA, "?waitSeconds=-1", resetSoft, http.StatusBadRequest, "waitSeconds must be between 0 and 30"},
-		"a wait beyond 30 seconds":                 {commandCaller(), stationOfA, "?waitSeconds=31", resetSoft, http.StatusBadRequest, "waitSeconds must be between 0 and 30"},
+		"a negative wait":                          {commandCaller(), stationOfA, "?waitSeconds=-1", resetSoft, http.StatusBadRequest, `parameter "waitSeconds" in query has an error: number must be at least 0`},
+		"a wait beyond 30 seconds":                 {commandCaller(), stationOfA, "?waitSeconds=31", resetSoft, http.StatusBadRequest, `parameter "waitSeconds" in query has an error: number must be at most 30`},
 		"a charge station that never booted":       {commandCaller(), stationOfAWithoutBoot, "", resetSoft, http.StatusConflict, "station_version_unknown: "},
 		"a charge station of another tenant":       {commandCaller(), stationOfB, "", resetSoft, http.StatusNotFound, ""},
 		"a charge station that does not exist":     {commandCaller(), "aaaa.NONE", "", resetSoft, http.StatusNotFound, ""},
@@ -733,8 +736,7 @@ func TestCommandsInSingleMode(t *testing.T) {
 		api.WithScoper(scoper), api.WithCommands(f.service))
 	require.NoError(t, err)
 	caller := callerOf(testOrgId, tenancy.OrgScopeSelf)
-	// requests are checked against the API spec, as on a single-tenant manager
-	r := routerOf(t, srv, scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware)
+	r := routerOf(t, srv, scoper, func(*http.Request) *tenancy.Principal { return caller })
 
 	rr := serve(r, as(caller, http.MethodPost, "/cs/"+csId+"/commands", resetSoft))
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
