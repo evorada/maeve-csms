@@ -45,4 +45,5 @@ type Engine interface {
 	TariffStore
 	TokenGroupStore
 	CdrStore
+	SessionRuleStore
 }

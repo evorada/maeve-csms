@@ -13,6 +13,10 @@ import (
 type Querier interface {
 	AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error)
 	AddMeterValues(ctx context.Context, arg AddMeterValuesParams) error
+	// The enabled rules of a kind that an org has for itself and for what a session is
+	// matched by: its location, the token group and the token. A ref that is empty matches no
+	// rule. The rule of the narrowest scope comes first.
+	ApplicableSessionRules(ctx context.Context, arg ApplicableSessionRulesParams) ([]SessionRule, error)
 	// A tariff moves to a new version only when it still has the version that the caller
 	// saw and is not deleted: no row is changed otherwise. The row stays locked until the
 	// transaction ends, so that two new versions of one tariff are made one after the other.
@@ -56,6 +60,10 @@ type Querier interface {
 	// The reservation belongs to the org of its charge station, or to the legacy org when
 	// the charge station is not registered.
 	CreateReservation(ctx context.Context, arg CreateReservationParams) error
+	// The insert stores nothing, and returns no row, when the org has a rule of the kind for
+	// the scope already, or when the id is taken: no statement fails, so a transaction of the
+	// caller stays usable.
+	CreateSessionRule(ctx context.Context, arg CreateSessionRuleParams) (SessionRule, error)
 	CreateTariff(ctx context.Context, arg CreateTariffParams) (Tariff, error)
 	CreateTariffVersion(ctx context.Context, arg CreateTariffVersionParams) (TariffVersion, error)
 	CreateTokenGroup(ctx context.Context, arg CreateTokenGroupParams) (TokenGroup, error)
@@ -97,6 +105,11 @@ type Querier interface {
 	DeleteRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteResetRequest(ctx context.Context, chargeStationID string) error
+	// The events of the rule stay.
+	DeleteSessionRule(ctx context.Context, id pgtype.UUID) error
+	// The oldest events of every org first. The subquery has an alias only for sqlc, which
+	// would find the columns ambiguous without it.
+	DeleteSessionRuleEventsBefore(ctx context.Context, arg DeleteSessionRuleEventsBeforeParams) (int64, error)
 	DeleteTenantHostnames(ctx context.Context, orgID pgtype.UUID) error
 	DeleteToken(ctx context.Context, arg DeleteTokenParams) error
 	DeleteTokenForOrg(ctx context.Context, arg DeleteTokenForOrgParams) error
@@ -174,6 +187,7 @@ type Querier interface {
 	GetReservation(ctx context.Context, reservationID int32) (Reservation, error)
 	GetReservationByConnector(ctx context.Context, arg GetReservationByConnectorParams) (Reservation, error)
 	GetResetRequest(ctx context.Context, chargeStationID string) (ResetRequest, error)
+	GetSessionRule(ctx context.Context, id pgtype.UUID) (SessionRule, error)
 	// The tariff reads return the tariff with its current version.
 	GetTariff(ctx context.Context, id pgtype.UUID) (GetTariffRow, error)
 	GetTariffByOcpiId(ctx context.Context, arg GetTariffByOcpiIdParams) (GetTariffByOcpiIdRow, error)
@@ -197,6 +211,9 @@ type Querier interface {
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
+	// The insert stores nothing, and returns no row, when the rule has an event with the
+	// dedupe key already. Without a time the event gets the time of the database.
+	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
@@ -263,6 +280,10 @@ type Querier interface {
 	ListQueuedStationKeys(ctx context.Context, arg ListQueuedStationKeysParams) ([]string, error)
 	ListRemoteStartTransactionRequests(ctx context.Context, arg ListRemoteStartTransactionRequestsParams) ([]RemoteStartTransactionRequest, error)
 	ListRemoteStopTransactionRequests(ctx context.Context, arg ListRemoteStopTransactionRequestsParams) ([]RemoteStopTransactionRequest, error)
+	// A page of the events of the orgs, the newest first: the page after the event with
+	// after_created and after_id, or the first page.
+	ListSessionRuleEvents(ctx context.Context, arg ListSessionRuleEventsParams) ([]SessionRuleEvent, error)
+	ListSessionRules(ctx context.Context, arg ListSessionRulesParams) ([]SessionRule, error)
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
 	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
@@ -379,6 +400,15 @@ type Querier interface {
 	// transaction when the transaction is known, else the org of its charge station, else
 	// the legacy org (a charge station that is not registered).
 	StoreMeterValue(ctx context.Context, arg StoreMeterValueParams) error
+	// The energy and the number of the ended transactions of a token in an org that started
+	// in a period: from from_time, before to_time (start_timestamp has no time zone: the
+	// times are given in UTC). The energy of a transaction is its energy_wh or, without it,
+	// its meter stop less its meter start; a transaction whose energy is not known (no
+	// reading, or a meter stop below the meter start) counts as a session without energy.
+	SumTokenEnergy(ctx context.Context, arg SumTokenEnergyParams) (SumTokenEnergyRow, error)
+	// The same sum over the transactions that were recorded under a token group when they
+	// started, whatever group their tokens are in now.
+	SumTokenGroupEnergy(ctx context.Context, arg SumTokenGroupEnergyParams) (SumTokenGroupEnergyRow, error)
 	// The sums of the CDRs that the filters of ListCdrs select, for each issuer of tokens and
 	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
 	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
@@ -408,6 +438,10 @@ type Querier interface {
 	UpdateChargeStationRecord(ctx context.Context, arg UpdateChargeStationRecordParams) (pgtype.Timestamptz, error)
 	UpdateHeartbeat(ctx context.Context, arg UpdateHeartbeatParams) error
 	UpdateReservationStatus(ctx context.Context, arg UpdateReservationStatusParams) error
+	// An update that names a version that is not stored returns no row: the rule does not
+	// exist, or it was changed since the caller read it. Neither does one that names another
+	// org, kind or scope than the rule has: those cannot be changed.
+	UpdateSessionRule(ctx context.Context, arg UpdateSessionRuleParams) (SessionRule, error)
 	// The entitlement and config documents are only replaced by a document of the same or
 	// a newer version. The status, the slug and the org key are never changed here.
 	UpdateTenant(ctx context.Context, arg UpdateTenantParams) error

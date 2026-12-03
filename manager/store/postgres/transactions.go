@@ -250,6 +250,13 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 	if details == nil {
 		details = &store.TransactionDetails{}
 	}
+	// checked before anything is sent, so that a call that is refused leaves a
+	// transaction of the caller usable
+	tokenGroupId, err := optionalUUID(details.TokenGroupId)
+	if err != nil {
+		return fmt.Errorf("failed to update transaction details for %s/%s: invalid token group id %q: %w",
+			chargeStationId, transactionId, *details.TokenGroupId, err)
+	}
 
 	rows, err := s.writeQueries(ctx).UpdateTransactionDetails(ctx, UpdateTransactionDetailsParams{
 		ChargeStationID: chargeStationId,
@@ -264,6 +271,7 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 		StopReason:      textFromString(details.StopReason),
 		IDTokenGroup:    textFromString(details.IdTokenGroup),
 		ReservationID:   toNullInt32(details.ReservationId),
+		TokenGroupID:    tokenGroupId,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update transaction details for %s/%s: %w", chargeStationId, transactionId, err)
@@ -629,6 +637,7 @@ func transactionSummary(txn *Transaction) *store.Transaction {
 		StopReason:        stringFromText(txn.StoppedReason),
 		IdTokenGroup:      stringFromText(txn.IDTokenGroup),
 		ReservationId:     fromNullInt32(txn.ReservationID),
+		TokenGroupId:      optionalUUIDString(txn.TokenGroupID),
 		OrgId:             uuidString(txn.OrgID),
 		TariffId:          optionalUUIDString(txn.TariffID),
 		TariffVersion:     fromNullInt32(txn.TariffVersion),

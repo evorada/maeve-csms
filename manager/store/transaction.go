@@ -45,6 +45,17 @@ type Transaction struct {
 	IdTokenGroup  *string    `firestore:"idTokenGroup,omitempty"`  // token group id (1.6 parentIdTag) at start
 	ReservationId *int       `firestore:"reservationId,omitempty"` // reservation consumed by this transaction
 
+	// TokenGroupId is the token group of the org (TokenGroup.Id) that the token of the
+	// transaction was in when the transaction started; nil when it was in none, and for a
+	// transaction for which it was not recorded. It is written with
+	// TransactionStore.UpdateTransactionDetails, when the transaction starts, and tells
+	// which group the energy of the transaction counts for
+	// (SessionRuleStore.TokenGroupEnergyUsage): a token that moves to another group later
+	// leaves the transaction where it was. It is not IdTokenGroup, the group that the
+	// issuer of the token gave it. Firestore, which has no token groups, does not store
+	// it.
+	TokenGroupId *string `firestore:"-"`
+
 	// OrgId is the org (UUID) that owns the transaction. It is read-only: the store
 	// takes it from the charge station when the transaction is created (LegacyOrgId
 	// when the charge station is not registered), and it stays the same when the charge
@@ -135,6 +146,8 @@ type TransactionDetails struct {
 	StopReason    *string
 	IdTokenGroup  *string
 	ReservationId *int
+	// TokenGroupId is the id of a token group, a UUID (Transaction.TokenGroupId).
+	TokenGroupId *string
 }
 
 type MeterValue struct {

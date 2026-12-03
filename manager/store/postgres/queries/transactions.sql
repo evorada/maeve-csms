@@ -60,6 +60,7 @@ UPDATE transactions SET
     stopped_reason  = COALESCE(sqlc.narg('stop_reason'), stopped_reason),
     id_token_group  = COALESCE(sqlc.narg('id_token_group'), id_token_group),
     reservation_id  = COALESCE(sqlc.narg('reservation_id'), reservation_id),
+    token_group_id  = COALESCE(sqlc.narg('token_group_id'), token_group_id),
     updated_at      = NOW()
 WHERE charge_station_id = sqlc.arg('charge_station_id') AND id = sqlc.arg('id');
 
