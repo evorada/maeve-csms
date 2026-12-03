@@ -441,20 +441,15 @@ func TestApproveRefusals(t *testing.T) {
 		f := newOnboardingFixture(t)
 		connectors := `"connectors":[{"ocpp_connector_id":1,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32}]`
 		for name, tc := range map[string]struct{ body, field string }{
-			"location not a UUID":       {`{"location_id":"plaza","evses":[{"ocpp_evse_id":1,` + connectors + `}]}`, "location_id"},
-			"unknown location":          {approvalBody("0193b2c5-0000-7000-8000-00000000ffff", ""), "location_id"},
-			"location of another org":   {approvalBody(f.locationOfB.Id, ""), "location_id"},
-			"no EVSE":                   {`{"location_id":"` + f.location.Id + `","evses":[]}`, "evses"},
-			"an EVSE without connector": {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[]}]}`, "evses[0].connectors"},
-			"two EVSEs with one id":     {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,` + connectors + `},{"ocpp_evse_id":1,` + connectors + `}]}`, "evses[1].ocpp_evse_id"},
-			"an EVSE id of 0":           {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":0,` + connectors + `}]}`, "evses[0].ocpp_evse_id"},
-			"a bad eMI3 id":             {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"evse_id":"nope",` + connectors + `}]}`, "evses[0].evse_id"},
-			"a bad connector":           {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[{"ocpp_connector_id":1,"standard":"X","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32}]}]}`, "evses[0].connectors[0].standard"},
-			"a bad tariff":              {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[{"ocpp_connector_id":1,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32,"tariff_ref":"t1"}]}]}`, "evses[0].connectors[0].tariff_ref"},
-			"security profile 3":        {approvalBody(f.location.Id, `,"security_profile":"SP3"`), "security_profile"},
-			"unknown password mode":     {approvalBody(f.location.Id, `,"password_mode":"auto"`), "password_mode"},
-			"blank display name":        {strings.Replace(approvalBody(f.location.Id, ""), `"Plaza 1"`, `" "`, 1), "display_name"},
-			"no capacity":               {approvalBody(f.location.Id, `,"max_capacity_kw":0`), "max_capacity_kw"},
+			"location not a UUID":     {`{"location_id":"plaza","evses":[{"ocpp_evse_id":1,` + connectors + `}]}`, "location_id"},
+			"unknown location":        {approvalBody("0193b2c5-0000-7000-8000-00000000ffff", ""), "location_id"},
+			"location of another org": {approvalBody(f.locationOfB.Id, ""), "location_id"},
+			"two EVSEs with one id":   {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,` + connectors + `},{"ocpp_evse_id":1,` + connectors + `}]}`, "evses[1].ocpp_evse_id"},
+			"a bad eMI3 id":           {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"evse_id":"nope",` + connectors + `}]}`, "evses[0].evse_id"},
+			"a bad connector":         {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[{"ocpp_connector_id":1,"standard":"X","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32}]}]}`, "evses[0].connectors[0].standard"},
+			"a bad tariff":            {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[{"ocpp_connector_id":1,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32,"tariff_ref":"t1"}]}]}`, "evses[0].connectors[0].tariff_ref"},
+			"blank display name":      {strings.Replace(approvalBody(f.location.Id, ""), `"Plaza 1"`, `" "`, 1), "display_name"},
+			"no capacity":             {approvalBody(f.location.Id, `,"max_capacity_kw":0`), "max_capacity_kw"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				rr := f.approve(pendingStationOfA, tc.body)
@@ -464,10 +459,11 @@ func TestApproveRefusals(t *testing.T) {
 			})
 		}
 
-		rr := f.approve(pendingStationOfA, `{"location_id":"`+f.location.Id+`","evses":[{"ocpp_evse_id":1,"connectors":[]},{"ocpp_evse_id":1,`+connectors+`}]}`)
+		// every field that breaks a rule is in the answer
+		rr := f.approve(pendingStationOfA, `{"location_id":"`+f.location.Id+`","evses":[{"ocpp_evse_id":1,"evse_id":"nope",`+connectors+`},{"ocpp_evse_id":1,`+connectors+`}]}`)
 		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 		assert.JSONEq(t, `{"status":"invalid","errors":[`+
-			`{"field":"evses[0].connectors","reason":"must have at least one connector"},`+
+			`{"field":"evses[0].evse_id","reason":"must be an eMI3 EVSE id, e.g. ES*CCM*E12345*1"},`+
 			`{"field":"evses[1].ocpp_evse_id","reason":"1 is used by another EVSE of the charge station"}]}`, rr.Body.String())
 
 		rr = f.approve(pendingStationOfA, `{"location_id":`)
@@ -522,6 +518,24 @@ func TestApproveRefusals(t *testing.T) {
 		require.Len(t, evses, 1)
 		require.Len(t, evses[0].Connectors, 2)
 		assert.Equal(t, &tariff, evses[0].Connectors[1].AdhocTariffRef)
+	})
+
+	t.Run("fields that break the API spec", func(t *testing.T) {
+		f := newOnboardingFixture(t)
+		connectors := `"connectors":[{"ocpp_connector_id":1,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32}]`
+		for name, tc := range map[string]struct{ body, want string }{
+			"no EVSE":                   {`{"location_id":"` + f.location.Id + `","evses":[]}`, `Error at "/evses": minimum number of items is 1`},
+			"an EVSE without connector": {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":1,"connectors":[]}]}`, `Error at "/evses/0/connectors": minimum number of items is 1`},
+			"an EVSE id of 0":           {`{"location_id":"` + f.location.Id + `","evses":[{"ocpp_evse_id":0,` + connectors + `}]}`, `Error at "/evses/0/ocpp_evse_id": number must be at least 1`},
+			"security profile 3":        {approvalBody(f.location.Id, `,"security_profile":"SP3"`), `Error at "/security_profile": value is not one of the allowed values ["SP1","SP2"]`},
+			"unknown password mode":     {approvalBody(f.location.Id, `,"password_mode":"auto"`), `Error at "/password_mode": value is not one of the allowed values ["rotate","manual","keep_onboarding"]`},
+			"no location":               {`{"evses":[{"ocpp_evse_id":1,` + connectors + `}]}`, `Error at "/location_id": property "location_id" is missing`},
+		} {
+			t.Run(name, func(t *testing.T) {
+				assertBreaksSpec(t, f.approve(pendingStationOfA, tc.body), tc.want)
+				f.assertNothingApproved(t, pendingStationOfA)
+			})
+		}
 	})
 
 	t.Run("a charge station that is not pending", func(t *testing.T) {
@@ -720,7 +734,7 @@ func TestRejectChargeStation(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
 		}
 		rr = reject(f, pendingStationOfA, `{"reason":"`+strings.Repeat("x", 256)+`"}`)
-		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		assertBreaksSpec(t, rr, `Error at "/reason": maximum string length is 255`)
 		rr = reject(f, pendingStationOfA, `{"reason":`)
 		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 		assert.Equal(t, store.StationStatePending, f.station(t, pendingStationOfA).State)

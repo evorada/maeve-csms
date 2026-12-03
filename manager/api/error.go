@@ -3,6 +3,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/go-chi/render"
@@ -86,6 +87,15 @@ func ErrPreconditionRequired(msg string) render.Renderer {
 		HTTPStatusCode: http.StatusPreconditionRequired,
 		StatusText:     http.StatusText(http.StatusPreconditionRequired),
 		ErrorText:      msg,
+	}
+}
+
+// ErrRequestTooLarge answers a request whose body has more bytes than the limit.
+func ErrRequestTooLarge(limit int64) render.Renderer {
+	return &ErrResponse{
+		HTTPStatusCode: http.StatusRequestEntityTooLarge,
+		StatusText:     http.StatusText(http.StatusRequestEntityTooLarge),
+		ErrorText:      fmt.Sprintf("request body is larger than %d bytes", limit),
 	}
 }
 

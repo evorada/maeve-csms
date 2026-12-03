@@ -3,108 +3,181 @@
 package api
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
+	"golang.org/x/exp/slog"
 )
 
-func ValidationMiddleware(next http.Handler) http.Handler {
+// MaxRequestBodyBytes is the largest body of a request that the API reads. A request
+// with a larger body is answered with 413.
+const MaxRequestBodyBytes = 1 << 20
+
+// pathParamPattern finds the path parameters of a path of the spec.
+var pathParamPattern = regexp.MustCompile(`\{([^}]+)\}`)
+
+// validatedOperation is an operation of the spec, as the validation needs it.
+type validatedOperation struct {
+	route      *routers.Route
+	pathParams []string
+}
+
+// ValidationMiddleware checks a request against the API spec before its operation
+// sees it: the path parameters, the query parameters, the headers and the body. A
+// request that breaks the spec is answered with 400 and the reason, and changes
+// nothing. A request that is accepted reaches the operation as it was sent: no default
+// of the spec is filled in. basePath is where the API is mounted ("/api/v0", or ""
+// when it is mounted at the root).
+//
+// It is meant for ChiServerOptions.Middlewares, like AuthzMiddleware: the operation is
+// the one that the router chose for the request, so the mount prefix, the query string
+// and the encoding of a path segment cannot make the two disagree, and the path
+// parameters have the values that the operation gets. It belongs behind
+// AuthzMiddleware, which means before it in ChiServerOptions.Middlewares (the last
+// middleware of that list runs first): a caller that may not call the operation, or
+// may not reach its charge station, is refused before the request is looked at, and so
+// learns nothing from the reason of a 400.
+//
+// A request that was not routed to an operation of the spec is not let through
+// unchecked: it is answered with 500.
+func ValidationMiddleware(basePath string) MiddlewareFunc {
 	swagger, err := GetSwagger()
 	if err != nil {
 		panic(err)
 	}
+	operations := validatedOperations(swagger)
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		matchedPath, pathParams := matchPath(r, swagger)
-		if matchedPath != nil {
-			pathItem := swagger.Paths.Find(*matchedPath)
-			operation := pathItem.Operations()[r.Method]
-			if operation != nil {
-				requestValidationInput := &openapi3filter.RequestValidationInput{
-					Request:    r,
-					PathParams: pathParams,
-					Route: &routers.Route{
-						Spec:      swagger,
-						Server:    nil,
-						Path:      *matchedPath,
-						PathItem:  pathItem,
-						Method:    r.Method,
-						Operation: operation,
-					},
-					// callers are authenticated before this middleware, by the token
-					// verifier of the server: the security requirements of the spec are
-					// not checked a second time here
-					Options: &openapi3filter.Options{
-						AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
-					},
-				}
-				err := openapi3filter.ValidateRequest(r.Context(), requestValidationInput)
+	options := &openapi3filter.Options{
+		// callers are authenticated before this middleware, by the token verifier of
+		// the server: the security requirements of the spec are not checked a second
+		// time here
+		AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+		// the operation gets the request that the caller sent
+		SkipSettingDefaults: true,
+	}
+	options.WithCustomSchemaErrorFunc(schemaErrorMessage)
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key, ok := routeOperation(r, basePath)
+			operation, known := operations[key]
+			if !ok || !known {
+				slog.Error("validating request: no operation of the api spec", "method", r.Method, "path", r.URL.Path, "operation", key)
+				_ = render.Render(w, r, errInternal)
+				return
+			}
+
+			pathParams := make(map[string]string, len(operation.pathParams))
+			for _, name := range operation.pathParams {
+				// the same value that the operation gets: the generated code unescapes
+				// the path parameter in this way
+				value, err := url.PathUnescape(chi.URLParam(r, name))
 				if err != nil {
-					_ = render.Render(w, r, ErrInvalidRequest(err))
+					_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("parameter %q in path has an error: %w", name, err)))
 					return
 				}
+				pathParams[name] = value
 			}
-		}
 
-		next.ServeHTTP(w, r)
-	})
+			if !bufferBody(w, r) {
+				return
+			}
+
+			err := openapi3filter.ValidateRequest(r.Context(), &openapi3filter.RequestValidationInput{
+				Request:    r,
+				PathParams: pathParams,
+				Route:      operation.route,
+				Options:    options,
+			})
+			if err != nil {
+				_ = render.Render(w, r, ErrInvalidRequest(err))
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
-func matchPath(r *http.Request, swagger *openapi3.T) (*string, map[string]string) {
-	pathParams := make(map[string]string)
-	requestElements := strings.Split(r.RequestURI, "/")
-
-	for _, path := range swagger.Paths.InMatchingOrder() {
-		match := true
-		pathElements := strings.Split(path, "/")
-		if len(requestElements) == len(pathElements) {
-			for i := 0; i < len(requestElements); i++ {
-				pe := pathElements[i]
-				if name, value, ok := matchParamSegment(pe, requestElements[i]); ok {
-					pathParams[name] = value
-					continue
-				}
-				if pe != requestElements[i] {
-					match = false
-					break
-				}
-			}
-
-			if match {
-				return &path, pathParams
+// validatedOperations returns every operation of the spec, by "METHOD /spec/path" as
+// routeOperation names it.
+func validatedOperations(swagger *openapi3.T) map[string]validatedOperation {
+	operations := make(map[string]validatedOperation)
+	for path, item := range swagger.Paths.Map() {
+		var pathParams []string
+		for _, match := range pathParamPattern.FindAllStringSubmatch(path, -1) {
+			pathParams = append(pathParams, match[1])
+		}
+		for method, operation := range item.Operations() {
+			operations[method+" "+path] = validatedOperation{
+				route: &routers.Route{
+					Spec:      swagger,
+					Path:      path,
+					PathItem:  item,
+					Method:    method,
+					Operation: operation,
+				},
+				pathParams: pathParams,
 			}
 		}
 	}
-
-	return nil, nil
+	return operations
 }
 
-// matchParamSegment matches a segment of a request path to a segment of a spec path
-// that is a path parameter: "{name}", which takes the whole segment, or "{name}:verb",
-// which takes the segment up to a literal ":verb" at its end (as in
-// "/commands/{commandId}:cancel"). It reports false when the spec segment is no
-// parameter or the request segment does not end with the verb.
-func matchParamSegment(specSegment, requestSegment string) (name, value string, ok bool) {
-	if !strings.HasPrefix(specSegment, "{") {
-		return "", "", false
+// bufferBody reads the body of the request, so that it can be validated and then read
+// again by the operation. It reports false when it answered the request: with 413 for
+// a body of more than MaxRequestBodyBytes and with 400 for a body that cannot be read.
+func bufferBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
 	}
-	name, verb, found := strings.Cut(specSegment[1:], "}")
-	if !found || name == "" {
-		return "", "", false
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes))
+	_ = r.Body.Close()
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			_ = render.Render(w, r, ErrRequestTooLarge(MaxRequestBodyBytes))
+			return false
+		}
+		// the reason is of no use to the caller
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New("request body could not be read")))
+		return false
 	}
-	if verb == "" {
-		return name, requestSegment, true
+
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
 	}
-	if !strings.HasPrefix(verb, ":") {
-		return "", "", false
+	r.Body, _ = r.GetBody()
+	return true
+}
+
+// schemaErrorMessage is the message of a value that does not match its schema: where
+// the value is and what is wrong with it, as kin-openapi words it, without the schema
+// and without the value.
+func schemaErrorMessage(err *openapi3.SchemaError) string {
+	var message strings.Builder
+	if pointer := err.JSONPointer(); len(pointer) > 0 {
+		message.WriteString(`Error at "/` + strings.Join(pointer, "/") + `": `)
 	}
-	value, found = strings.CutSuffix(requestSegment, verb)
-	if !found || value == "" {
-		return "", "", false
+	switch {
+	case err.Origin != nil:
+		message.WriteString(err.Origin.Error())
+	case err.Reason != "":
+		message.WriteString(err.Reason)
+	default:
+		message.WriteString(`Doesn't match schema "` + err.SchemaField + `"`)
 	}
-	return name, value, true
+	return message.String()
 }

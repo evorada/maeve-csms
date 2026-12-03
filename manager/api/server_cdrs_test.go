@@ -296,7 +296,7 @@ func TestCorrectCdrModes(t *testing.T) {
 		r, _ := m.withCdrs(t)
 
 		rr := correct(r, callerOf(orgA, tenancy.OrgScopeSelf), original.Id, "",
-			`{"mode":"manual","reason":"agreed with the driver","remark":"ticket 4711","components":{"parking":{"exclVat":1.25,"vat":10},"flat":{"exclVat":"0.50"}}}`)
+			`{"mode":"manual","reason":"agreed with the driver","remark":"ticket 4711","components":{"parking":{"exclVat":1.25,"vat":10},"flat":{"exclVat":0.50}}}`)
 
 		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 		result := decode[api.CdrCorrectionResult](t, rr)
@@ -488,17 +488,24 @@ func TestCorrectCdrOfAnotherOrgIsNotFound(t *testing.T) {
 		"a caller of a tenant elsewhere":           callerOf(orgC, tenancy.OrgScopeSubtree),
 		"the partner above, with its own org only": callerOf(orgPartner, tenancy.OrgScopeSelf),
 	} {
-		for _, request := range []struct{ query, body string }{
-			{"", `{"mode":"credit_only","reason":"charged by mistake"}`},
-			{"?dryRun=true", `{"mode":"credit_only","reason":"charged by mistake"}`},
+		for _, request := range []struct {
+			query, body string
+			status      int
+		}{
+			{"", `{"mode":"credit_only","reason":"charged by mistake"}`, http.StatusNotFound},
+			{"?dryRun=true", `{"mode":"credit_only","reason":"charged by mistake"}`, http.StatusNotFound},
 			// also when the correction itself would be refused
-			{"", `{"mode":"refund"}`},
-			{"", `{"mode":"rerate","reason":"r","tariffId":"` + unknownAssetId + `"}`},
+			{"", `{"mode":"rerate","reason":"r","tariffId":"` + unknownAssetId + `"}`, http.StatusNotFound},
+			// a request that breaks the API spec is refused before the CDR is looked
+			// up: the answer depends on the request only
+			{"", `{"mode":"refund"}`, http.StatusBadRequest},
 		} {
 			other := correct(r, caller, original.Id, request.query, request.body)
 			unknown := correct(r, caller, unknownCdrId, request.query, request.body)
-			require.Equal(t, http.StatusNotFound, other.Code, "%s: %s", name, other.Body.String())
-			assert.JSONEq(t, notFoundBody, other.Body.String(), name)
+			require.Equal(t, request.status, other.Code, "%s: %s", name, other.Body.String())
+			if request.status == http.StatusNotFound {
+				assert.JSONEq(t, notFoundBody, other.Body.String(), name)
+			}
 			assert.Equal(t, unknown.Code, other.Code, name)
 			assert.Equal(t, unknown.Body.String(), other.Body.String(), name)
 			assert.Equal(t, unknown.Header(), other.Header(), name)
@@ -606,8 +613,9 @@ func TestCorrectCdrThatCannotBeCorrected(t *testing.T) {
 	assert.Len(t, m.cdrsOfTransaction(t, stationOfA, "tx-1"), 4)
 }
 
-// What a correction must say: a request that breaks a rule is answered with the fields
-// that break it, and nothing is stored.
+// What a correction must say: a request that breaks a rule that the API spec cannot state
+// is answered with the fields that break it (422), a request that breaks the spec with
+// one message (400, before the operation runs), and nothing is stored.
 func TestCorrectCdrValidation(t *testing.T) {
 	m := newMultiTenant(t)
 	original := m.cdrOf(t, stationOfA, "tx-1")
@@ -619,29 +627,18 @@ func TestCorrectCdrValidation(t *testing.T) {
 		body string
 		want string // the fields that are refused
 	}{
-		"no mode":                         {`{"reason":"r"}`, "mode"},
-		"an unknown mode":                 {`{"mode":"refund","reason":"r"}`, "mode"},
-		"no reason":                       {`{"mode":"credit_only"}`, "reason"},
 		"an empty reason":                 {`{"mode":"credit_only","reason":"  "}`, "reason"},
-		"a reason that is too long":       {`{"mode":"credit_only","reason":"` + long + `"}`, "reason"},
-		"a remark that is too long":       {`{"mode":"credit_only","reason":"r","remark":"` + long + `"}`, "remark"},
-		"nothing":                         {`{}`, "mode,reason"},
 		"a tariff that is not known":      {`{"mode":"rerate","reason":"r","tariffId":"` + unknownAssetId + `"}`, "tariffId"},
 		"a tariff id that is no id":       {`{"mode":"rerate","reason":"r","tariffId":"standard"}`, "tariffId"},
 		"a version that there is not":     {`{"mode":"rerate","reason":"r","tariffVersion":7}`, "tariffVersion"},
 		"version 0":                       {`{"mode":"rerate","reason":"r","tariffVersion":0}`, "tariffVersion"},
-		"an idle time that is no time":    {`{"mode":"rerate","reason":"r","idleStartedAt":"at noon"}`, "idleStartedAt"},
-		"an idle time that is a number":   {`{"mode":"rerate","reason":"r","idleStartedAt":1767096000}`, "idleStartedAt"},
 		"an idle time before the session": {`{"mode":"rerate","reason":"r","idleStartedAt":"2025-12-30T09:59:59Z"}`, "idleStartedAt"},
 		"an idle time after the session":  {`{"mode":"rerate","reason":"r","idleStartedAt":"2025-12-30T12:40:01Z"}`, "idleStartedAt"},
 		"a tariff for taking back":        {`{"mode":"credit_only","reason":"r","tariffVersion":1,"idleStartedAt":null}`, "tariffVersion,idleStartedAt"},
 		"amounts for a rerate":            {`{"mode":"rerate","reason":"r","components":{"energy":{"exclVat":1}}}`, "components"},
 		"no amounts":                      {`{"mode":"manual","reason":"r"}`, "components"},
 		"no part":                         {`{"mode":"manual","reason":"r","components":{}}`, "components"},
-		"a negative amount":               {`{"mode":"manual","reason":"r","components":{"energy":{"exclVat":-1}}}`, "components.energy.exclVat"},
 		"an amount of three decimals":     {`{"mode":"manual","reason":"r","components":{"time":{"exclVat":1.005}}}`, "components.time.exclVat"},
-		"a VAT above 100":                 {`{"mode":"manual","reason":"r","components":{"flat":{"exclVat":1,"vat":100.01}}}`, "components.flat.vat"},
-		"a negative VAT":                  {`{"mode":"manual","reason":"r","components":{"parking":{"exclVat":1,"vat":-1}}}`, "components.parking.vat"},
 	} {
 		for _, query := range []string{"", "?dryRun=true"} {
 			rr := correct(r, caller, original.Id, query, tc.body)
@@ -656,8 +653,27 @@ func TestCorrectCdrValidation(t *testing.T) {
 			assert.Equal(t, tc.want, strings.Join(refused, ","), name)
 		}
 	}
-	rr := correct(r, caller, original.Id, "", `{"mode":"manual","reason":"r","components":{"energy":{"exclVat":-1}}}`)
-	assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"components.energy.exclVat","reason":"must be an amount from 0 to below 100000000.0000"}]}`, rr.Body.String())
+
+	// rules that the API spec states: the request is refused before the operation runs
+	for name, body := range map[string]string{
+		"no mode":                       `{"reason":"r"}`,
+		"an unknown mode":               `{"mode":"refund","reason":"r"}`,
+		"no reason":                     `{"mode":"credit_only"}`,
+		"a reason that is too long":     `{"mode":"credit_only","reason":"` + long + `"}`,
+		"a remark that is too long":     `{"mode":"credit_only","reason":"r","remark":"` + long + `"}`,
+		"nothing":                       `{}`,
+		"an idle time that is no time":  `{"mode":"rerate","reason":"r","idleStartedAt":"at noon"}`,
+		"an idle time that is a number": `{"mode":"rerate","reason":"r","idleStartedAt":1767096000}`,
+		"a negative amount":             `{"mode":"manual","reason":"r","components":{"energy":{"exclVat":-1}}}`,
+		"a VAT above 100":               `{"mode":"manual","reason":"r","components":{"flat":{"exclVat":1,"vat":100.01}}}`,
+		"a negative VAT":                `{"mode":"manual","reason":"r","components":{"parking":{"exclVat":1,"vat":-1}}}`,
+	} {
+		for _, query := range []string{"", "?dryRun=true"} {
+			rr := correct(r, caller, original.Id, query, body)
+			require.Equal(t, http.StatusBadRequest, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), `"status":"Bad Request"`, name)
+		}
+	}
 
 	// a body that is not a JSON document of the operation
 	for name, body := range map[string]string{
@@ -674,7 +690,7 @@ func TestCorrectCdrValidation(t *testing.T) {
 		assert.Contains(t, rr.Body.String(), `"status":"Bad Request"`, name)
 	}
 	// a CDR id that is not an id
-	rr = correct(r, caller, "cdr-1", "", `{"mode":"credit_only","reason":"r"}`)
+	rr := correct(r, caller, "cdr-1", "", `{"mode":"credit_only","reason":"r"}`)
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 
 	assert.Len(t, m.cdrsOfTransaction(t, stationOfA, "tx-1"), 1, "nothing was corrected")
@@ -742,7 +758,7 @@ func TestCorrectCdrRequestsMatchTheSpec(t *testing.T) {
 		api.WithCdrs(newCdrGenerator(engine, m.clock, fixture.Events, m.scoper)))
 	require.NoError(t, err)
 	caller := callerOf(orgA, tenancy.OrgScopeSelf)
-	r := routerOf(t, srv, m.scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware)
+	r := routerOf(t, srv, m.scoper, func(*http.Request) *tenancy.Principal { return caller })
 
 	for name, body := range map[string]string{
 		"an unknown mode":              `{"mode":"refund","reason":"r"}`,

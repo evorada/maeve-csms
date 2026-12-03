@@ -544,7 +544,6 @@ func TestTariffValidation(t *testing.T) {
 			"a second CPO party":              set("partyRef", secondPartyOfA),
 			"a VAT of 100 and of 0":           oneComponent(`{"type": "ENERGY", "price": 0.3, "vat": 100}, {"type": "FLAT", "price": 0, "vat": 0}`),
 			"a price with 4 decimals":         oneComponent(`{"type": "ENERGY", "price": 0.3456}`),
-			"a price as text":                 oneComponent(`{"type": "ENERGY", "price": "0.30"}`),
 			"an idle share of 1":              set("idleDetection", map[string]any{"chargingPowerShare": 1, "minChargingPowerW": 0}),
 			"no energy mix":                   set("energyMix", nil),
 			"a price near the price per step": oneComponent(`{"type": "TIME", "price": 0.8571, "stepSize": 420, "pricePerStep": 0.1}`),
@@ -1122,7 +1121,7 @@ func TestTariffRequestsMatchTheSpec(t *testing.T) {
 	domainEvents := &events.OutboxEmitter{Store: m.engine, Orgs: m.scoper.Resolver, Clock: m.clock, Product: events.Product}
 	srv, err := api.NewServer(m.engine, m.clock, nil, domainEvents, api.WithScoper(m.scoper))
 	require.NoError(t, err)
-	r := routerOf(t, srv, m.scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware)
+	r := routerOf(t, srv, m.scoper, func(*http.Request) *tenancy.Principal { return caller })
 
 	rr := inSpec(t, r, as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "Parking")))
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
@@ -1136,6 +1135,7 @@ func TestTariffRequestsMatchTheSpec(t *testing.T) {
 		"a currency in letters":  as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", set("currency", "eur"))),
 		"an unknown type":        as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", set("type", "SPECIAL"))),
 		"a negative price":       as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", elements(t, `[{"priceComponents": [{"type": "ENERGY", "price": -1}]}]`))),
+		"a price as text":        as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", elements(t, `[{"priceComponents": [{"type": "ENERGY", "price": "0.30"}]}]`))),
 		"a component of no type": as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", elements(t, `[{"priceComponents": [{"price": 1}]}]`))),
 		"a time of 25 hours":     as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", elements(t, `[{"priceComponents": [{"type": "ENERGY", "price": 1}], "restrictions": {"startTime": "25:00"}}]`))),
 		"half a minimum price":   as(nil, http.MethodPost, "/tariffs", tariffDoc(t, partyOfA, "N", set("minPrice", map[string]any{"exclVat": 1}))),

@@ -231,7 +231,7 @@ func TestCreateAssetEvseRefusals(t *testing.T) {
 		badConnector := evseInput(stationOfA, 1, 1, 1)
 		(*badConnector.Connectors)[0].Format = "PLUG"
 		(*badConnector.Connectors)[1].AdhocTariffRef = ptr("tariff-1")
-		badEvse := evseInput("", 0, 1)
+		badEvse := evseInput("", 1, 1)
 		badEvse.EvseId = ptr("not an eMI3 id")
 		for name, test := range map[string]struct {
 			in         api.AssetEvseInput
@@ -239,7 +239,7 @@ func TestCreateAssetEvseRefusals(t *testing.T) {
 		}{
 			"no connectors":                 {noConnectors, []string{"connectors"}},
 			"connectors that break a rule":  {badConnector, []string{"connectors[0].format", "connectors[1].ocpp_connector_id", "connectors[1].adhoc_tariff_ref"}},
-			"an EVSE that breaks the rules": {badEvse, []string{"ocpp_evse_id", "evse_id", "cs_id"}},
+			"an EVSE that breaks the rules": {badEvse, []string{"evse_id", "cs_id"}},
 		} {
 			rr := serve(r, as(callerOfA, http.MethodPost, evsesPath, jsonBody(t, test.in)))
 			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
@@ -249,6 +249,13 @@ func TestCreateAssetEvseRefusals(t *testing.T) {
 			}
 			assert.Equal(t, test.wantFields, fields, name)
 		}
+	})
+
+	t.Run("fields that break the API spec", func(t *testing.T) {
+		rr := serve(r, as(callerOfA, http.MethodPost, evsesPath, jsonBody(t, evseInput(stationOfA, 0, 1))))
+		assertBreaksSpec(t, rr, `Error at "/ocpp_evse_id": number must be at least 1`)
+		rr = serve(r, as(callerOfA, http.MethodPost, evsesPath, jsonBody(t, evseInput(stationOfA, 1, 0))))
+		assertBreaksSpec(t, rr, `Error at "/connectors/0/ocpp_connector_id": number must be at least 1`)
 	})
 
 	t.Run("an OCPP EVSE id that the charge station has, or an eMI3 id that is taken", func(t *testing.T) {
@@ -341,7 +348,7 @@ func TestAssetConnectorLifecycle(t *testing.T) {
 	})
 
 	t.Run("fields that break a rule", func(t *testing.T) {
-		bad := connectorInput(0)
+		bad := connectorInput(5)
 		bad.PowerType = "AC"
 		bad.TariffRef = ptr("not-a-uuid")
 		for _, req := range []*http.Request{
@@ -354,7 +361,16 @@ func TestAssetConnectorLifecycle(t *testing.T) {
 			for _, e := range decode[api.ValidationErrors](t, rr).Errors {
 				fields = append(fields, e.Field)
 			}
-			assert.Equal(t, []string{"ocpp_connector_id", "power_type", "tariff_ref"}, fields)
+			assert.Equal(t, []string{"power_type", "tariff_ref"}, fields)
+		}
+	})
+
+	t.Run("fields that break the API spec", func(t *testing.T) {
+		for _, req := range []*http.Request{
+			as(callerOfA, http.MethodPost, connectorsPath, jsonBody(t, connectorInput(0))),
+			as(callerOfA, http.MethodPut, connectorPath, jsonBody(t, connectorInput(0))),
+		} {
+			assertBreaksSpec(t, serve(r, req), `Error at "/ocpp_connector_id": number must be at least 1`)
 		}
 	})
 

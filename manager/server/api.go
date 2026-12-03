@@ -77,8 +77,13 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	if err != nil {
 		panic(err)
 	}
+	// the last middleware runs first: a request is authorised, then checked against
+	// the spec, and only then reaches its operation
 	apiHandler := api.HandlerWithOptions(apiServer, api.ChiServerOptions{
-		Middlewares: []api.MiddlewareFunc{api.AuthzMiddleware(d.Scoper, permissions, apiBasePath)},
+		Middlewares: []api.MiddlewareFunc{
+			api.ValidationMiddleware(apiBasePath),
+			api.AuthzMiddleware(d.Scoper, permissions, apiBasePath),
+		},
 	})
 
 	r := chi.NewRouter()
@@ -88,7 +93,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	r.Use(middleware.Recoverer, securityHeaders(), cors.Default().Handler)
 	// a request is authenticated before anything else looks at it; its caller is the
 	// actor of the domain events that it causes
-	r.With(logger, tenancy.Middleware(d.Verifier), logPrincipal, api.ActorMiddleware, api.ValidationMiddleware).Mount(apiBasePath, apiHandler)
+	r.With(logger, tenancy.Middleware(d.Verifier), logPrincipal, api.ActorMiddleware).Mount(apiBasePath, apiHandler)
 	return r
 }
 

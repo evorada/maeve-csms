@@ -553,16 +553,15 @@ func newSingleTenantRouter(t *testing.T, engine store.Engine, c clock.PassiveClo
 		OrgScope: tenancy.OrgScopeSelf,
 		Perms:    tenancy.AllPermissions,
 	}
-	return newRouter(t, engine, c, ocpiApi, scoper, func(*http.Request) *tenancy.Principal { return caller }, api.ValidationMiddleware)
+	return newRouter(t, engine, c, ocpiApi, scoper, func(*http.Request) *tenancy.Principal { return caller })
 }
 
 // newRouter creates the router of an API server as the manager mounts it: behind the
-// authorisation of every operation, with the limits of the entitlements of the tenants
-// in the store, and with the domain events in the outbox of the store. callerOf gives
-// the caller of a request, in place of the token verification of the manager; nil is a
-// request without a caller. The middlewares run after the caller is known and before
-// the operation is.
-func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi ocpi.Api, scoper *tenancy.Scoper, callerOf func(*http.Request) *tenancy.Principal, middlewares ...func(http.Handler) http.Handler) *chi.Mux {
+// authorisation of every operation and the validation of its request against the API
+// spec, with the limits of the entitlements of the tenants in the store, and with the
+// domain events in the outbox of the store. callerOf gives the caller of a request, in
+// place of the token verification of the manager; nil is a request without a caller.
+func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi ocpi.Api, scoper *tenancy.Scoper, callerOf func(*http.Request) *tenancy.Principal) *chi.Mux {
 	t.Helper()
 
 	domainEvents := &events.OutboxEmitter{Store: engine, Orgs: scoper.Resolver, Clock: c, Product: events.Product}
@@ -570,7 +569,7 @@ func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi 
 	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer),
 		api.WithCdrs(newCdrGenerator(engine, c, domainEvents, scoper)))
 	require.NoError(t, err)
-	return routerOf(t, srv, scoper, callerOf, middlewares...)
+	return routerOf(t, srv, scoper, callerOf)
 }
 
 // newCdrGenerator creates what makes and corrects the CDRs, as the manager sets it up on
@@ -591,7 +590,7 @@ func newCdrGenerator(engine store.Engine, c clock.PassiveClock, domainEvents eve
 }
 
 // routerOf mounts an API server as newRouter does.
-func routerOf(t *testing.T, srv *api.Server, scoper *tenancy.Scoper, callerOf func(*http.Request) *tenancy.Principal, middlewares ...func(http.Handler) http.Handler) *chi.Mux {
+func routerOf(t *testing.T, srv *api.Server, scoper *tenancy.Scoper, callerOf func(*http.Request) *tenancy.Principal) *chi.Mux {
 	t.Helper()
 
 	swagger, err := api.GetSwagger()
@@ -609,9 +608,12 @@ func routerOf(t *testing.T, srv *api.Server, scoper *tenancy.Scoper, callerOf fu
 		})
 	})
 	r.Use(api.ActorMiddleware)
-	r.Use(middlewares...)
+	// the last middleware runs first, as in the manager
 	r.Mount("/", api.HandlerWithOptions(srv, api.ChiServerOptions{
-		Middlewares: []api.MiddlewareFunc{api.AuthzMiddleware(scoper, permissions, "")},
+		Middlewares: []api.MiddlewareFunc{
+			api.ValidationMiddleware(""),
+			api.AuthzMiddleware(scoper, permissions, ""),
+		},
 	}))
 	return r
 }
@@ -1037,8 +1039,9 @@ func TestUpdateLocalAuthorizationListDifferential(t *testing.T) {
 }
 
 func TestUpdateLocalAuthorizationListInvalidUpdateType(t *testing.T) {
-	server, r, _, _ := setupServer(t)
+	server, r, engine, _ := setupServer(t)
 	defer server.Close()
+	registerStation(t, engine, "cs001")
 
 	reqBody := map[string]interface{}{
 		"listVersion": 1,

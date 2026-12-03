@@ -232,18 +232,22 @@ func TestCommandOperationsKeepTheirStoresForOtherChargeStations(t *testing.T) {
 	}
 }
 
+// The API spec has the limits of OCPP 1.6 for these requests: they are refused because
+// they break the spec, before a command is made of them.
 func TestCommandOperationsRefuseWhatAnOcpp16ChargeStationCannotGet(t *testing.T) {
 	f := newWrappersFixture(t)
 
-	for _, tc := range []struct{ name, path, body string }{
-		{"a reset type that OCPP 1.6 does not have", "/cs/%s/reset", `{"type":"Warm"}`},
-		{"an availability that OCPP 1.6 does not have", "/cs/%s/availability", `{"type":"Broken"}`},
-		{"a vendor id that is too long", "/cs/%s/data-transfer", `{"vendorId":"` + strings.Repeat("v", 256) + `"}`},
+	for _, tc := range []struct{ name, path, body, want string }{
+		{"a reset type that OCPP 1.6 does not have", "/cs/%s/reset", `{"type":"Warm"}`,
+			`Error at "/type": value is not one of the allowed values ["Soft","Hard"]`},
+		{"an availability that OCPP 1.6 does not have", "/cs/%s/availability", `{"type":"Broken"}`,
+			`Error at "/type": value is not one of the allowed values ["Operative","Inoperative"]`},
+		{"a vendor id that is too long", "/cs/%s/data-transfer", `{"vendorId":"` + strings.Repeat("v", 256) + `"}`,
+			`Error at "/vendorId": maximum string length is 255`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := f.call(commandCaller(), http.MethodPost, fmt.Sprintf(tc.path, stationOfA), tc.body)
-			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-			assert.Contains(t, rr.Body.String(), "invalid_payload: ")
+			assertBreaksSpec(t, rr, tc.want)
 		})
 	}
 	assert.Zero(t, f.storedCommands(t))
@@ -873,8 +877,8 @@ func TestSendLocalListRefusesWhatAnOcpp16ChargeStationCannotGet(t *testing.T) {
 
 	rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA+"/local-list",
 		`{"listVersion":1,"updateType":"Full","localAuthorizationList":[{"idTag":"`+strings.Repeat("x", 21)+`","idTagInfo":{"status":"Accepted"}}]}`)
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "invalid_payload: ")
+	// the API spec has the limit of OCPP 1.6
+	assertBreaksSpec(t, rr, `Error at "/localAuthorizationList/0/idTag": maximum string length is 20`)
 	assert.Zero(t, f.storedCommands(t))
 	assert.Nil(t, localList(t, f.engine, stationOfA))
 }
