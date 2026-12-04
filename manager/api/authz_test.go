@@ -285,6 +285,14 @@ var wantPermissions = map[string]string{
 	"POST /token":                                       tenancy.PermTokenWrite,
 	"GET /token/{tokenUid}":                             tenancy.PermTokenRead,
 	"DELETE /token/{tokenUid}":                          tenancy.PermTokenWrite,
+	"GET /token/{tokenUid}/usage":                       tenancy.PermSessionRead,
+	"GET /token-groups/{groupId}/usage":                 tenancy.PermSessionRead,
+	"GET /session-rules":                                tenancy.PermSessionRead,
+	"POST /session-rules":                               tenancy.PermStationWrite,
+	"GET /session-rules/{ruleId}":                       tenancy.PermSessionRead,
+	"PUT /session-rules/{ruleId}":                       tenancy.PermStationWrite,
+	"DELETE /session-rules/{ruleId}":                    tenancy.PermStationWrite,
+	"GET /session-rule-events":                          tenancy.PermSessionRead,
 }
 
 func TestEveryOperationHasPermission(t *testing.T) {
@@ -830,6 +838,16 @@ var refusedForSuspendedTenant = []string{
 	"DELETE /token/{tokenUid}",
 }
 
+// writableForSuspendedTenant lists the operations with a write permission that a
+// suspended tenant can still call: the session rules of a tenant are its own rules for
+// the sessions at its charge stations, which never block charging because of the status
+// of the tenant.
+var writableForSuspendedTenant = []string{
+	"POST /session-rules",
+	"PUT /session-rules/{ruleId}",
+	"DELETE /session-rules/{ruleId}",
+}
+
 // setTenantStatus changes the status of a tenant like the control plane does: the
 // resolver is told to forget the tenant.
 func (m *multiTenant) setTenantStatus(t *testing.T, orgId string, status store.TenantStatus) {
@@ -889,14 +907,14 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
-	t.Run("every operation with a write permission that is not a read is refused", func(t *testing.T) {
+	t.Run("every operation with a write permission that is not a read is refused, but those of the session rules", func(t *testing.T) {
 		var writes []string
 		for operation, permission := range index {
 			if tenancy.WritePermissions[permission] && !strings.HasPrefix(operation, http.MethodGet+" ") {
 				writes = append(writes, operation)
 			}
 		}
-		assert.ElementsMatch(t, refusedForSuspendedTenant, writes)
+		assert.ElementsMatch(t, append(slices.Clone(refusedForSuspendedTenant), writableForSuspendedTenant...), writes)
 	})
 
 	for operation := range index {
