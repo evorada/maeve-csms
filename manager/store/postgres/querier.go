@@ -101,6 +101,7 @@ type Querier interface {
 	DeleteLocalAuthListEntry(ctx context.Context, arg DeleteLocalAuthListEntryParams) error
 	DeleteLocation(ctx context.Context, id string) error
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
+	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
 	DeleteRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) error
@@ -175,6 +176,8 @@ type Querier interface {
 	GetLocation(ctx context.Context, id string) (Location, error)
 	GetLogRequest(ctx context.Context, chargeStationID string) (LogRequest, error)
 	GetLogStatus(ctx context.Context, chargeStationID string) (LogStatus, error)
+	// The frames of a message id within a time range (both ends in), the oldest first.
+	GetMessageExchange(ctx context.Context, arg GetMessageExchangeParams) ([]OcppMessageLog, error)
 	GetMeterValues(ctx context.Context, arg GetMeterValuesParams) ([]TransactionMeterValue, error)
 	GetMeterValuesByStationAndEvse(ctx context.Context, arg GetMeterValuesByStationAndEvseParams) ([]MeterValue, error)
 	// Party Details (by role + country_code + party_id)
@@ -210,6 +213,7 @@ type Querier interface {
 	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
+	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
 	// The insert stores nothing, and returns no row, when the rule has an event with the
 	// dedupe key already. Without a time the event gets the time of the database.
@@ -329,12 +333,20 @@ type Querier interface {
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
 	MoveStationEvses(ctx context.Context, arg MoveStationEvsesParams) error
+	// The ids of a batch, taken from the sequence of the table before the batch is copied, so
+	// that the store can give each entry its id (COPY returns none).
+	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
 	PurgePublishedOutboxEventsBatch(ctx context.Context, publishedAt pgtype.Timestamptz) (int64, error)
+	// The frames of a station in a time range, the newest first, after the cursor when there
+	// is one. An empty array of actions or message types selects all of them. The paired form
+	// (only the Calls, each with its reply) is written by hand in message_log.go: sqlc types
+	// the columns of a LEFT JOIN LATERAL as NOT NULL.
+	QueryMessageLog(ctx context.Context, arg QueryMessageLogParams) ([]OcppMessageLog, error)
 	// The optional filters are nullable parameters: NULL means "no filter". No org is every
 	// org.
 	QueryMeterValues(ctx context.Context, arg QueryMeterValuesParams) ([]MeterValue, error)

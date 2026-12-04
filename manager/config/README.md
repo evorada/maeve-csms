@@ -84,6 +84,9 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| message_log   | retention_days              | int    | How many days of the OCPP message log are kept besides today, e.g. `90` (the default). At least 1. The hourly job `message-log-maintenance` drops the older days. See [the message log](#the-message-log). Not with Firestore storage |
+| message_log   | precreate_days              | int    | How many days after today get their partition of the message log ahead of time, e.g. `3` (the default). At least 1 |
+| message_log   | memory_capacity             | int    | How many messages the in-memory storage keeps (the newest), e.g. `10000` (the default). At least 1 |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -371,7 +374,8 @@ The manager runs its periodic work as named jobs: `sync-settings`, `sync-certifi
 and `sync-triggers` (send what is pending to the charge stations, every `sync_interval`),
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
 (when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
-`cdr-sweep` (these four not with Firestore storage). A job runs
+`cdr-sweep` (these four not with Firestore storage), and `message-log-maintenance` (every
+hour, not with Firestore storage, see [the message log](#the-message-log)). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -438,6 +442,39 @@ There are two storage implementations:
 #### In-memory
 
 There is no additional configuration for in-memory storage.
+
+#### The message log
+
+The message log is where the OCPP frames between the charge stations and the manager are
+kept, by org and station. This version prepares its storage and its upkeep; the frames are
+not recorded yet.
+
+With PostgreSQL storage it is the table `ocpp_message_log`, partitioned by the UTC day of
+a frame: each day is a table of its own, `ocpp_message_log_pYYYYMMDD`. PostgreSQL 14 or
+later is needed. At startup and then every hour, on one instance of the manager, the job
+`message-log-maintenance`:
+
+* creates the partitions of yesterday, today and the `precreate_days` days after today
+  that are missing. A frame of a day that has no partition gets one when it is written;
+* drops the partitions of the days before today minus `retention_days`: the day
+  `retention_days` days ago and the later ones are kept. A partition is first detached
+  concurrently, which lets the writes and the reads of the log go on but waits for the
+  transactions that started before it (a long `pg_dump`, for example), and then dropped.
+  A detach that was interrupted is finished by the next run.
+
+The run at startup must succeed, or the manager does not start. A table of a day that is
+no partition (one that was detached by hand) stops the creation of the partition of that
+day with an error: drop that table, or attach it again.
+
+With in-memory storage the log keeps the newest `memory_capacity` frames, and the job
+drops those of the days before the retention. Firestore storage has no message log.
+
+```toml
+[message_log]
+retention_days = 90
+precreate_days = 3
+memory_capacity = 10000
+```
 
 ### Contract certificate validator
 

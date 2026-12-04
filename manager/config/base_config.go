@@ -16,9 +16,11 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 )
 
 // BaseConfig provides the data structures that represent the configuration
@@ -40,6 +42,7 @@ type BaseConfig struct {
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
+	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -175,6 +178,11 @@ var DefaultConfig = BaseConfig{
 		StopCommandTTL:    sessionrules.DefaultStopCommandTTL.String(),
 		TimeLimitInterval: sessionrules.DefaultTimeLimitInterval.String(),
 		EventRetention:    sessionrules.DefaultEventRetention.String(),
+	},
+	MessageLog: MessageLogConfig{
+		RetentionDays:  msglog.DefaultRetentionDays,
+		PrecreateDays:  msglog.DefaultPrecreateDays,
+		MemoryCapacity: inmemory.DefaultMessageLogCapacity,
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

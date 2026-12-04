@@ -239,9 +239,20 @@ Tune pool settings based on your workload:
 connection_string = "postgres://...?pool_max_conns=100&pool_min_conns=20"
 ```
 
-### Partitioning (Future)
+### Partitioning
 
-For large deployments, consider partitioning the `transactions` table by date:
+The OCPP message log, `ocpp_message_log`, is partitioned by range of its timestamp, one
+UTC day per partition, named `ocpp_message_log_pYYYYMMDD`. There is no default
+partition. The store manages the partitions itself (`message_log_partitions.go`), not the
+migrations: it creates a missing day (a table made `LIKE` the parent, then attached, which
+does not block the writes and the reads of the log), and the prune detaches the old days
+`CONCURRENTLY` and drops them. This needs PostgreSQL 14 or later. The job
+`message-log-maintenance` keeps the days ahead and the retention; see
+[the configuration](../../config/README.md#the-message-log). Do not create or detach these
+partitions by hand: a table of a day that is not a partition stops the creation of that
+day with an error until it is dropped or attached again.
+
+For large deployments, consider partitioning the `transactions` table by date as well:
 
 ```sql
 -- Example: partition by month

@@ -197,8 +197,8 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 
 // backgroundJobs returns the periodic jobs of the manager. The connectivity sweep, the
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
-// of the CDRs and the time limits and purge of the session rules are left out when the
-// storage or the configuration has no use for them.
+// of the CDRs, the time limits and purge of the session rules and the maintenance of the
+// message log are left out when the storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -227,6 +227,10 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// session rules
 	if settings.SessionRules != nil {
 		jobList = append(jobList, settings.SessionRules.TimeLimitsJob(), settings.SessionRules.PurgeJob())
+	}
+	// the partitions of the message log ahead, and the days older than its retention
+	if settings.MessageLog != nil {
+		jobList = append(jobList, settings.MessageLog.Job())
 	}
 	return jobList
 }

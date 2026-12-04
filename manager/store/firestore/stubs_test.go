@@ -450,6 +450,28 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.DeleteSessionRuleEventsBefore(ctx, time.Now(), 10)
 			return err
 		},
+		"AppendMessageLog": func() error {
+			return s.AppendMessageLog(ctx, []*store.MessageLogEntry{{}})
+		},
+		"QueryMessageLog": func() error {
+			_, err := s.QueryMessageLog(ctx, store.MessageLogQuery{OrgId: "org001", StationKey: "cs001", Limit: 10})
+			return err
+		},
+		"GetMessageExchange": func() error {
+			_, err := s.GetMessageExchange(ctx, "org001", "cs001", "msg001", time.Now(), time.Minute)
+			return err
+		},
+		"EnsureMessageLogPartitions": func() error {
+			return s.EnsureMessageLogPartitions(ctx, time.Now(), 3)
+		},
+		"PruneMessageLog": func() error {
+			_, err := s.PruneMessageLog(ctx, time.Now())
+			return err
+		},
+		"DeleteMessageLogForOrg": func() error {
+			_, err := s.DeleteMessageLogForOrg(ctx, "org001")
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

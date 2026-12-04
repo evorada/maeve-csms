@@ -23,6 +23,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
@@ -147,6 +148,9 @@ type Config struct {
 	// start and to the OCPP 1.6 sessions that run. It is nil when the rules are disabled
 	// and with Firestore storage.
 	SessionRules *sessionrules.Evaluator
+	// MessageLog keeps the log of the OCPP messages: the partitions of the days ahead and
+	// the retention. It is nil with Firestore storage, which has no message log.
+	MessageLog *msglog.Maintenance
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -364,6 +368,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	err = checkMessageLogConfig(&cfg.MessageLog)
+	if err != nil {
+		return nil, err
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -396,7 +405,14 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 
 	c.Tracer = c.TracerProvider.Tracer("manager")
 
-	c.Storage, err = getStorage(ctx, &cfg.Storage)
+	c.Storage, err = getStorage(ctx, &cfg.Storage, &cfg.MessageLog)
+	if err != nil {
+		return nil, err
+	}
+
+	// the partitions of the message log exist before the first message arrives
+	c.MessageLog = getMessageLogMaintenance(&cfg.MessageLog, cfg.Storage.Type, c.Storage)
+	err = startMessageLog(ctx, cfg.Storage.Type, c.MessageLog)
 	if err != nil {
 		return nil, err
 	}
@@ -623,7 +639,7 @@ func getHttpClient(keylogFile string) (*http.Client, error) {
 	return &http.Client{Transport: httpTransport}, nil
 }
 
-func getStorage(ctx context.Context, cfg *StorageConfig) (engine store.Engine, err error) {
+func getStorage(ctx context.Context, cfg *StorageConfig, messageLog *MessageLogConfig) (engine store.Engine, err error) {
 	switch cfg.Type {
 	case "firestore":
 		engine, err = firestore.NewStore(ctx, cfg.FirestoreStorage.ProjectId, clock.RealClock{})
@@ -692,7 +708,7 @@ func getStorage(ctx context.Context, cfg *StorageConfig) (engine store.Engine, e
 			return nil, fmt.Errorf("create postgres storage: %w", err)
 		}
 	case "in_memory":
-		engine = inmemory.NewStore(clock.RealClock{})
+		engine = inmemory.NewStore(clock.RealClock{}, inmemory.WithMessageLogCapacity(messageLog.MemoryCapacity))
 	default:
 		return nil, fmt.Errorf("unknown storage type: %s", cfg.Type)
 	}

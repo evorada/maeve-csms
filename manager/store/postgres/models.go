@@ -472,6 +472,24 @@ type OcpiRegistration struct {
 	OrgID     pgtype.UUID      `db:"org_id" json:"org_id"`
 }
 
+type OcppMessageLog struct {
+	ID               int64              `db:"id" json:"id"`
+	Ts               pgtype.Timestamptz `db:"ts" json:"ts"`
+	OrgID            pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey       string             `db:"station_key" json:"station_key"`
+	OcppVersion      string             `db:"ocpp_version" json:"ocpp_version"`
+	Direction        string             `db:"direction" json:"direction"`
+	MessageType      int16              `db:"message_type" json:"message_type"`
+	Action           string             `db:"action" json:"action"`
+	MessageID        string             `db:"message_id" json:"message_id"`
+	Payload          []byte             `db:"payload" json:"payload"`
+	ErrorCode        pgtype.Text        `db:"error_code" json:"error_code"`
+	ErrorDescription pgtype.Text        `db:"error_description" json:"error_description"`
+	PayloadBytes     int32              `db:"payload_bytes" json:"payload_bytes"`
+	Truncated        bool               `db:"truncated" json:"truncated"`
+	TraceID          pgtype.Text        `db:"trace_id" json:"trace_id"`
+}
+
 type OutboxEvent struct {
 	Seq          int64              `db:"seq" json:"seq"`
 	ID           pgtype.UUID        `db:"id" json:"id"`
