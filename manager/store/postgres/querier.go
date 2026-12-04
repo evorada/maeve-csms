@@ -275,6 +275,11 @@ type Querier interface {
 	ListLocations(ctx context.Context, arg ListLocationsParams) ([]Location, error)
 	ListLogRequests(ctx context.Context, arg ListLogRequestsParams) ([]LogRequest, error)
 	ListOcpiPartiesForRole(ctx context.Context, role string) ([]OcpiParty, error)
+	// A page of the transactions that have not ended, of every org and charge station, by
+	// charge station and id (by their bytes, which is the same on every server): the page
+	// after the transaction with after_station and after_id. A station key is never empty, so
+	// two empty strings give the first page. idx_transactions_open holds these rows in this order.
+	ListOpenTransactions(ctx context.Context, arg ListOpenTransactionsParams) ([]Transaction, error)
 	ListOverdueSentCommands(ctx context.Context, arg ListOverdueSentCommandsParams) ([]Command, error)
 	ListPublishedOutboxEvents(ctx context.Context, arg ListPublishedOutboxEventsParams) ([]OutboxEvent, error)
 	ListQueuedStationKeys(ctx context.Context, arg ListQueuedStationKeysParams) ([]string, error)

@@ -402,6 +402,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, _, err := s.QueryTransactions(ctx, store.TransactionQuery{OrgIds: []string{"org001"}})
 			return err
 		},
+		"ListOpenTransactions": func() error {
+			_, err := s.ListOpenTransactions(ctx, "", "", 10)
+			return err
+		},
 		"CreateSessionRule": func() error {
 			return s.CreateSessionRule(ctx, &store.SessionRule{})
 		},

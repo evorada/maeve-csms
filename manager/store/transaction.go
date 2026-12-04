@@ -412,6 +412,15 @@ type TransactionStore interface {
 	// is not one of a previous page is an error wrapping ErrInvalidCursor; a query that
 	// CheckTransactionQuery refuses is an error. Firestore returns ErrNotImplemented.
 	QueryTransactions(ctx context.Context, q TransactionQuery) ([]*TransactionRecord, string, error)
+	// ListOpenTransactions returns a page of the transactions that have not ended, of
+	// every org and every charge station, without their meter values, ordered by charge
+	// station and id (by their bytes): at most limit of them, after the transaction with
+	// the station key afterStationKey and the id afterTransactionId. "" and "" ask for the
+	// first page; a page may start after a transaction that has ended since, or that
+	// never existed. A limit below 1 is an error. A transaction ends when it gets a stop:
+	// one that ends while the pages are read is not listed on a later page, and does not
+	// move the others. Firestore returns ErrNotImplemented.
+	ListOpenTransactions(ctx context.Context, afterStationKey, afterTransactionId string, limit int) ([]*Transaction, error)
 }
 
 // CheckTransactionTariff checks what SetTransactionTariff is given: a source, and a

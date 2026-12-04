@@ -142,6 +142,18 @@ WHERE t.stop_timestamp IS NOT NULL
 ORDER BY t.stop_timestamp, t.charge_station_id COLLATE "C", t.id COLLATE "C"
 LIMIT sqlc.arg('row_limit') OFFSET sqlc.arg('row_offset');
 
+-- A page of the transactions that have not ended, of every org and charge station, by
+-- charge station and id (by their bytes, which is the same on every server): the page
+-- after the transaction with after_station and after_id. A station key is never empty, so
+-- two empty strings give the first page. idx_transactions_open holds these rows in this order.
+-- name: ListOpenTransactions :many
+SELECT * FROM transactions
+WHERE stop_timestamp IS NULL
+  AND (charge_station_id COLLATE "C", id COLLATE "C")
+      > (sqlc.arg('after_station')::text COLLATE "C", sqlc.arg('after_id')::text COLLATE "C")
+ORDER BY charge_station_id COLLATE "C", id COLLATE "C"
+LIMIT sqlc.arg('row_limit');
+
 -- A page of the transactions of the orgs, of every charge station: the transaction that
 -- started last first, then by charge station and id (by their bytes, the last first). The
 -- page after the transaction with after_start, after_station and after_id, or the first

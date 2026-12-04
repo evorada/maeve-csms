@@ -569,6 +569,31 @@ func (s *Store) QueryTransactions(ctx context.Context, q store.TransactionQuery)
 	return records, nextCursor, nil
 }
 
+// ListOpenTransactions lists a page of the transactions that have not ended, of every org
+// and charge station, without their meter values, by charge station and id.
+func (s *Store) ListOpenTransactions(ctx context.Context, afterStationKey, afterTransactionId string, limit int) ([]*store.Transaction, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("list open transactions: the limit %d is below 1", limit)
+	}
+	rowLimit, err := safeIntToInt32(limit)
+	if err != nil {
+		return nil, fmt.Errorf("list open transactions: %w", err)
+	}
+	rows, err := s.readQueries(ctx).ListOpenTransactions(ctx, ListOpenTransactionsParams{
+		AfterStation: afterStationKey,
+		AfterID:      afterTransactionId,
+		RowLimit:     rowLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list open transactions: %w", err)
+	}
+	transactions := make([]*store.Transaction, len(rows))
+	for i := range rows {
+		transactions[i] = transactionSummary(&rows[i])
+	}
+	return transactions, nil
+}
+
 // Helper function to convert PostgreSQL Transaction to store.Transaction
 func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*store.Transaction, error) {
 	// Retrieve meter values for this transaction

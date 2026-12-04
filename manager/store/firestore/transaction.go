@@ -246,6 +246,11 @@ func (s *Store) SetTransactionCost(context.Context, string, string, store.Transa
 	return fmt.Errorf("SetTransactionCost: %w", store.ErrNotImplemented)
 }
 
+// ListOpenTransactions is not implemented for Firestore.
+func (s *Store) ListOpenTransactions(context.Context, string, string, int) ([]*store.Transaction, error) {
+	return nil, fmt.Errorf("ListOpenTransactions: %w", store.ErrNotImplemented)
+}
+
 func getPath(chargeStationId, transactionId string) string {
 	return fmt.Sprintf("Transaction/%s-%s", chargeStationId, transactionId)
 }
