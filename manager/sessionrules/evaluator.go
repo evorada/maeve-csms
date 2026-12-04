@@ -5,7 +5,6 @@ package sessionrules
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -203,42 +202,36 @@ func (e *Evaluator) failed() AuthDecision {
 }
 
 func (e *Evaluator) checkAuthorization(ctx context.Context, orgId, stationKey string, tok *store.Token, stage Stage, connectorId *int) (AuthDecision, error) {
-	groupId, err := TokenGroupOf(ctx, e.Groups, orgId, tok.Uid)
-	if err != nil {
-		return AuthDecision{}, err
-	}
-	rule, params, err := e.energyLimit(ctx, orgId, store.SessionRuleRefs{TokenUid: tok.Uid, TokenGroupId: groupId})
-	if err != nil || rule == nil {
+	limit, _, err := TokenEnergyLimit(ctx, e.Rules, e.Groups, orgId, tok.Uid)
+	if err != nil || limit == nil {
 		return allowed, err
 	}
 
 	now := e.Clock.Now()
-	start, end, err := period(now, params)
-	if err != nil {
-		return AuthDecision{}, fmt.Errorf("session rule %s: %w", rule.Id, err)
-	}
-	consumed, err := e.usage(ctx, orgId, rule, params, tok.Uid, start, end)
+	budget, err := limit.Budget(ctx, e.Rules, orgId, tok.Uid, now)
 	if err != nil {
 		return AuthDecision{}, err
 	}
+	rule, params := limit.Rule, limit.Params
+	consumed, start, end := budget.UsedWh(), budget.PeriodStart, budget.PeriodEnd
 	decision := AuthDecision{
 		Allowed:     true,
 		Rule:        rule,
 		ConsumedWh:  consumed,
-		LimitWh:     limitWh(params),
+		LimitWh:     budget.LimitWh(),
 		PeriodStart: start,
 		PeriodEnd:   end,
 		BudgetMode:  params.BudgetMode,
 	}
-	if consumed < decision.LimitWh {
+	if !budget.Reached(0) {
 		return decision, nil
 	}
 
-	if params.DryRun {
-		decision.DryRun = true
-	} else {
+	if budget.Blocks() {
 		decision.Allowed = false
 		decision.Status = params.RejectStatus
+	} else {
+		decision.DryRun = true
 	}
 	slog.Info("a token reached its energy limit", "org_id", orgId, "station_key", stationKey, "token", tok.Uid,
 		"stage", stage, "rule_id", rule.Id, "consumed_wh", consumed, "limit_wh", decision.LimitWh,
@@ -279,10 +272,13 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	if s.TokenUid == "" || s.OrgId == "" {
 		return nil
 	}
-	rule, params, err := e.energyLimit(ctx, s.OrgId, store.SessionRuleRefs{TokenUid: s.TokenUid, TokenGroupId: s.TokenGroupId})
-	if err != nil || rule == nil {
+	// the token group that was recorded when the session started, not the group of the
+	// token now
+	limit, err := ApplicableEnergyLimit(ctx, e.Rules, s.OrgId, store.SessionRuleRefs{TokenUid: s.TokenUid, TokenGroupId: s.TokenGroupId})
+	if err != nil || limit == nil {
 		return err
 	}
+	rule, params := limit.Rule, limit.Params
 	if params.StopRunning != nil && !*params.StopRunning {
 		return nil
 	}
@@ -293,18 +289,15 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	if startedAt.IsZero() {
 		startedAt = now
 	}
-	start, end, err := period(startedAt, params)
-	if err != nil {
-		return fmt.Errorf("session rule %s: %w", rule.Id, err)
-	}
-	consumed, err := e.usage(ctx, s.OrgId, rule, params, s.TokenUid, start, end)
+	budget, err := limit.Budget(ctx, e.Rules, s.OrgId, s.TokenUid, startedAt)
 	if err != nil {
 		return err
 	}
-	total := consumed + max(sessionEnergyWh, 0)
-	if total < limitWh(params) {
+	if !budget.Reached(sessionEnergyWh) {
 		return nil
 	}
+	total := budget.UsedWh() + max(sessionEnergyWh, 0)
+	start, end := budget.PeriodStart, budget.PeriodEnd
 
 	transactionId, uid := s.TransactionId, s.TokenUid
 	evt, err := e.record(ctx, trigger{
@@ -327,7 +320,7 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	}
 	slog.Info("a session crossed its energy limit, stopping it", "org_id", s.OrgId, "station_key", s.StationKey,
 		"transaction_id", s.TransactionId, "token", s.TokenUid, "rule_id", rule.Id, "consumed_wh", total,
-		"limit_wh", limitWh(params))
+		"limit_wh", budget.LimitWh())
 
 	cmd, err := e.requestStop(ctx, s, rule)
 	if err != nil {
@@ -366,49 +359,6 @@ func (e *Evaluator) requestStop(ctx context.Context, s SessionRef, rule *store.S
 		cmd.ExpiresAt = e.Clock.Now().Add(e.Config.StopCommandTTL)
 	}
 	return e.Commands.Enqueue(ctx, cmd)
-}
-
-// energyLimit returns the energy limit that applies to the refs in the org and its
-// settings; nil when none applies. A store without session rules has none.
-func (e *Evaluator) energyLimit(ctx context.Context, orgId string, refs store.SessionRuleRefs) (*store.SessionRule, *store.EnergyLimitParams, error) {
-	rules, err := e.Rules.ApplicableSessionRules(ctx, orgId, store.SessionRuleKindEnergyLimit, refs)
-	if errors.Is(err, store.ErrNotImplemented) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("energy limits of org %s: %w", orgId, err)
-	}
-	rule := Resolve(rules)
-	if rule == nil {
-		return nil, nil, nil
-	}
-	params, err := rule.EnergyLimit()
-	if err != nil {
-		return nil, nil, err
-	}
-	return rule, params, nil
-}
-
-// usage returns the energy, in Wh, that the budget of the rule has used in the period:
-// the ended sessions of the token or, for a shared budget, those that were recorded under
-// the token group of the rule when they started.
-func (e *Evaluator) usage(ctx context.Context, orgId string, rule *store.SessionRule, params *store.EnergyLimitParams, tokenUid string, from, to time.Time) (int64, error) {
-	var (
-		usage *store.EnergyUsage
-		err   error
-	)
-	if params.BudgetMode == store.BudgetModeShared {
-		usage, err = e.Rules.TokenGroupEnergyUsage(ctx, orgId, rule.ScopeRef, from, to)
-	} else {
-		usage, err = e.Rules.TokenEnergyUsage(ctx, orgId, tokenUid, from, to)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("energy used under session rule %s: %w", rule.Id, err)
-	}
-	if usage == nil {
-		return 0, nil
-	}
-	return usage.EnergyWh, nil
 }
 
 // trigger is one time that a rule was triggered.

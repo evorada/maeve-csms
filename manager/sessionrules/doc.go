@@ -10,6 +10,11 @@
 // and published as session.rule_triggered; the events are deleted after their retention
 // (Evaluator.PurgeEvents).
 //
+// Which energy limit applies to a token (TokenEnergyLimit, ApplicableEnergyLimit) and
+// what counts against it in a period (EnergyLimit.Budget) are worked out in one place, for
+// the evaluator and for whoever reports the usage of a token, so that the report says
+// what the evaluator does.
+//
 // The org of a session is the org of its transaction, also when its charge station moves
 // to another org. The rules only ever refuse or stop what a rule of the org says: the
 // state of a tenant (a suspension, its billing) never blocks charging.
