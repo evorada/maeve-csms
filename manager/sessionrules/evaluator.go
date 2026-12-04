@@ -87,8 +87,8 @@ type AuthDecision struct {
 
 // Evaluator applies the session rules of the orgs: it refuses the authorization of a
 // token that has used up its energy limit, and asks the charge station to stop a session
-// that crosses it. Every trigger of a rule is recorded once
-// (store.SessionRuleStore.RecordSessionRuleEvent) and published as
+// that crosses it or that runs longer than its time limit. Every trigger of a rule is
+// recorded once (store.SessionRuleStore.RecordSessionRuleEvent) and published as
 // session.rule_triggered, in the same store transaction.
 //
 // Only the rules that an org made can refuse a token or stop a session: the evaluator
@@ -105,6 +105,17 @@ type Evaluator struct {
 	Commands CommandEnqueuer
 	Clock    clock.PassiveClock
 	Config   Config
+
+	// Transactions, Locations, Connectors, Idle and RuntimeDetails are what the time
+	// limits read (EnforceTimeLimits): the sessions that run, where their charge stations
+	// are, the status of their connectors, how long they have been idle and the OCPP
+	// version of their charge stations. Idle is needed for the rules that do not count
+	// idle time only.
+	Transactions   OpenTransactionLister
+	Locations      StationLocator
+	Connectors     ConnectorStatusSource
+	Idle           IdleSource
+	RuntimeDetails RuntimeDetailsFinder
 }
 
 // TokenFinder finds the token of an org with a UID (store.TokenStore).
@@ -237,15 +248,13 @@ func (e *Evaluator) checkAuthorization(ctx context.Context, orgId, stationKey st
 	trigger := trigger{
 		orgId:       orgId,
 		rule:        rule,
-		params:      params,
 		stage:       store.SessionRuleStageReject,
-		dedupeKey:   "reject:" + uid + ":" + start.UTC().Format(time.RFC3339) + ":" + mode(params),
+		dryRun:      params.DryRun,
+		dedupeKey:   "reject:" + uid + ":" + start.UTC().Format(time.RFC3339) + ":" + mode(params.DryRun),
 		stationKey:  stationKey,
 		connectorId: connectorId,
 		tokenUid:    &uid,
-		consumedWh:  consumed,
-		start:       start,
-		end:         end,
+		energy:      &energyFigures{params: params, consumedWh: consumed, start: start, end: end},
 		checkStage:  stage,
 		now:         now,
 	}
@@ -301,17 +310,15 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	evt, err := e.record(ctx, trigger{
 		orgId:         s.OrgId,
 		rule:          rule,
-		params:        params,
 		stage:         store.SessionRuleStageStop,
-		dedupeKey:     "stop:" + s.TransactionId + ":" + mode(params),
+		dryRun:        params.DryRun,
+		dedupeKey:     "stop:" + s.TransactionId + ":" + mode(params.DryRun),
 		stationKey:    s.StationKey,
 		connectorId:   s.ConnectorId,
 		transactionId: &transactionId,
 		tokenUid:      &uid,
 		locationId:    s.LocationId,
-		consumedWh:    total,
-		start:         start,
-		end:           end,
+		energy:        &energyFigures{params: params, consumedWh: total, start: start, end: end},
 		now:           now,
 	})
 	if err != nil || evt == nil || params.DryRun {
@@ -408,62 +415,90 @@ func (e *Evaluator) usage(ctx context.Context, orgId string, rule *store.Session
 type trigger struct {
 	orgId         string
 	rule          *store.SessionRule
-	params        *store.EnergyLimitParams
 	stage         store.SessionRuleStage
+	dryRun        bool
 	dedupeKey     string
 	stationKey    string
 	connectorId   *int
 	transactionId *string
 	tokenUid      *string
 	locationId    string
-	consumedWh    int64
-	start, end    time.Time
+	// energy holds the figures of an energy limit, time those of a time limit: one of
+	// them is set
+	energy *energyFigures
+	time   *timeFigures
 	// checkStage is where an authorization was refused; "" for a session that runs
 	checkStage Stage
 	now        time.Time
+}
+
+// energyFigures are the figures of an energy limit when it is triggered.
+type energyFigures struct {
+	params *store.EnergyLimitParams
+	// consumedWh is the energy that counts against the limit
+	consumedWh int64
+	// start and end are the period of the limit
+	start, end time.Time
+}
+
+// timeFigures are the figures of a time limit when it is triggered.
+type timeFigures struct {
+	// elapsedS is how long the session has run, without its idle time when the rule
+	// does not count it; limitS is the longest that the rule allows
+	elapsedS, limitS int64
+	countIdle        bool
 }
 
 // record stores the event of the trigger and publishes it in one store transaction. It
 // returns the stored event, or nil when the rule has the event already: the trigger was
 // handled before.
 func (e *Evaluator) record(ctx context.Context, t trigger) (*store.SessionRuleEvent, error) {
-	limit := limitWh(t.params)
-	start, end := t.start.UTC(), t.end.UTC()
-	details := map[string]any{
-		"budget_mode":  t.params.BudgetMode,
-		"consumed_wh":  t.consumedWh,
-		"limit_wh":     limit,
-		"period_start": start,
-		"period_end":   end,
-	}
-	if t.checkStage != "" {
-		details["stage"] = t.checkStage
-	}
+	details := map[string]any{}
 	data := events.SessionRuleTriggeredData{
 		RuleId:        t.rule.Id,
 		OrgId:         t.orgId,
 		Kind:          string(t.rule.Kind),
 		Stage:         string(t.stage),
-		DryRun:        t.params.DryRun,
+		DryRun:        t.dryRun,
 		StationKey:    t.stationKey,
 		StationId:     events.StationId(t.stationKey),
 		ConnectorId:   t.connectorId,
 		TransactionId: t.transactionId,
 		TokenUid:      t.tokenUid,
-		ConsumedWh:    &t.consumedWh,
-		LimitWh:       &limit,
-		PeriodStart:   &start,
-		PeriodEnd:     &end,
-		BudgetMode:    &t.params.BudgetMode,
 		OccurredAt:    t.now.UTC(),
 	}
+	if t.checkStage != "" {
+		details["stage"] = t.checkStage
+	}
 	if t.locationId != "" {
+		details["location_id"] = t.locationId
 		data.LocationId = &t.locationId
 	}
-	if t.params.BudgetMode == store.BudgetModeShared {
-		groupId := t.rule.ScopeRef
-		details["token_group_id"] = groupId
-		data.TokenGroupId = &groupId
+	if f := t.energy; f != nil {
+		limit := limitWh(f.params)
+		start, end := f.start.UTC(), f.end.UTC()
+		details["budget_mode"] = f.params.BudgetMode
+		details["consumed_wh"] = f.consumedWh
+		details["limit_wh"] = limit
+		details["period_start"] = start
+		details["period_end"] = end
+		data.ConsumedWh = &f.consumedWh
+		data.LimitWh = &limit
+		data.PeriodStart = &start
+		data.PeriodEnd = &end
+		data.BudgetMode = &f.params.BudgetMode
+		if f.params.BudgetMode == store.BudgetModeShared {
+			groupId := t.rule.ScopeRef
+			details["token_group_id"] = groupId
+			data.TokenGroupId = &groupId
+		}
+	}
+	if f := t.time; f != nil {
+		details["elapsed_s"] = f.elapsedS
+		details["limit_s"] = f.limitS
+		details["count_idle"] = f.countIdle
+		data.ElapsedS = &f.elapsedS
+		data.LimitS = &f.limitS
 	}
 	encoded, err := json.Marshal(details)
 	if err != nil {
@@ -474,7 +509,7 @@ func (e *Evaluator) record(ctx context.Context, t trigger) (*store.SessionRuleEv
 		RuleId:        t.rule.Id,
 		Kind:          t.rule.Kind,
 		Stage:         t.stage,
-		DryRun:        t.params.DryRun,
+		DryRun:        t.dryRun,
 		DedupeKey:     t.dedupeKey,
 		StationKey:    t.stationKey,
 		ConnectorId:   t.connectorId,
@@ -527,8 +562,8 @@ func limitWh(params *store.EnergyLimitParams) int64 {
 
 // mode is the part of a dedupe key that tells a rule in dry run from one that acts, so
 // that a rule that is switched from dry run to enforcement still acts once.
-func mode(params *store.EnergyLimitParams) string {
-	if params.DryRun {
+func mode(dryRun bool) string {
+	if dryRun {
 		return "dry"
 	}
 	return "live"

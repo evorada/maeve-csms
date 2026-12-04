@@ -178,9 +178,11 @@ func TestParseConfig(t *testing.T) {
 			SweepInterval: "30s",
 		},
 		SessionRules: config.SessionRulesConfig{
-			Enabled:        false,
-			FailClosed:     true,
-			StopCommandTTL: "30m",
+			Enabled:           false,
+			FailClosed:        true,
+			StopCommandTTL:    "30m",
+			TimeLimitInterval: "2m",
+			EventRetention:    "720h",
 		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{

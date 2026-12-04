@@ -170,9 +170,11 @@ var DefaultConfig = BaseConfig{
 		SweepInterval: cdrs.DefaultSweepInterval.String(),
 	},
 	SessionRules: SessionRulesConfig{
-		Enabled:        true,
-		FailClosed:     false,
-		StopCommandTTL: sessionrules.DefaultStopCommandTTL.String(),
+		Enabled:           true,
+		FailClosed:        false,
+		StopCommandTTL:    sessionrules.DefaultStopCommandTTL.String(),
+		TimeLimitInterval: sessionrules.DefaultTimeLimitInterval.String(),
+		EventRetention:    sessionrules.DefaultEventRetention.String(),
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

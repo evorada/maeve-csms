@@ -4,9 +4,17 @@ package sessionrules
 
 import "time"
 
-// DefaultStopCommandTTL is how long the command that stops a session over its limit may
-// wait in the queue unless the config says otherwise.
-const DefaultStopCommandTTL = time.Hour
+const (
+	// DefaultStopCommandTTL is how long the command that stops a session over its limit
+	// may wait in the queue unless the config says otherwise.
+	DefaultStopCommandTTL = time.Hour
+	// DefaultTimeLimitInterval is how often the time limits are applied unless the config
+	// says otherwise.
+	DefaultTimeLimitInterval = time.Minute
+	// DefaultEventRetention is how long the events of the rules are kept unless the
+	// config says otherwise: a year.
+	DefaultEventRetention = 365 * 24 * time.Hour
+)
 
 // Config is how the session rules are applied ([session_rules] of the manager).
 type Config struct {
@@ -20,4 +28,24 @@ type Config struct {
 	// StopCommandTTL is how long the command that stops a session over its limit may
 	// wait in the queue for the charge station.
 	StopCommandTTL time.Duration
+	// TimeLimitInterval is the pause between two passes of the time limits over the
+	// sessions that run (EnforceTimeLimits); 0 is DefaultTimeLimitInterval.
+	TimeLimitInterval time.Duration
+	// EventRetention is how long the events of the rules are kept (PurgeEvents); 0 is
+	// DefaultEventRetention.
+	EventRetention time.Duration
+}
+
+func (c Config) timeLimitInterval() time.Duration {
+	if c.TimeLimitInterval > 0 {
+		return c.TimeLimitInterval
+	}
+	return DefaultTimeLimitInterval
+}
+
+func (c Config) eventRetention() time.Duration {
+	if c.EventRetention > 0 {
+		return c.EventRetention
+	}
+	return DefaultEventRetention
 }

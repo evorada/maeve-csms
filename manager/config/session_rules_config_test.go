@@ -45,7 +45,8 @@ func TestConfigureSessionRules(t *testing.T) {
 
 		rules := settings.SessionRules
 		require.NotNil(t, rules)
-		assert.Equal(t, sessionrules.Config{Enabled: true, FailClosed: false, StopCommandTTL: time.Hour}, rules.Config)
+		assert.Equal(t, sessionrules.Config{Enabled: true, FailClosed: false, StopCommandTTL: time.Hour,
+			TimeLimitInterval: time.Minute, EventRetention: 8760 * time.Hour}, rules.Config)
 		assert.Same(t, settings.Storage, rules.Rules)
 		assert.Same(t, settings.Storage, rules.Groups)
 		assert.Same(t, settings.Storage, rules.Tokens)
@@ -54,6 +55,14 @@ func TestConfigureSessionRules(t *testing.T) {
 		require.NotNil(t, settings.Commands)
 		assert.Same(t, settings.Commands, rules.Commands, "a session is stopped through the command queue")
 		assert.NotNil(t, rules.Clock)
+		// what the time limits read
+		assert.Same(t, settings.Storage, rules.Transactions)
+		assert.Equal(t, sessionrules.AssetStationLocator{Registry: settings.Storage, Assets: settings.Storage}, rules.Locations)
+		assert.Equal(t, sessionrules.StatusStoreConnectors{Store: settings.Storage}, rules.Connectors)
+		require.NotNil(t, rules.Idle)
+		require.NotNil(t, settings.Sessions)
+		assert.Same(t, settings.Sessions.Analyzer, rules.Idle, "the analyzer of the sessions")
+		assert.Same(t, settings.Storage, rules.RuntimeDetails)
 
 		authorize, start, meterValues := ruleHandlers(t, settings)
 		assert.Same(t, rules, authorize.SessionRules)
@@ -64,11 +73,13 @@ func TestConfigureSessionRules(t *testing.T) {
 	})
 
 	t.Run("overridden", func(t *testing.T) {
-		settings, err := config.Configure(context.TODO(), newConfig(t, "[session_rules]\nfail_closed = true\nstop_command_ttl = \"30m\"\n"))
+		settings, err := config.Configure(context.TODO(), newConfig(t, "[session_rules]\nfail_closed = true\nstop_command_ttl = \"30m\"\n"+
+			"time_limit_interval = \"30s\"\nevent_retention = \"720h\"\n"))
 		require.NoError(t, err)
 
 		require.NotNil(t, settings.SessionRules)
-		assert.Equal(t, sessionrules.Config{Enabled: true, FailClosed: true, StopCommandTTL: 30 * time.Minute}, settings.SessionRules.Config)
+		assert.Equal(t, sessionrules.Config{Enabled: true, FailClosed: true, StopCommandTTL: 30 * time.Minute,
+			TimeLimitInterval: 30 * time.Second, EventRetention: 720 * time.Hour}, settings.SessionRules.Config)
 	})
 
 	t.Run("disabled", func(t *testing.T) {
@@ -92,12 +103,14 @@ func TestConfigureSessionRules(t *testing.T) {
 		"zero":           "0s",
 		"empty":          "",
 	} {
-		t.Run("stop_command_ttl "+name, func(t *testing.T) {
-			settings, err := config.Configure(context.TODO(), newConfig(t, "[session_rules]\nstop_command_ttl = \""+value+"\"\n"))
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "session_rules stop_command_ttl")
-			assert.Nil(t, settings)
-		})
+		for _, key := range []string{"stop_command_ttl", "time_limit_interval", "event_retention"} {
+			t.Run(key+" "+name, func(t *testing.T) {
+				settings, err := config.Configure(context.TODO(), newConfig(t, "[session_rules]\n"+key+" = \""+value+"\"\n"))
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "session_rules "+key)
+				assert.Nil(t, settings)
+			})
+		}
 	}
 
 	t.Run("stop_command_ttl beyond max_ttl", func(t *testing.T) {

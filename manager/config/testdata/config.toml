@@ -59,6 +59,8 @@ sweep_interval = "30s"
 enabled = false
 fail_closed = true
 stop_command_ttl = "30m"
+time_limit_interval = "2m"
+event_retention = "720h"
 
 [commands]
 response_timeout = "45s"

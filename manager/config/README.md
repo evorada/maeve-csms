@@ -79,9 +79,11 @@ Configuration is defined in TOML.
 | commands      | availability_window         | string | How long after an OCPP 1.6 charge station accepted a change of availability the connector status it asks for is waited for, e.g. "2m" (the default): `applied` once the station reports it, else `not_applied`. A change that the station scheduled (it waits for the running transaction to end) has no window |
 | cdr           | finalize_delay              | string | How long after its end a transaction gets its CDR, e.g. "0s" (the default): the CDR is made when the transaction ends. With a delay, e.g. "15m", the CDR is made by the job `cdr-sweep` once the transaction has ended for longer than that, with the meter values that came in until then (a charge station that was offline sends them late). See [the CDR of a transaction](#the-cdr-of-a-transaction). No CDRs are made with Firestore storage |
 | cdr           | sweep_interval              | string | Pause between two runs of the job `cdr-sweep`, which makes the CDRs of the ended transactions that have none, e.g. "1m" (the default). It is also the time after which a transaction whose CDR could not be made is tried again first |
-| session_rules | enabled                     | bool   | Whether the session rules of the orgs are applied, e.g. `true` (the default): the energy limits refuse the authorization of a token that has used up its energy and stop a session that crosses its limit. See [the session rules](#the-session-rules). Not with Firestore storage |
+| session_rules | enabled                     | bool   | Whether the session rules of the orgs are applied, e.g. `true` (the default): the energy limits refuse the authorization of a token that has used up its energy and stop a session that crosses its limit, and the time limits stop a session that charges longer than its location allows. See [the session rules](#the-session-rules). Not with Firestore storage |
 | session_rules | fail_closed                 | bool   | What an authorization gets when the session rules cannot be evaluated (the database fails), e.g. `false` (the default): it is allowed. With `true` it is refused with the status `Invalid` |
-| session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
+| session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
+| session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
+| session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -924,6 +926,11 @@ that were recorded under the group when they started. A session is recorded unde
 when it starts, and stays there when the token moves to another group. Sessions that run are not counted, so two
 sessions at the same time can together go over the limit.
 
+A time limit (`time_limit`) gives the sessions at a location, or at every location of the org, a longest duration
+(`max_duration_s`). The rule of the location of the charge station applies before that of the org, and a location
+rule with `exempt` lifts the org limit. A new time limit is in dry run (`dry_run` defaults to `true`): it only
+records what it would do until it is updated with `dry_run = false`.
+
 * **Authorization.** An OCPP 1.6 `Authorize` or `StartTransaction` of a token that the token store accepts is
   refused with the `reject_status` of the rule (`Blocked`, or `Invalid`) once the energy of the period has reached
   the limit, with the current time as `expiryDate`, so that the charge station does not keep the refusal in its
@@ -937,11 +944,25 @@ sessions at the same time can together go over the limit.
   stopped: a `RemoteStopTransaction` is queued with the actor `svc:session-rules`, once, unless the rule says
   `stop_running = false`. The rules of the org of the session apply, also when its charge station has moved to
   another org since.
+* **A session that runs too long.** A job (`session-rules-time-limits`, every `time_limit_interval`, on one
+  replica at a time) goes over the sessions that run. Only a session whose connector reports `Charging` is warned
+  or stopped: a car that is idle (`SuspendedEV`, `SuspendedEVSE`), a session that is `Finishing` and a connector
+  that has reported no status are left alone until the next pass. A session is warned `warn_before_s` before its
+  limit (when the rule has it) and stopped when it reaches it: a `RemoteStopTransaction` is queued with the actor
+  `svc:session-rules`, once. The duration of a session is the time since it started; with `count_idle = false`
+  the time that it has been idle since it last charged (see [the idle time of a
+  transaction](#the-idle-time-of-a-transaction)) is taken off. The rules of the org of the session apply: when
+  its charge station has moved to another org since, the location of the charge station is no longer one of that
+  org, and only the org rule applies. Only OCPP 1.6 charge stations report the status of their connectors, so
+  OCPP 2.0.1 sessions are not held to the time limits yet (and the stop of a 2.0.1 session would only be
+  recorded, not sent).
 * **Dry run.** A rule with `dry_run` refuses and stops nothing: it records what it would have done.
 
 Every trigger is recorded once, and an event `session.rule_triggered` is stored with it in the same database
-transaction: a refusal once for each token, period and rule, a stop once for each session and rule (and each once
-more when the rule is switched from dry run to enforcement). The state of a tenant (a suspension, its billing)
+transaction: a refusal once for each token, period and rule, a warning and a stop once for each session and rule
+(and each once more when the rule is switched from dry run to enforcement). A session that is first seen over its
+time limit gets its warning with its stop. The events are kept for `event_retention`: a job
+(`session-rules-purge`) deletes the older ones once a day. The state of a tenant (a suspension, its billing)
 never refuses or stops a session: only the rules of the org do. With Firestore storage there are no session
 rules. OCPP 2.0.1 sessions are recorded under their token group, but not held to the limits yet.
 
@@ -950,14 +971,16 @@ The `session.rule_triggered` event (subject `cpms.session.rule_triggered.<org_id
 
 | Field            | Description |
 |------------------|-------------|
-| `rule_id`, `org_id`, `kind` | The rule, its org and its kind (`energy_limit`) |
-| `stage`, `dry_run` | `reject` for a refused authorization, `stop` for a session that was asked to stop; `dry_run` when the rule only recorded it |
+| `rule_id`, `org_id`, `kind` | The rule, its org and its kind (`energy_limit` or `time_limit`) |
+| `stage`, `dry_run` | `reject` for a refused authorization, `warn` for a session that comes close to its time limit, `stop` for a session that was asked to stop; `dry_run` when the rule only recorded it |
 | `station_key`, `station_id`, `connector_id` | The charge station and the connector, when it is known |
-| `transaction_id` | The id that the transaction of a stopped session is stored with |
+| `transaction_id` | The id that the transaction of a warned or stopped session is stored with |
 | `token_uid` | The token in clear |
-| `consumed_wh`, `limit_wh` | The energy that counts against the limit (for a stop with the energy of the session so far) and the limit, in Wh |
-| `period_start`, `period_end` | The period, in UTC |
-| `budget_mode`, `token_group_id` | `per_token` or `shared`, and the token group of a shared budget |
+| `location_id` | Time limits: the location of the charge station, when it is one of the org of the session |
+| `consumed_wh`, `limit_wh` | Energy limits: the energy that counts against the limit (for a stop with the energy of the session so far) and the limit, in Wh |
+| `period_start`, `period_end` | Energy limits: the period, in UTC |
+| `budget_mode`, `token_group_id` | Energy limits: `per_token` or `shared`, and the token group of a shared budget |
+| `elapsed_s`, `limit_s` | Time limits: how long the session has run (without its idle time when the rule does not count it) and the limit, in seconds |
 | `occurred_at`    | When the rule was triggered |
 
 The command that stops a session is recorded with the trigger, not in the event: its `command.completed` event
@@ -968,6 +991,8 @@ tells how the charge station answered.
 enabled = true
 fail_closed = false
 stop_command_ttl = "1h"
+time_limit_interval = "1m"
+event_retention = "8760h"
 ```
 
 ### Root certificate provider

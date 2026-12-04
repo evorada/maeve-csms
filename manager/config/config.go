@@ -487,9 +487,21 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		// a station that connects gets its queued commands
 		c.Connectivity.OnConnected = c.CommandDispatcher
 	}
+	// a transaction that ends is analysed: how long it charged and how long it was idle;
+	// while it runs, the time limits that do not count idle time ask how long it has been
+	// idle
+	analyzer := &rating.Analyzer{
+		Transactions: c.Storage,
+		MeterValues:  c.Storage,
+		Assets:       c.Storage,
+		Registry:     c.Storage,
+		Tariffs:      c.Storage,
+		Defaults:     idleSettings,
+		Clock:        clock.RealClock{},
+	}
 	// the session rules refuse the tokens over their energy limits and stop the sessions
-	// that cross them, through the command queue
-	c.SessionRules = getSessionRules(sessionRuleSettings, cfg.Storage.Type, c.Storage, c.Events, c.Commands)
+	// that cross them or that run longer than their time limits, through the command queue
+	c.SessionRules = getSessionRules(sessionRuleSettings, cfg.Storage.Type, c.Storage, c.Events, c.Commands, analyzer)
 
 	// a new transaction is charged with the tariff that applies where and for whom it
 	// starts. The fallback price of the tariff service, when there is one, is what a
@@ -502,16 +514,6 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		Tokens:   c.Storage,
 		Tenants:  c.TenantConfig,
 		Fallback: tariffSettings.fallback != nil,
-	}
-	// a transaction that ends is analysed: how long it charged and how long it was idle
-	analyzer := &rating.Analyzer{
-		Transactions: c.Storage,
-		MeterValues:  c.Storage,
-		Assets:       c.Storage,
-		Registry:     c.Storage,
-		Tariffs:      c.Storage,
-		Defaults:     idleSettings,
-		Clock:        clock.RealClock{},
 	}
 	// a transaction is rated with its tariff: its cost so far while it runs, its final
 	// cost when it ends
