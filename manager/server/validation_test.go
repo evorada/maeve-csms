@@ -143,7 +143,7 @@ func TestApiListenerValidatesEveryOperationThatNeedsABody(t *testing.T) {
 
 	swagger, err := api.GetSwagger()
 	require.NoError(t, err)
-	uuidParam := regexp.MustCompile(`\{(commandId|locationId|evseUid|connectorUid)\}`)
+	uuidParam := regexp.MustCompile(`\{(commandId|locationId|evseUid|connectorUid|cdrId|tariffId|groupId)\}`)
 	otherParam := regexp.MustCompile(`\{[^}]+\}`)
 
 	walked := 0

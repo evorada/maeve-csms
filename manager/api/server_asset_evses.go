@@ -163,6 +163,77 @@ func checkConnector(prefix string, c *store.AssetConnector) []assets.ValidationE
 	return invalid
 }
 
+// tariffRef is a reference to a tariff that a request sets.
+type tariffRef struct {
+	// field is the JSON path of the reference in the request.
+	field string
+	// id is the id of the tariff; nil when the request sets no tariff there.
+	id *string
+	// partyRef is the party that the tariff must belong to: the party of the location of
+	// the connector, or of the location itself. A connector is published with the
+	// tariffs of the party that publishes its location. It is "" for a reference that is
+	// not tied to a party (the override tariff of a token group).
+	partyRef string
+	// adHoc says that the tariff must be one for ad hoc payment: its current version has
+	// the type AD_HOC_PAYMENT.
+	adHoc bool
+}
+
+// connectorTariffRefs returns the tariff references of the connectors of an EVSE at a
+// location of the party. path gives the JSON path of connector i in the request.
+func connectorTariffRefs(connectors []*store.AssetConnector, partyRef string, path func(i int) string) []tariffRef {
+	refs := make([]tariffRef, 0, 2*len(connectors))
+	for i, c := range connectors {
+		refs = append(refs,
+			tariffRef{field: path(i) + "tariff_ref", id: c.TariffRef, partyRef: partyRef},
+			tariffRef{field: path(i) + "adhoc_tariff_ref", id: c.AdhocTariffRef, partyRef: partyRef, adHoc: true})
+	}
+	return refs
+}
+
+// checkTariffRefs returns the tariff references of a request that cannot be set, as
+// assets.ValidationErrors, and nil when there are none: a reference that does not name a
+// tariff of the org that is in use (the tariff does not exist, is deleted or belongs to
+// another org), a tariff of another party than the reference needs, and a tariff that is
+// not for ad hoc payment where one is needed. It is the one check of every tariff
+// reference that the API sets: the store only refuses a reference to a tariff that does
+// not exist.
+func (s *Server) checkTariffRefs(ctx context.Context, orgId string, refs ...tariffRef) error {
+	var invalid []assets.ValidationError
+	for _, ref := range refs {
+		if ref.id == nil {
+			continue
+		}
+		// an id that is not a UUID names no tariff
+		tariff, err := s.store.LookupTariff(ctx, *ref.id)
+		if err != nil {
+			return fmt.Errorf("look up tariff %s: %w", *ref.id, err)
+		}
+		switch {
+		case tariff == nil || tariff.DeletedAt != nil || !strings.EqualFold(tariff.OrgId, orgId):
+			invalid = append(invalid, assets.ValidationError{Field: ref.field, Reason: "is not a tariff of the org"})
+		case ref.partyRef != "" && tariff.PartyRef != ref.partyRef:
+			invalid = append(invalid, assets.ValidationError{Field: ref.field, Reason: "is not a tariff of the party of the location"})
+		case ref.adHoc && (tariff.Current == nil || tariff.Current.Type == nil || *tariff.Current.Type != store.TariffTypeAdHocPayment):
+			invalid = append(invalid, assets.ValidationError{
+				Field:  ref.field,
+				Reason: "is not a tariff for ad hoc payment: the type of its current version is not AD_HOC_PAYMENT",
+			})
+		}
+	}
+	return validation(nil, invalid...)
+}
+
+// noConnectorPath is the JSON path of a connector that is the body of a request.
+func noConnectorPath(int) string {
+	return ""
+}
+
+// connectorPath is the JSON path of connector i of an EVSE in a request.
+func connectorPath(i int) string {
+	return fmt.Sprintf("connectors[%d].", i)
+}
+
 // checkEvse returns the fields of an EVSE, and of the connectors that it is created with,
 // that break a rule.
 func checkEvse(evse *store.AssetEvse, create bool) error {
@@ -174,7 +245,7 @@ func checkEvse(evse *store.AssetEvse, create bool) error {
 		more = append(more, assets.ValidationError{Field: "connectors", Reason: "must have at least one connector"})
 	}
 	for i, c := range evse.Connectors {
-		more = append(more, checkConnector(fmt.Sprintf("connectors[%d].", i), c)...)
+		more = append(more, checkConnector(connectorPath(i), c)...)
 	}
 	return validation(assets.ValidateEvse(evse), more...)
 }
@@ -221,6 +292,9 @@ func (s *Server) CreateAssetEvse(w http.ResponseWriter, r *http.Request, locatio
 		}
 		evse.OrgId, evse.LocationId = loc.OrgId, loc.Id
 		if err := checkEvse(evse, true); err != nil {
+			return err
+		}
+		if err := s.checkTariffRefs(ctx, loc.OrgId, connectorTariffRefs(evse.Connectors, loc.PartyRef, connectorPath)...); err != nil {
 			return err
 		}
 		cs, err := s.stationForEvses(ctx, loc.OrgId, evse.StationKey)
@@ -411,15 +485,18 @@ func (s *Server) CreateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 		if err := validation(assets.ValidateConnector(c), checkConnector("", c)...); err != nil {
 			return err
 		}
+		loc, err := s.locationOf(ctx, evse)
+		if err != nil {
+			return err
+		}
+		if err := s.checkTariffRefs(ctx, evse.OrgId, connectorTariffRefs([]*store.AssetConnector{c}, loc.PartyRef, noConnectorPath)...); err != nil {
+			return err
+		}
 		if err := s.store.CreateAssetConnector(ctx, c); err != nil {
 			if errors.Is(err, store.ErrAlreadyExists) {
 				return answerWith(ErrConflict(errorAlreadyExists + ": the EVSE already has a connector with this ocpp_connector_id or ocpi_id"))
 			}
 			return fmt.Errorf("create a connector of EVSE %s: %w", evse.Id, err)
-		}
-		loc, err := s.locationOf(ctx, evse)
-		if err != nil {
-			return err
 		}
 		return s.emitLocationUpdated(ctx, loc, events.LocationChangeCreated, evse.Id, c.Id, false)
 	})
@@ -471,15 +548,18 @@ func (s *Server) UpdateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 		if err := validation(assets.ValidateConnector(c), checkConnector("", c)...); err != nil {
 			return err
 		}
+		loc, err := s.locationOf(ctx, evse)
+		if err != nil {
+			return err
+		}
+		if err := s.checkTariffRefs(ctx, evse.OrgId, connectorTariffRefs([]*store.AssetConnector{c}, loc.PartyRef, noConnectorPath)...); err != nil {
+			return err
+		}
 		if err := s.store.UpdateAssetConnector(ctx, c); err != nil {
 			if errors.Is(err, store.ErrAlreadyExists) {
 				return answerWith(ErrConflict(errorAlreadyExists + ": another connector of the EVSE has this ocpp_connector_id or ocpi_id"))
 			}
 			return fmt.Errorf("update connector %s: %w", c.Id, err)
-		}
-		loc, err := s.locationOf(ctx, evse)
-		if err != nil {
-			return err
 		}
 		return s.emitLocationUpdated(ctx, loc, events.LocationChangeUpdated, evse.Id, c.Id, false)
 	})

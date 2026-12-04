@@ -89,6 +89,15 @@ type Store struct {
 	// the registry records by station key, without their org (the org of the auth
 	// details) and runtime details (chargeStationRuntimeDetails)
 	chargeStations map[string]*store.ChargeStation
+	// the tariffs by the canonical text of their id, without their current version, and
+	// the versions of each tariff in the order of their numbers (version n at index n-1)
+	tariffs        map[string]*store.Tariff
+	tariffVersions map[string][]*store.TariffVersion
+	// the token groups by the canonical text of their id; the tokens of a group name it
+	// (Token.TokenGroupId)
+	tokenGroups map[string]*store.TokenGroup
+	// the CDRs by the canonical text of their id
+	cdrs map[string]*store.Cdr
 }
 
 func NewStore(clock clock.PassiveClock) *Store {
@@ -144,6 +153,10 @@ func NewStore(clock clock.PassiveClock) *Store {
 		assetEvses:                       make(map[string]*store.AssetEvse),
 		assetConnectors:                  make(map[string]*store.AssetConnector),
 		chargeStations:                   make(map[string]*store.ChargeStation),
+		tariffs:                          make(map[string]*store.Tariff),
+		tariffVersions:                   make(map[string][]*store.TariffVersion),
+		tokenGroups:                      make(map[string]*store.TokenGroup),
+		cdrs:                             make(map[string]*store.Cdr),
 	}
 }
 
@@ -471,7 +484,8 @@ func tokenKey(orgId, countryCode, partyId, uid string) string {
 }
 
 // SetToken stores the token, or replaces the token with the same org, country code,
-// party id and UID (which keeps its place in the listings).
+// party id and UID (which keeps its place in the listings and its token group). A new
+// token is in no group.
 func (s *Store) SetToken(_ context.Context, token *store.Token) error {
 	if token.OrgId == "" {
 		return fmt.Errorf("token org id is required")
@@ -481,9 +495,11 @@ func (s *Store) SetToken(_ context.Context, token *store.Token) error {
 	token.LastUpdated = s.clock.Now().UTC().Format(time.RFC3339)
 	key := tokenKey(token.OrgId, token.CountryCode, token.PartyId, token.Uid)
 	if entry, ok := s.tokens[key]; ok {
+		token.TokenGroupId = copyOrNil(entry.token.TokenGroupId)
 		entry.token = token
 		return nil
 	}
+	token.TokenGroupId = nil
 	s.tokenSeq++
 	s.tokens[key] = &tokenEntry{token: token, seq: s.tokenSeq}
 	return nil
@@ -617,6 +633,19 @@ func (s *Store) FindTransaction(_ context.Context, chargeStationId, transactionI
 	s.Lock()
 	defer s.Unlock()
 	return s.getTransaction(chargeStationId, transactionId), nil
+}
+
+// FindTransactionSummary returns a copy of the transaction without its meter values.
+func (s *Store) FindTransactionSummary(_ context.Context, chargeStationId, transactionId string) (*store.Transaction, error) {
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return nil, nil
+	}
+	summary := *transaction
+	summary.MeterValues = nil
+	return &summary, nil
 }
 
 func (s *Store) FindActiveTransaction(_ context.Context, chargeStationId string) (*store.Transaction, error) {
@@ -764,6 +793,84 @@ func (s *Store) UpdateTransactionDetails(_ context.Context, chargeStationId, tra
 	if details.ReservationId != nil {
 		transaction.ReservationId = copyOf(details.ReservationId)
 	}
+	return nil
+}
+
+// SetTransactionTariff stores the tariff version and the tariff source of a transaction
+// that has none yet.
+func (s *Store) SetTransactionTariff(_ context.Context, chargeStationId, transactionId string, tariffId *string, version *int, source string) error {
+	what := fmt.Sprintf("set the tariff of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionTariff(tariffId, version, source); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	id, err := optionalAssetKey(tariffId)
+	if err != nil {
+		return fmt.Errorf("%s: invalid tariff id %q: %w", what, *tariffId, err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+	}
+	if transaction.TariffSource != nil {
+		return fmt.Errorf("%s: the transaction has its tariff: %w", what, store.ErrAlreadyExists)
+	}
+	transaction.TariffId = id
+	transaction.TariffVersion = copyOrNil(version)
+	transaction.TariffSource = &source
+	return nil
+}
+
+// SetTransactionAnalysis stores what was worked out about an ended transaction, in place
+// of what was worked out before.
+func (s *Store) SetTransactionAnalysis(_ context.Context, chargeStationId, transactionId string, analysis store.TransactionAnalysis) error {
+	what := fmt.Sprintf("set the analysis of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionAnalysis(analysis); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+	}
+	// the values are copied so that the stored transaction does not alias the caller's
+	// pointers, and the times are kept in UTC
+	if analysis.IdleStartedAt != nil {
+		idleStartedAt := analysis.IdleStartedAt.UTC()
+		analysis.IdleStartedAt = &idleStartedAt
+	}
+	analysis.AveragePowerW = copyOrNil(analysis.AveragePowerW)
+	analysis.AnalysedAt = analysis.AnalysedAt.UTC()
+	transaction.Analysis = &analysis
+	return nil
+}
+
+// SetTransactionCost stores what a transaction costs, in place of an earlier cost, and
+// its amount with VAT as the last cost. A transaction that has its final cost keeps it
+// when the new cost is not final.
+func (s *Store) SetTransactionCost(_ context.Context, chargeStationId, transactionId string, cost store.TransactionCost) error {
+	what := fmt.Sprintf("set the cost of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionCost(cost); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+	}
+	if transaction.Cost != nil && transaction.Cost.Final && !cost.Final {
+		return nil
+	}
+	cost.RatedAt = cost.RatedAt.UTC()
+	transaction.Cost = &cost
+	inclVat, _ := cost.Total.InclVat.Rat().Float64()
+	transaction.LastCost = &inclVat
 	return nil
 }
 

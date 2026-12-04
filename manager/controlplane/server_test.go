@@ -235,6 +235,7 @@ func TestManifest(t *testing.T) {
 	assert.Equal(t, tenancy.ManifestPermissions, manifest.Permissions)
 	assert.NotContains(t, manifest.Permissions, tenancy.PermTenantManage)
 	assert.Contains(t, manifest.Permissions, tenancy.PermStationWrite)
+	assert.Contains(t, manifest.Permissions, "cpms.cdr.write")
 	// the types of the domain events with the product, as the type of their CloudEvents
 	assert.JSONEq(t, `[
 		"cpms.station.registered",
@@ -252,7 +253,10 @@ func TestManifest(t *testing.T) {
 		"cpms.station.approved",
 		"cpms.station.approval_failed",
 		"cpms.station.rejected",
-		"cpms.station.transferred"
+		"cpms.station.transferred",
+		"cpms.cdr.created",
+		"cpms.cdr.corrected",
+		"cpms.tariff.updated"
 	]`, string(manifest.Events))
 	// an empty list, not null
 	assert.JSONEq(t, `[]`, string(manifest.Meters))

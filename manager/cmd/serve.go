@@ -74,6 +74,7 @@ the gateway and send appropriate responses.`,
 				Entitlements: settings.Entitlements,
 				Events:       settings.Events,
 				Commands:     settings.Commands,
+				Cdrs:         settings.CdrGenerator,
 			}))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, nil,
 			server.NewInternalHandler(server.InternalDeps{
@@ -193,8 +194,9 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 }
 
 // backgroundJobs returns the periodic jobs of the manager. The connectivity sweep, the
-// relay and the purge of the outbox and the sweep and purge of the command queue are left
-// out when the storage or the configuration has no use for them.
+// relay and the purge of the outbox, the sweep and purge of the command queue and the
+// sweep of the CDRs are left out when the storage or the configuration has no use for
+// them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -214,6 +216,10 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// the commands that expired or got no answer, and those whose send failed
 	if settings.CommandDispatcher != nil {
 		jobList = append(jobList, settings.CommandDispatcher.SweepJob(), settings.CommandDispatcher.PurgeJob())
+	}
+	// the CDRs of the ended transactions that have none
+	if settings.CdrSweeper != nil {
+		jobList = append(jobList, settings.CdrSweeper.Job())
 	}
 	return jobList
 }

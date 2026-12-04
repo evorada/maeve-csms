@@ -125,6 +125,10 @@ func sampleOf(schema *openapi3.Schema) string {
 		return schema.Enum[0].(string)
 	case schema.Format == "uuid":
 		return "0193b2c4-0000-7000-8000-000000000001"
+	case schema.Format == "date-time":
+		return "2025-01-01T00:00:00Z"
+	case schema.Format == "date":
+		return "2025-01-01"
 	case schema.Type.Is("integer"):
 		return "1"
 	case schema.Type.Is("boolean"):

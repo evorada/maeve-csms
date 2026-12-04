@@ -1,0 +1,115 @@
+paths:
+  /sessions:
+    get:
+      summary: List sessions
+      description: |
+        Lists the charging sessions (transactions) of the orgs that the caller may reach, of
+        every charge station: the session that started last first, one page at a time.
+        `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+
+        A session belongs to the org that owned its charge station when it started, also after
+        the charge station has moved to another org: the list has the sessions of the orgs of
+        the caller, whoever owns their charge stations now. Sessions that ended before the
+        manager kept CDRs are listed without a CDR.
+      operationId: listSessions
+      x-permission: cpms.session.read
+      parameters:
+      - name: chargeStationId
+        in: query
+        description: Only sessions at this charge station, as in `/cs/{csId}`
+        required: false
+        schema:
+          type: string
+          maxLength: 80
+      - name: locationId
+        in: query
+        description: Only sessions on an EVSE that is at this location now
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: status
+        in: query
+        description: Only sessions that run (`active`) or that have ended (`completed`)
+        required: false
+        schema:
+          type: string
+          enum:
+          - active
+          - completed
+          x-enum-varnames:
+          - SessionStatusFilterActive
+          - SessionStatusFilterCompleted
+      - name: tokenUid
+        in: query
+        description: Only sessions of the token with this UID (`idTag`), as it is written
+        required: false
+        schema:
+          type: string
+          maxLength: 36
+      - name: from
+        in: query
+        description: Only sessions that started at this time or later
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: Only sessions that started before this time
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: limit
+        in: query
+        description: Maximum number of sessions to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of sessions
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/SessionPage'
+        '400':
+          description: A parameter has a value that it cannot have, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not list the sessions of every charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

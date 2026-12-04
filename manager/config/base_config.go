@@ -11,10 +11,12 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -35,6 +37,7 @@ type BaseConfig struct {
 	Events                    EventsConfig                    `mapstructure:"events" toml:"events"`
 	Connectivity              ConnectivityConfig              `mapstructure:"connectivity" toml:"connectivity"`
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
+	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -105,7 +108,17 @@ var DefaultConfig = BaseConfig{
 		Type: "default",
 	},
 	TariffService: TariffServiceConfig{
-		Type: "kwh",
+		Type:                "ocpi",
+		FallbackCurrency:    "EUR",
+		RoundingScale:       rating.DefaultRounding().Scale,
+		RoundingMode:        string(rating.DefaultRounding().Mode),
+		RunningCostInterval: DefaultRunningCostInterval.String(),
+		IdleDetection: IdleDetectionConfig{
+			ChargingPowerShare: rating.DefaultChargingPowerShare,
+			MinChargingPowerW:  rating.DefaultMinChargingPowerW,
+			TimestampTolerance: rating.DefaultTimestampTolerance.String(),
+			FreshSession:       rating.DefaultFreshSession.String(),
+		},
 	},
 	Jobs: JobsConfig{
 		Runner:                    "nats_kv",
@@ -149,6 +162,10 @@ var DefaultConfig = BaseConfig{
 		RemoteStartWindow:    commands.DefaultRemoteStartWindow.String(),
 		RemoteStopWindow:     commands.DefaultRemoteStopWindow.String(),
 		AvailabilityWindow:   commands.DefaultAvailabilityWindow.String(),
+	},
+	Cdr: CdrConfig{
+		FinalizeDelay: "0s",
+		SweepInterval: cdrs.DefaultSweepInterval.String(),
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},
@@ -194,6 +211,10 @@ func (c *BaseConfig) replaceDefaults() {
 
 // Validate ensures that the configuration is structurally valid.
 func (c *BaseConfig) Validate() error {
+	if c.TariffService.Type == legacyTariffServiceType {
+		return errLegacyTariffService
+	}
+
 	validate := validator.New()
 
 	err := validate.Struct(c)

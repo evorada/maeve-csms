@@ -268,7 +268,7 @@ func TestApproveSendsANewPasswordToTheStation(t *testing.T) {
 
 	// the station takes it (through the OCPP 1.6 router, as the gateway hands it on)
 	router := ocpp16.NewRouter(f.calls, f.clock, f.engine, events.NopEmitter{}, f.scoper.Resolver,
-		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil)
+		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil)
 	router.Handle(ctx, pendingStationOfA, &transport.Message{MessageType: transport.MessageTypeCallResult, Action: sent[0].Action,
 		MessageId: sent[0].MessageId, RequestPayload: sent[0].RequestPayload, ResponsePayload: json.RawMessage(`{"status":"Accepted"}`)})
 
@@ -468,6 +468,56 @@ func TestApproveRefusals(t *testing.T) {
 
 		rr = f.approve(pendingStationOfA, `{"location_id":`)
 		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	})
+
+	t.Run("a tariff that is not a tariff of the org", func(t *testing.T) {
+		f := newOnboardingFixture(t)
+		deleted := f.createTariff(t, orgA, "")
+		require.NoError(t, f.engine.DeleteTariff(context.Background(), deleted))
+		body := func(tariffRef string) string {
+			return `{"location_id":"` + f.location.Id + `","password_mode":"manual","evses":[{"ocpp_evse_id":1,"connectors":[` +
+				`{"ocpp_connector_id":1,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32},` +
+				`{"ocpp_connector_id":2,"standard":"IEC_62196_T2","format":"SOCKET","power_type":"AC_3_PHASE","max_voltage":400,"max_amperage":32,` +
+				`"adhoc_tariff_ref":"` + tariffRef + `"}]}]}`
+		}
+		for name, ref := range map[string]string{
+			"a tariff that does not exist": "0193b2c6-0000-7000-8000-00000000ffff",
+			"a tariff of another org":      f.createTariff(t, orgB, ""),
+			"a deleted tariff":             deleted,
+		} {
+			rr := f.approve(pendingStationOfA, body(ref))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"evses[0].connectors[1].adhoc_tariff_ref","reason":"is not a tariff of the org"}]}`,
+				rr.Body.String(), name)
+			f.assertNothingApproved(t, pendingStationOfA)
+		}
+
+		// the tariff must be one of the party of the location, for ad hoc payment
+		for name, tc := range map[string]struct{ ref, reason string }{
+			"a tariff of another party": {
+				f.storeTariff(t, &store.Tariff{OrgId: orgA, PartyRef: "another-party", Name: "Of another party"}, ptr(store.TariffTypeAdHocPayment)),
+				"is not a tariff of the party of the location",
+			},
+			"a tariff that is not for ad hoc payment": {
+				f.createTariff(t, orgA, ""),
+				"is not a tariff for ad hoc payment: the type of its current version is not AD_HOC_PAYMENT",
+			},
+		} {
+			rr := f.approve(pendingStationOfA, body(tc.ref))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "%s: %s", name, rr.Body.String())
+			assert.JSONEq(t, `{"status":"invalid","errors":[{"field":"evses[0].connectors[1].adhoc_tariff_ref","reason":"`+tc.reason+`"}]}`,
+				rr.Body.String(), name)
+			f.assertNothingApproved(t, pendingStationOfA)
+		}
+
+		tariff := f.createAdHocTariff(t, orgA)
+		rr := f.approve(pendingStationOfA, body(tariff))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		evses, err := f.engine.ListAssetEvsesForStation(context.Background(), pendingStationOfA)
+		require.NoError(t, err)
+		require.Len(t, evses, 1)
+		require.Len(t, evses[0].Connectors, 2)
+		assert.Equal(t, &tariff, evses[0].Connectors[1].AdhocTariffRef)
 	})
 
 	t.Run("fields that break the API spec", func(t *testing.T) {

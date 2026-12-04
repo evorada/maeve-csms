@@ -27,6 +27,9 @@ const (
 	TypeStationApprovalFailed  = "station.approval_failed"
 	TypeStationRejected        = "station.rejected"
 	TypeStationTransferred     = "station.transferred"
+	TypeCdrCreated             = "cdr.created"
+	TypeCdrCorrected           = "cdr.corrected"
+	TypeTariffUpdated          = "tariff.updated"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -36,6 +39,8 @@ const (
 	ResourceSession   = "session"   // id: the id that the transaction is stored with
 	ResourceCommand   = "command"   // id: command id
 	ResourceLocation  = "location"  // id: asset location id
+	ResourceCdr       = "cdr"       // id: CDR id
+	ResourceTariff    = "tariff"    // id: tariff id
 )
 
 // AllTypes lists every type of the catalogue.
@@ -56,6 +61,9 @@ var AllTypes = []string{
 	TypeStationApprovalFailed,
 	TypeStationRejected,
 	TypeStationTransferred,
+	TypeCdrCreated,
+	TypeCdrCorrected,
+	TypeTariffUpdated,
 }
 
 // The changes that a location.updated event reports.
@@ -66,6 +74,15 @@ const (
 	// LocationChangeTransferred is a location that moved to another org with its charge
 	// station: the event is emitted in the old and in the new org.
 	LocationChangeTransferred = "transferred"
+)
+
+// The changes that a tariff.updated event reports.
+const (
+	TariffChangeCreated = "created"
+	// TariffChangeVersioned is a tariff that got a new version, which is its current one.
+	TariffChangeVersioned = "versioned"
+	TariffChangeRenamed   = "renamed"
+	TariffChangeDeleted   = "deleted"
 )
 
 // The ways in which the password of an approved station is set (StationApprovedData).

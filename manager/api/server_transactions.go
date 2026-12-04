@@ -103,30 +103,38 @@ func (s *Server) ListTransactions(w http.ResponseWriter, r *http.Request, csId s
 	}
 
 	for _, txn := range transactions {
-		startTime, stopTime, meterStart, meterStop := transactionView(txn)
-
-		txnStatus := TransactionSummaryStatusActive
-		if txn.EndedSeqNo > 0 {
-			txnStatus = TransactionSummaryStatusCompleted
-		}
-
-		summary := TransactionSummary{
-			TransactionId: txn.TransactionId,
-			IdTag:         txn.IdToken,
-			StartTime:     startTime,
-			StopTime:      stopTime,
-			MeterStart:    meterStart,
-			MeterStop:     meterStop,
-			Status:        txnStatus,
-			ConnectorId:   txn.ConnectorId,
-			EvseId:        txn.EvseId,
-			StopReason:    txn.StopReason,
-			EnergyWh:      txn.EnergyWh,
-		}
-		response.Transactions = append(response.Transactions, summary)
+		response.Transactions = append(response.Transactions, apiTransactionSummary(txn))
 	}
 
 	_ = render.Render(w, r, response)
+}
+
+// apiTransactionSummary is a transaction as the lists of the API show it, without its
+// meter values.
+func apiTransactionSummary(txn *store.Transaction) TransactionSummary {
+	startTime, stopTime, meterStart, meterStop := transactionView(txn)
+
+	txnStatus := TransactionSummaryStatusActive
+	if txn.EndedSeqNo > 0 {
+		txnStatus = TransactionSummaryStatusCompleted
+	}
+
+	summary := TransactionSummary{
+		TransactionId: txn.TransactionId,
+		IdTag:         txn.IdToken,
+		StartTime:     startTime,
+		StopTime:      stopTime,
+		MeterStart:    meterStart,
+		MeterStop:     meterStop,
+		Status:        txnStatus,
+		ConnectorId:   txn.ConnectorId,
+		EvseId:        txn.EvseId,
+		StopReason:    txn.StopReason,
+		EnergyWh:      txn.EnergyWh,
+	}
+	summary.IdleStartedAt, summary.IdleS, summary.ChargingS, summary.AveragePowerW = analysisView(txn)
+	summary.TariffId, summary.TariffVersion, summary.Cost = txn.TariffId, txn.TariffVersion, costView(txn)
+	return summary
 }
 
 // GetTransactionDetails answers with a transaction of the charge station. A transaction
@@ -203,13 +211,34 @@ func (s *Server) GetTransactionDetails(w http.ResponseWriter, r *http.Request, c
 		StopReason:    txn.StopReason,
 		EnergyWh:      txn.EnergyWh,
 	}
+	response.IdleStartedAt, response.IdleS, response.ChargingS, response.AveragePowerW = analysisView(txn)
+	response.TariffId, response.TariffVersion, response.Cost = txn.TariffId, txn.TariffVersion, costView(txn)
 
 	_ = render.Render(w, r, response)
 }
 
-// energyRegisterMeasurand is the measurand of the energy meter reading that the meter
-// start and stop values are read from when the store does not have them.
-const energyRegisterMeasurand = "Energy.Active.Import.Register"
+// costView returns the API form of the cost of a transaction: nil for a transaction that
+// was not rated (one without a price, or of a store that keeps no cost).
+func costView(txn *store.Transaction) *TransactionCost {
+	cost := txn.Cost
+	if cost == nil {
+		return nil
+	}
+	exclVat, _ := cost.Total.ExclVat.Rat().Float64()
+	inclVat, _ := cost.Total.InclVat.Rat().Float64()
+	return &TransactionCost{Currency: cost.Currency, ExclVat: exclVat, InclVat: inclVat, Final: cost.Final}
+}
+
+// analysisView returns the API fields of the analysis of a transaction: all nil for a
+// transaction that was not analysed (one that runs, or of a store that keeps no
+// analysis).
+func analysisView(txn *store.Transaction) (idleStartedAt *time.Time, idleS, chargingS *int64, averagePowerW *float64) {
+	analysis := txn.Analysis
+	if analysis == nil {
+		return nil, nil, nil, nil
+	}
+	return analysis.IdleStartedAt, &analysis.IdleS, &analysis.ChargingS, analysis.AveragePowerW
+}
 
 // transactionView derives the API fields, preferring the enriched store fields and
 // falling back to the first/last sample for transactions that do not have them
@@ -257,26 +286,28 @@ func transactionView(txn *store.Transaction) (start time.Time, stop *time.Time, 
 	return start, stop, meterStart, meterStop
 }
 
-// firstEnergyRegisterReading returns the first energy register sample of the meter values.
+// firstEnergyRegisterReading returns the first reading of the energy register of the
+// connector in the meter values, in Wh (store.MeterValue.EnergyRegisterWh).
 func firstEnergyRegisterReading(meterValues []store.MeterValue) (int, bool) {
 	for _, mv := range meterValues {
-		for _, sv := range mv.SampledValues {
-			if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-				return int(sv.Value), true
-			}
+		if wh, ok := mv.EnergyRegisterWh(); ok {
+			return int(wh), true
 		}
 	}
 	return 0, false
 }
 
-// lastEnergyRegisterReading returns the last energy register sample of the meter values.
+// lastEnergyRegisterReading returns the last reading of the energy register of the
+// connector in the meter values, in Wh (store.SampledValue.EnergyRegisterWh, rounded
+// with store.RoundWh).
 func lastEnergyRegisterReading(meterValues []store.MeterValue) (int, bool) {
 	for i := len(meterValues) - 1; i >= 0; i-- {
 		sampledValues := meterValues[i].SampledValues
 		for j := len(sampledValues) - 1; j >= 0; j-- {
-			sv := sampledValues[j]
-			if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-				return int(sv.Value), true
+			if reading, ok := sampledValues[j].EnergyRegisterWh(); ok {
+				if wh, ok := store.RoundWh(reading); ok {
+					return int(wh), true
+				}
 			}
 		}
 	}

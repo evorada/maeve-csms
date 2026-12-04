@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
@@ -33,6 +34,8 @@ type Server struct {
 	// commands queues the commands to the charge stations; nil when the storage engine
 	// does not keep commands
 	commands *commands.Service
+	// cdrs corrects the CDRs; nil when the storage engine does not keep CDRs
+	cdrs *cdrs.Generator
 }
 
 // ServerOption changes how NewServer sets up the API server.
@@ -62,6 +65,14 @@ func WithEntitlements(enforcer *entitlements.Enforcer) ServerOption {
 func WithCommands(service *commands.Service) ServerOption {
 	return func(s *Server) {
 		s.commands = service
+	}
+}
+
+// WithCdrs sets what corrects the CDRs: the generator that makes them. Without it, or
+// with nil (a storage engine that does not keep CDRs), the CDR operations answer 501.
+func WithCdrs(generator *cdrs.Generator) ServerOption {
+	return func(s *Server) {
+		s.cdrs = generator
 	}
 }
 

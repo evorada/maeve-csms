@@ -213,6 +213,7 @@ func newToken(tok *store.Token) (*Token, error) {
 		LastUpdated:  &lastUpdated,
 		ExpiresAt:    tok.ExpiresAt,
 		OrgId:        orgId,
+		TokenGroupId: tok.TokenGroupId,
 	}, nil
 }
 

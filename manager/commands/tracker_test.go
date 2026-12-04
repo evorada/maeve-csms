@@ -137,6 +137,36 @@ func TestAnAcceptedRemoteStartIsLinkedToTheTransactionItBegan(t *testing.T) {
 		assert.Equal(t, commands.ProgressTransactionStarted, f.progress(cmd.Id).State)
 		f.assertNoProgressEvent()
 	})
+
+	t.Run("the transaction names the remote start that began it", func(t *testing.T) {
+		began, err := commands.RemoteStartOf(ctx, f.store, testStation, transactionId)
+		require.NoError(t, err)
+		require.NotNil(t, began)
+		assert.Equal(t, cmd.Id, began.Id)
+
+		// another transaction, the same transaction id at another charge station, and no id
+		for name, lookup := range map[string][2]string{
+			"another transaction":    {testStation, ocpp16.ConvertToUUID(43)},
+			"another charge station": {"k7f2.CP002", transactionId},
+			"no transaction id":      {testStation, ""},
+		} {
+			began, err := commands.RemoteStartOf(ctx, f.store, lookup[0], lookup[1])
+			require.NoError(t, err, name)
+			assert.Nil(t, began, name)
+		}
+
+		// a remote stop of the transaction is not what began it
+		stop := f.answered("RemoteStopTransaction", `{"transactionId":42}`, `{"status":"Accepted"}`)
+		f.tracker.OnTransactionStopped(ctx, testStation, 42, "Remote")
+		require.Equal(t, commands.ProgressTransactionStopped, f.progress(stop.Id).State)
+		began, err = commands.RemoteStartOf(ctx, f.store, testStation, transactionId)
+		require.NoError(t, err)
+		require.NotNil(t, began)
+		assert.Equal(t, cmd.Id, began.Id)
+
+		_, err = commands.RemoteStartOf(ctx, brokenProgressStore{}, testStation, transactionId)
+		assert.Error(t, err)
+	})
 }
 
 func TestARemoteStartWithoutConnectorIsLinkedToTheTransactionOfAnyConnector(t *testing.T) {

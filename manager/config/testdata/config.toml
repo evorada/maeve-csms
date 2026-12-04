@@ -51,6 +51,10 @@ last_seen_write_interval = "1m"
 stale_after = "10m"
 sweep_interval = "15s"
 
+[cdr]
+finalize_delay = "15m"
+sweep_interval = "30s"
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"
@@ -101,4 +105,14 @@ opcp.auth.hubject_test_token.cache.file = "/tmp/hubject_token.txt"
 opcp.auth.hubject_test_token.cache.ttl = "1h"
 
 [tariff_service]
-type = "kwh"
+type = "ocpi"
+fallback_energy_price_per_kwh = "0.55"
+fallback_currency = "GBP"
+rounding_scale = 3
+rounding_mode = "half_even"
+running_cost_interval = "30s"
+
+[tariff_service.idle_detection]
+charging_power_share = 0.02
+min_charging_power_w = 150.0
+timestamp_tolerance = "30m"

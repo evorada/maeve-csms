@@ -257,6 +257,29 @@ var wantPermissions = map[string]string{
 	"POST /evses/{evseUid}/connectors":                  tenancy.PermStationWrite,
 	"PUT /evses/{evseUid}/connectors/{connectorUid}":    tenancy.PermStationWrite,
 	"DELETE /evses/{evseUid}/connectors/{connectorUid}": tenancy.PermStationWrite,
+	"POST /cdrs/{cdrId}/corrections":                    tenancy.PermCdrWrite,
+	"GET /cdrs":                                         tenancy.PermSessionRead,
+	"GET /cdrs/export":                                  tenancy.PermSessionRead,
+	"GET /cdrs/summary":                                 tenancy.PermSessionRead,
+	"GET /cdrs/{cdrId}":                                 tenancy.PermSessionRead,
+	"GET /sessions":                                     tenancy.PermSessionRead,
+	"GET /tariffs":                                      tenancy.PermStationRead,
+	"POST /tariffs":                                     tenancy.PermTariffWrite,
+	"GET /tariffs/{tariffId}":                           tenancy.PermStationRead,
+	"PUT /tariffs/{tariffId}":                           tenancy.PermTariffWrite,
+	"PATCH /tariffs/{tariffId}":                         tenancy.PermTariffWrite,
+	"DELETE /tariffs/{tariffId}":                        tenancy.PermTariffWrite,
+	"GET /tariffs/{tariffId}/versions":                  tenancy.PermStationRead,
+	"GET /tariffs/{tariffId}/versions/{version}":        tenancy.PermStationRead,
+	"GET /tariffs/{tariffId}/ocpi":                      tenancy.PermStationRead,
+	"GET /token-groups":                                 tenancy.PermTokenRead,
+	"POST /token-groups":                                tenancy.PermTokenWrite,
+	"GET /token-groups/{groupId}":                       tenancy.PermTokenRead,
+	"PUT /token-groups/{groupId}":                       tenancy.PermTokenWrite,
+	"DELETE /token-groups/{groupId}":                    tenancy.PermTokenWrite,
+	"GET /token-groups/{groupId}/members":               tenancy.PermTokenRead,
+	"PUT /token-groups/{groupId}/members/{tokenUid}":    tenancy.PermTokenWrite,
+	"DELETE /token-groups/{groupId}/members/{tokenUid}": tenancy.PermTokenWrite,
 	"POST /register":                                    tenancy.PermOcpiConnection,
 	"GET /token":                                        tenancy.PermTokenRead,
 	"POST /token":                                       tenancy.PermTokenWrite,
@@ -793,6 +816,16 @@ var refusedForSuspendedTenant = []string{
 	"POST /evses/{evseUid}/connectors",
 	"PUT /evses/{evseUid}/connectors/{connectorUid}",
 	"DELETE /evses/{evseUid}/connectors/{connectorUid}",
+	"POST /cdrs/{cdrId}/corrections",
+	"POST /tariffs",
+	"PUT /tariffs/{tariffId}",
+	"PATCH /tariffs/{tariffId}",
+	"DELETE /tariffs/{tariffId}",
+	"POST /token-groups",
+	"PUT /token-groups/{groupId}",
+	"DELETE /token-groups/{groupId}",
+	"PUT /token-groups/{groupId}/members/{tokenUid}",
+	"DELETE /token-groups/{groupId}/members/{tokenUid}",
 	"POST /token",
 	"DELETE /token/{tokenUid}",
 }
@@ -826,6 +859,33 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 	for operation, body := range asset.bodies() {
 		bodies[operation] = body
 	}
+	// a CDR of A, and a correction of it
+	cdr := m.cdrOf(t, stationOfA, "tx-1")
+	assetPaths[correctCdrOperation] = correctionPath(cdr.Id)
+	bodies[correctCdrOperation] = `{"mode":"credit_only","reason":"charged by mistake"}`
+	// a tariff of A, and a token group of A with one of two tokens in it
+	tariff := m.createTariff(t, orgA, "")
+	group := &store.TokenGroup{OrgId: orgA, Name: "Staff"}
+	require.NoError(t, m.engine.CreateTokenGroup(ctx, group))
+	require.NoError(t, m.engine.SetToken(ctx, storedToken(orgA, "MEMBER", "of A")))
+	require.NoError(t, m.engine.SetToken(ctx, storedToken(orgA, "OTHER", "of A")))
+	require.NoError(t, m.engine.SetTokenGroup(ctx, orgA, "MEMBER", &group.Id))
+	for operation, path := range map[string]string{
+		"PUT /tariffs/{tariffId}":                           "/tariffs/" + tariff,
+		"PATCH /tariffs/{tariffId}":                         "/tariffs/" + tariff,
+		"DELETE /tariffs/{tariffId}":                        "/tariffs/" + tariff,
+		"PUT /token-groups/{groupId}":                       "/token-groups/" + group.Id,
+		"DELETE /token-groups/{groupId}":                    "/token-groups/" + group.Id,
+		"PUT /token-groups/{groupId}/members/{tokenUid}":    "/token-groups/" + group.Id + "/members/OTHER",
+		"DELETE /token-groups/{groupId}/members/{tokenUid}": "/token-groups/" + group.Id + "/members/MEMBER",
+	} {
+		assetPaths[operation] = path
+	}
+	bodies["POST /tariffs"] = tariffDoc(t, partyOfA, "Another")
+	bodies["PUT /tariffs/{tariffId}"] = tariffDoc(t, "", "")
+	bodies["PATCH /tariffs/{tariffId}"] = `{"name":"Renamed"}`
+	bodies["POST /token-groups"] = `{"name":"Fleet"}`
+	bodies["PUT /token-groups/{groupId}"] = `{"name":"Renamed"}`
 
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
@@ -893,6 +953,21 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 		locations, _, err := m.engine.ListAssetLocations(ctx, store.AssetLocationFilter{OrgIds: []string{orgA}})
 		require.NoError(t, err)
 		assert.Len(t, locations, 1, "no location was created")
+		cdrs, err := m.engine.ListCdrsForTransaction(ctx, stationOfA, "tx-1")
+		require.NoError(t, err)
+		assert.Len(t, cdrs, 1, "no CDR was corrected")
+		// the tariff of the CDR, and the tariff of this test
+		tariffs, _, err := m.engine.ListTariffs(ctx, store.TariffFilter{OrgIds: []string{orgA}, IncludeDeleted: true})
+		require.NoError(t, err)
+		assert.Len(t, tariffs, 2, "no tariff was created")
+		stored := m.storedTariff(t, tariff)
+		assert.Equal(t, []any{"Standard", 1, true}, []any{stored.Name, stored.CurrentVersion, stored.DeletedAt == nil}, "the tariff is as it was")
+		groups, _, err := m.engine.ListTokenGroups(ctx, []string{orgA}, store.PageRequest{})
+		require.NoError(t, err)
+		require.Len(t, groups, 1, "no token group was created or deleted")
+		assert.Equal(t, group, groups[0])
+		assert.Equal(t, group.Id, m.groupOfToken(t, orgA, "MEMBER"))
+		assert.Empty(t, m.groupOfToken(t, orgA, "OTHER"))
 	})
 
 	t.Run("reading through the operations of the manager", func(t *testing.T) {

@@ -5,6 +5,8 @@ package events
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/thoughtworks/maeve-csms/manager/money"
 )
 
 // The payloads (CloudEvents "data") of the event types. Field names are snake_case,
@@ -78,6 +80,32 @@ type SessionStartedData struct {
 	MeterStartWh *int64    `json:"meter_start_wh,omitempty"`
 	// ReservationId is the reservation that the station says the session terminates.
 	ReservationId *int `json:"reservation_id,omitempty"`
+	// TariffId and TariffVersion are the tariff version that the session is charged
+	// with, and TariffSource the rule that chose it (the sources of the package tariffs).
+	// A session without a tariff has only the source. All three are left out when the
+	// tariff of the session was not chosen at its start.
+	TariffId      *string `json:"tariff_id,omitempty"`
+	TariffVersion *int    `json:"tariff_version,omitempty"`
+	TariffSource  *string `json:"tariff_source,omitempty"`
+}
+
+// SessionCost is what a session costs with its tariff, in session.updated (the cost so
+// far, Final false) and session.completed (the cost of the session, Final true). The
+// amounts are the total of the price without and with VAT. TariffId and TariffVersion
+// are the tariff version that the session was rated with; they are left out for a session
+// without a tariff, which was rated with the price of the manager for such sessions.
+// EnergyWh, ChargingS and ParkingS are the energy and the charging and idle time, in
+// seconds, that the cost is for.
+type SessionCost struct {
+	Currency      string       `json:"currency"`
+	ExclVat       money.Amount `json:"excl_vat"`
+	InclVat       money.Amount `json:"incl_vat"`
+	Final         bool         `json:"final"`
+	TariffId      *string      `json:"tariff_id,omitempty"`
+	TariffVersion *int         `json:"tariff_version,omitempty"`
+	EnergyWh      int64        `json:"energy_wh"`
+	ChargingS     int64        `json:"charging_s"`
+	ParkingS      int64        `json:"parking_s"`
 }
 
 // SessionUpdatedData is the payload of session.updated: the newest readings that a
@@ -94,6 +122,9 @@ type SessionUpdatedData struct {
 	EnergyWh          *int64    `json:"energy_wh,omitempty"` // meter_wh − meter_start_wh
 	PowerW            *float64  `json:"power_w,omitempty"`   // latest Power.Active.Import (kW × 1000)
 	SocPercent        *float64  `json:"soc_percent,omitempty"`
+	// Cost is the cost so far, when it was worked out with this message: not with every
+	// message, and never for a session without a price.
+	Cost *SessionCost `json:"cost,omitempty"`
 }
 
 // SessionCompletedData is the payload of session.completed.
@@ -116,6 +147,9 @@ type SessionCompletedData struct {
 	MeterStopWh  *int64     `json:"meter_stop_wh,omitempty"`
 	EnergyWh     *int64     `json:"energy_wh,omitempty"`
 	StopReason   string     `json:"stop_reason"`
+	// Cost is the cost of the session; left out for a session without a price, and when
+	// the cost could not be worked out in time.
+	Cost *SessionCost `json:"cost,omitempty"`
 }
 
 // CommandCompletedData is the payload of command.completed, which the dispatcher of the
@@ -252,8 +286,9 @@ type StationRejectedData struct {
 // when LocationMoved. It is emitted in both orgs. The station key does not change; the
 // history of the station (transactions, meter values) stays with the old org.
 // LocationId is where the station and its EVSEs are now (null without a location),
-// ClearedTariffRefs the tariffs of the old org that the connectors lost, Reason the
-// reason given (or null) and Actor who transferred the station.
+// ClearedTariffRefs the tariffs of the old org that the connectors, and the location
+// when it moved, lost, Reason the reason given (or null) and Actor who transferred the
+// station.
 type StationTransferredData struct {
 	StationKey        string   `json:"station_key"`
 	StationId         string   `json:"station_id"`
@@ -266,4 +301,102 @@ type StationTransferredData struct {
 	ClearedTariffRefs []string `json:"cleared_tariff_refs"`
 	Actor             string   `json:"actor"`
 	Reason            *string  `json:"reason"`
+}
+
+// CdrToken is the token of a session in the CDR events: its UID in clear (the events stay
+// on the internal NATS), its OCPI type and contract id, and the party that issued it,
+// which is empty for a token that the token store does not have.
+type CdrToken struct {
+	Uid         string `json:"uid"`
+	Type        string `json:"type"` // AD_HOC_USER | APP_USER | OTHER | RFID
+	ContractId  string `json:"contract_id"`
+	CountryCode string `json:"country_code"`
+	PartyId     string `json:"party_id"`
+}
+
+// CdrCreatedData is the payload of cdr.created: a CDR was stored, which never changes
+// afterwards. It is emitted in the org of the CDR, which is the org of its transaction,
+// also when the charge station has moved to another org since.
+//
+// Revision is 0 and FinancialType "DEBIT" for the first CDR of a transaction;
+// CreditReferenceId is the CDR that a credit CDR takes back, and null otherwise.
+// PartyRef is the party of the org that the location of the session belongs to, and
+// CountryCode and PartyId its OCPI ids; LocationId and EvseUid are the location and the
+// EVSE in the asset model. All five are null when they are not known. TotalCost is the
+// total without and with VAT in Currency, TotalEnergyKwh the energy and
+// TotalParkingTimeH the idle time in hours, to 4 decimals. Unpriced says that the cost of
+// zero is not a price: the session had no tariff, or could not be rated.
+type CdrCreatedData struct {
+	CdrId             string      `json:"cdr_id"`
+	OcpiId            string      `json:"ocpi_id"`
+	Revision          int         `json:"revision"`
+	FinancialType     string      `json:"financial_type"` // "DEBIT" | "CREDIT"
+	CreditReferenceId *string     `json:"credit_reference_id"`
+	PartyRef          *string     `json:"party_ref"`
+	CountryCode       *string     `json:"country_code"`
+	PartyId           *string     `json:"party_id"`
+	StationKey        string      `json:"station_key"`
+	StationId         string      `json:"station_id"`
+	TransactionId     string      `json:"transaction_id"`
+	LocationId        *string     `json:"location_id"`
+	EvseUid           *string     `json:"evse_uid"`
+	StartDateTime     time.Time   `json:"start_date_time"`
+	EndDateTime       time.Time   `json:"end_date_time"`
+	Token             CdrToken    `json:"token"`
+	Currency          string      `json:"currency"`
+	TotalCost         money.Price `json:"total_cost"`
+	TotalEnergyKwh    float64     `json:"total_energy_kwh"`
+	TotalParkingTimeH float64     `json:"total_parking_time_h"`
+	Unpriced          bool        `json:"unpriced"`
+}
+
+// CdrCorrectedData is the payload of cdr.corrected: a CDR was corrected. The CDR itself
+// stays as it was; a credit CDR takes it back and, unless the correction only takes back,
+// a new debit CDR charges the session again. It is emitted in the org of the CDRs, in the
+// database transaction that stores them, after the cdr.created events of the new CDRs.
+//
+// OriginalCdrId is the CDR that was corrected, CreditCdrId the credit CDR and DebitCdrId
+// the new debit CDR, which is null for a correction that only takes back. OriginalTotal is
+// the total of the corrected CDR, NewTotal that of the new debit CDR (zero without one),
+// and Delta the new total less the original one: negative when the session got cheaper.
+// All three are amounts without and with VAT in Currency. Mode is "rerate", "manual" or
+// "credit_only", Reason the reason that was given and Actor who asked for the correction.
+// Token is the token of the session as the CDR recorded it, and Adhoc says whether the
+// session is one of ad hoc payment by that token: its type is AD_HOC_USER, or its issuer
+// is one of the parties of ad hoc payment of the tenant. No money is moved by the manager:
+// a consumer of the event decides what follows from the correction.
+type CdrCorrectedData struct {
+	OriginalCdrId string      `json:"original_cdr_id"`
+	CreditCdrId   string      `json:"credit_cdr_id"`
+	DebitCdrId    *string     `json:"debit_cdr_id"`
+	StationKey    string      `json:"station_key"`
+	StationId     string      `json:"station_id"`
+	TransactionId string      `json:"transaction_id"`
+	Currency      string      `json:"currency"`
+	OriginalTotal money.Price `json:"original_total"`
+	NewTotal      money.Price `json:"new_total"`
+	Delta         money.Price `json:"delta"`
+	Mode          string      `json:"mode"` // "rerate" | "manual" | "credit_only"
+	Reason        string      `json:"reason"`
+	Actor         string      `json:"actor"`
+	Token         CdrToken    `json:"token"`
+	Adhoc         bool        `json:"adhoc"`
+}
+
+// TariffUpdatedData is the payload of tariff.updated: a tariff of an org was created, got
+// a new version, got a new name or was deleted. It is emitted in the org of the tariff,
+// in the database transaction of the change.
+//
+// OcpiId is the OCPI id of the tariff and PartyRef the party of the org that publishes
+// it. Version is the current version of the tariff after the change: 1 for a new tariff,
+// the new version for one that got it, and the version that it had for a tariff that was
+// renamed or deleted. Change is "created", "versioned", "renamed" or "deleted". The
+// content of the tariff is not in the event: a consumer reads the tariff when it needs
+// it. A session that runs keeps the version that it started with.
+type TariffUpdatedData struct {
+	TariffId string `json:"tariff_id"`
+	OcpiId   string `json:"ocpi_id"`
+	PartyRef string `json:"party_ref"`
+	Version  int    `json:"version"`
+	Change   string `json:"change"` // TariffChange*
 }

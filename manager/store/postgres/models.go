@@ -64,6 +64,63 @@ type AssetLocation struct {
 	Version            int64              `db:"version" json:"version"`
 	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	DefaultTariffRef   pgtype.UUID        `db:"default_tariff_ref" json:"default_tariff_ref"`
+}
+
+type Cdr struct {
+	ID                      pgtype.UUID        `db:"id" json:"id"`
+	OrgID                   pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef                pgtype.Text        `db:"party_ref" json:"party_ref"`
+	CountryCode             pgtype.Text        `db:"country_code" json:"country_code"`
+	PartyID                 pgtype.Text        `db:"party_id" json:"party_id"`
+	OcpiID                  string             `db:"ocpi_id" json:"ocpi_id"`
+	StationKey              string             `db:"station_key" json:"station_key"`
+	TransactionID           string             `db:"transaction_id" json:"transaction_id"`
+	Revision                int32              `db:"revision" json:"revision"`
+	FinancialType           string             `db:"financial_type" json:"financial_type"`
+	CreditReferenceID       pgtype.UUID        `db:"credit_reference_id" json:"credit_reference_id"`
+	StartDateTime           pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime             pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	AuthMethod              string             `db:"auth_method" json:"auth_method"`
+	AuthorizationReference  pgtype.Text        `db:"authorization_reference" json:"authorization_reference"`
+	Token                   []byte             `db:"token" json:"token"`
+	TokenUid                string             `db:"token_uid" json:"token_uid"`
+	ContractID              pgtype.Text        `db:"contract_id" json:"contract_id"`
+	EmspCountryCode         pgtype.Text        `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID             pgtype.Text        `db:"emsp_party_id" json:"emsp_party_id"`
+	Location                []byte             `db:"location" json:"location"`
+	LocationID              pgtype.UUID        `db:"location_id" json:"location_id"`
+	EvseUid                 pgtype.UUID        `db:"evse_uid" json:"evse_uid"`
+	ConnectorUid            pgtype.UUID        `db:"connector_uid" json:"connector_uid"`
+	MeterID                 pgtype.Text        `db:"meter_id" json:"meter_id"`
+	MeterStartWh            pgtype.Int8        `db:"meter_start_wh" json:"meter_start_wh"`
+	MeterStopWh             pgtype.Int8        `db:"meter_stop_wh" json:"meter_stop_wh"`
+	Currency                string             `db:"currency" json:"currency"`
+	TariffID                pgtype.UUID        `db:"tariff_id" json:"tariff_id"`
+	TariffVersion           pgtype.Int4        `db:"tariff_version" json:"tariff_version"`
+	TariffSource            pgtype.Text        `db:"tariff_source" json:"tariff_source"`
+	Tariff                  []byte             `db:"tariff" json:"tariff"`
+	ChargingPeriods         []byte             `db:"charging_periods" json:"charging_periods"`
+	PriceBreakdown          []byte             `db:"price_breakdown" json:"price_breakdown"`
+	RatingInput             []byte             `db:"rating_input" json:"rating_input"`
+	TotalEnergyWh           int64              `db:"total_energy_wh" json:"total_energy_wh"`
+	TotalTimeS              int64              `db:"total_time_s" json:"total_time_s"`
+	TotalChargingS          int64              `db:"total_charging_s" json:"total_charging_s"`
+	TotalParkingS           int64              `db:"total_parking_s" json:"total_parking_s"`
+	TotalCostExclVat        pgtype.Numeric     `db:"total_cost_excl_vat" json:"total_cost_excl_vat"`
+	TotalCostInclVat        pgtype.Numeric     `db:"total_cost_incl_vat" json:"total_cost_incl_vat"`
+	TotalFixedCostExclVat   pgtype.Numeric     `db:"total_fixed_cost_excl_vat" json:"total_fixed_cost_excl_vat"`
+	TotalFixedCostInclVat   pgtype.Numeric     `db:"total_fixed_cost_incl_vat" json:"total_fixed_cost_incl_vat"`
+	TotalEnergyCostExclVat  pgtype.Numeric     `db:"total_energy_cost_excl_vat" json:"total_energy_cost_excl_vat"`
+	TotalEnergyCostInclVat  pgtype.Numeric     `db:"total_energy_cost_incl_vat" json:"total_energy_cost_incl_vat"`
+	TotalTimeCostExclVat    pgtype.Numeric     `db:"total_time_cost_excl_vat" json:"total_time_cost_excl_vat"`
+	TotalTimeCostInclVat    pgtype.Numeric     `db:"total_time_cost_incl_vat" json:"total_time_cost_incl_vat"`
+	TotalParkingCostExclVat pgtype.Numeric     `db:"total_parking_cost_excl_vat" json:"total_parking_cost_excl_vat"`
+	TotalParkingCostInclVat pgtype.Numeric     `db:"total_parking_cost_incl_vat" json:"total_parking_cost_incl_vat"`
+	Unpriced                bool               `db:"unpriced" json:"unpriced"`
+	Remark                  pgtype.Text        `db:"remark" json:"remark"`
+	Correction              []byte             `db:"correction" json:"correction"`
+	CreatedAt               pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type Certificate struct {
@@ -479,6 +536,38 @@ type ResetRequest struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type Tariff struct {
+	ID             pgtype.UUID        `db:"id" json:"id"`
+	OrgID          pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef       string             `db:"party_ref" json:"party_ref"`
+	OcpiID         string             `db:"ocpi_id" json:"ocpi_id"`
+	Name           string             `db:"name" json:"name"`
+	CurrentVersion int32              `db:"current_version" json:"current_version"`
+	DeletedAt      pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type TariffVersion struct {
+	TariffID        pgtype.UUID        `db:"tariff_id" json:"tariff_id"`
+	Version         int32              `db:"version" json:"version"`
+	Currency        string             `db:"currency" json:"currency"`
+	Type            pgtype.Text        `db:"type" json:"type"`
+	TariffAltText   []byte             `db:"tariff_alt_text" json:"tariff_alt_text"`
+	TariffAltUrl    pgtype.Text        `db:"tariff_alt_url" json:"tariff_alt_url"`
+	MinPriceExclVat pgtype.Numeric     `db:"min_price_excl_vat" json:"min_price_excl_vat"`
+	MinPriceInclVat pgtype.Numeric     `db:"min_price_incl_vat" json:"min_price_incl_vat"`
+	MaxPriceExclVat pgtype.Numeric     `db:"max_price_excl_vat" json:"max_price_excl_vat"`
+	MaxPriceInclVat pgtype.Numeric     `db:"max_price_incl_vat" json:"max_price_incl_vat"`
+	StartDateTime   pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime     pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	Elements        []byte             `db:"elements" json:"elements"`
+	EnergyMix       []byte             `db:"energy_mix" json:"energy_mix"`
+	IdleDetection   []byte             `db:"idle_detection" json:"idle_detection"`
+	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	CreatedBy       string             `db:"created_by" json:"created_by"`
+}
+
 type Tenant struct {
 	OrgID               pgtype.UUID        `db:"org_id" json:"org_id"`
 	ParentID            pgtype.UUID        `db:"parent_id" json:"parent_id"`
@@ -518,29 +607,55 @@ type Token struct {
 	UpdatedAt    pgtype.Timestamp   `db:"updated_at" json:"updated_at"`
 	ExpiresAt    pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	OrgID        pgtype.UUID        `db:"org_id" json:"org_id"`
+	TokenGroupID pgtype.UUID        `db:"token_group_id" json:"token_group_id"`
+}
+
+type TokenGroup struct {
+	ID                pgtype.UUID        `db:"id" json:"id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	Name              string             `db:"name" json:"name"`
+	PrefixMatch       bool               `db:"prefix_match" json:"prefix_match"`
+	OverrideTariffRef pgtype.UUID        `db:"override_tariff_ref" json:"override_tariff_ref"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Version           int64              `db:"version" json:"version"`
 }
 
 type Transaction struct {
-	ID              string           `db:"id" json:"id"`
-	ChargeStationID string           `db:"charge_station_id" json:"charge_station_id"`
-	TokenUid        string           `db:"token_uid" json:"token_uid"`
-	TokenType       string           `db:"token_type" json:"token_type"`
-	MeterStart      pgtype.Int8      `db:"meter_start" json:"meter_start"`
-	MeterStop       pgtype.Int8      `db:"meter_stop" json:"meter_stop"`
-	StartTimestamp  pgtype.Timestamp `db:"start_timestamp" json:"start_timestamp"`
-	StopTimestamp   pgtype.Timestamp `db:"stop_timestamp" json:"stop_timestamp"`
-	StoppedReason   pgtype.Text      `db:"stopped_reason" json:"stopped_reason"`
-	UpdatedSeqNo    int32            `db:"updated_seq_no" json:"updated_seq_no"`
-	Offline         bool             `db:"offline" json:"offline"`
-	CreatedAt       pgtype.Timestamp `db:"created_at" json:"created_at"`
-	UpdatedAt       pgtype.Timestamp `db:"updated_at" json:"updated_at"`
-	LastCost        pgtype.Numeric   `db:"last_cost" json:"last_cost"`
-	EvseID          pgtype.Int4      `db:"evse_id" json:"evse_id"`
-	ConnectorID     pgtype.Int4      `db:"connector_id" json:"connector_id"`
-	EnergyWh        pgtype.Int8      `db:"energy_wh" json:"energy_wh"`
-	IDTokenGroup    pgtype.Text      `db:"id_token_group" json:"id_token_group"`
-	ReservationID   pgtype.Int4      `db:"reservation_id" json:"reservation_id"`
-	OrgID           pgtype.UUID      `db:"org_id" json:"org_id"`
+	ID              string             `db:"id" json:"id"`
+	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
+	TokenUid        string             `db:"token_uid" json:"token_uid"`
+	TokenType       string             `db:"token_type" json:"token_type"`
+	MeterStart      pgtype.Int8        `db:"meter_start" json:"meter_start"`
+	MeterStop       pgtype.Int8        `db:"meter_stop" json:"meter_stop"`
+	StartTimestamp  pgtype.Timestamp   `db:"start_timestamp" json:"start_timestamp"`
+	StopTimestamp   pgtype.Timestamp   `db:"stop_timestamp" json:"stop_timestamp"`
+	StoppedReason   pgtype.Text        `db:"stopped_reason" json:"stopped_reason"`
+	UpdatedSeqNo    int32              `db:"updated_seq_no" json:"updated_seq_no"`
+	Offline         bool               `db:"offline" json:"offline"`
+	CreatedAt       pgtype.Timestamp   `db:"created_at" json:"created_at"`
+	UpdatedAt       pgtype.Timestamp   `db:"updated_at" json:"updated_at"`
+	LastCost        pgtype.Numeric     `db:"last_cost" json:"last_cost"`
+	EvseID          pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID     pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	EnergyWh        pgtype.Int8        `db:"energy_wh" json:"energy_wh"`
+	IDTokenGroup    pgtype.Text        `db:"id_token_group" json:"id_token_group"`
+	ReservationID   pgtype.Int4        `db:"reservation_id" json:"reservation_id"`
+	OrgID           pgtype.UUID        `db:"org_id" json:"org_id"`
+	TariffID        pgtype.UUID        `db:"tariff_id" json:"tariff_id"`
+	TariffVersion   pgtype.Int4        `db:"tariff_version" json:"tariff_version"`
+	TariffSource    pgtype.Text        `db:"tariff_source" json:"tariff_source"`
+	IdleStartedAt   pgtype.Timestamptz `db:"idle_started_at" json:"idle_started_at"`
+	IdleS           pgtype.Int8        `db:"idle_s" json:"idle_s"`
+	ChargingS       pgtype.Int8        `db:"charging_s" json:"charging_s"`
+	AveragePowerW   pgtype.Numeric     `db:"average_power_w" json:"average_power_w"`
+	AnalysedAt      pgtype.Timestamptz `db:"analysed_at" json:"analysed_at"`
+	CostCurrency    pgtype.Text        `db:"cost_currency" json:"cost_currency"`
+	CostExclVat     pgtype.Numeric     `db:"cost_excl_vat" json:"cost_excl_vat"`
+	CostInclVat     pgtype.Numeric     `db:"cost_incl_vat" json:"cost_incl_vat"`
+	CostFinal       pgtype.Bool        `db:"cost_final" json:"cost_final"`
+	CostRatedAt     pgtype.Timestamptz `db:"cost_rated_at" json:"cost_rated_at"`
+	NoCdr           bool               `db:"no_cdr" json:"no_cdr"`
 }
 
 type TransactionMeterValue struct {

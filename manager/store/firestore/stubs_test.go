@@ -299,6 +299,109 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.CountInventory(ctx, "org001", store.InventoryStation, false)
 			return err
 		},
+		"CreateTariff": func() error {
+			return s.CreateTariff(ctx, &store.Tariff{}, &store.TariffVersion{})
+		},
+		"AddTariffVersion": func() error {
+			return s.AddTariffVersion(ctx, "tariff001", 1, &store.TariffVersion{})
+		},
+		"RenameTariff": func() error {
+			return s.RenameTariff(ctx, "tariff001", "name")
+		},
+		"LookupTariff": func() error {
+			_, err := s.LookupTariff(ctx, "tariff001")
+			return err
+		},
+		"LookupTariffByOcpiId": func() error {
+			_, err := s.LookupTariffByOcpiId(ctx, "party001", "tariff001")
+			return err
+		},
+		"LookupTariffVersion": func() error {
+			_, err := s.LookupTariffVersion(ctx, "tariff001", 1)
+			return err
+		},
+		"ListTariffs": func() error {
+			_, _, err := s.ListTariffs(ctx, store.TariffFilter{})
+			return err
+		},
+		"ListTariffVersions": func() error {
+			_, err := s.ListTariffVersions(ctx, "tariff001")
+			return err
+		},
+		"DeleteTariff": func() error {
+			return s.DeleteTariff(ctx, "tariff001")
+		},
+		"CreateTokenGroup": func() error {
+			return s.CreateTokenGroup(ctx, &store.TokenGroup{})
+		},
+		"UpdateTokenGroup": func() error {
+			return s.UpdateTokenGroup(ctx, &store.TokenGroup{})
+		},
+		"LookupTokenGroup": func() error {
+			_, err := s.LookupTokenGroup(ctx, "group001")
+			return err
+		},
+		"ListTokenGroups": func() error {
+			_, _, err := s.ListTokenGroups(ctx, []string{"org001"}, store.PageRequest{})
+			return err
+		},
+		"DeleteTokenGroup": func() error {
+			return s.DeleteTokenGroup(ctx, "group001")
+		},
+		"SetTokenGroup": func() error {
+			return s.SetTokenGroup(ctx, "org001", "token001", nil)
+		},
+		"ListTokenGroupMembers": func() error {
+			_, _, err := s.ListTokenGroupMembers(ctx, "group001", store.PageRequest{})
+			return err
+		},
+		"FindTokenGroupForUid": func() error {
+			_, err := s.FindTokenGroupForUid(ctx, "org001", "token001")
+			return err
+		},
+		"SetTransactionTariff": func() error {
+			return s.SetTransactionTariff(ctx, "cs001", "tx001", nil, nil, "none")
+		},
+		"SetTransactionAnalysis": func() error {
+			return s.SetTransactionAnalysis(ctx, "cs001", "tx001", store.TransactionAnalysis{AnalysedAt: time.Now()})
+		},
+		"SetTransactionCost": func() error {
+			return s.SetTransactionCost(ctx, "cs001", "tx001", store.TransactionCost{Currency: "EUR", RatedAt: time.Now()})
+		},
+		"CreateCdr": func() error {
+			return s.CreateCdr(ctx, &store.Cdr{})
+		},
+		"LookupCdr": func() error {
+			_, err := s.LookupCdr(ctx, "cdr001")
+			return err
+		},
+		"LookupCdrByOcpiId": func() error {
+			_, err := s.LookupCdrByOcpiId(ctx, "cdr001")
+			return err
+		},
+		"ListCdrs": func() error {
+			_, _, err := s.ListCdrs(ctx, store.CdrFilter{OrgIds: []string{"org001"}})
+			return err
+		},
+		"ListCdrsForTransaction": func() error {
+			_, err := s.ListCdrsForTransaction(ctx, "cs001", "tx001")
+			return err
+		},
+		"CreateCdrCorrection": func() error {
+			return s.CreateCdrCorrection(ctx, &store.Cdr{}, nil)
+		},
+		"ListEndedTransactionsWithoutCdr": func() error {
+			_, err := s.ListEndedTransactionsWithoutCdr(ctx, time.Now(), 0, 10)
+			return err
+		},
+		"SummarizeCdrs": func() error {
+			_, err := s.SummarizeCdrs(ctx, store.CdrFilter{OrgIds: []string{"org001"}})
+			return err
+		},
+		"QueryTransactions": func() error {
+			_, _, err := s.QueryTransactions(ctx, store.TransactionQuery{OrgIds: []string{"org001"}})
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

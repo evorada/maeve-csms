@@ -62,12 +62,14 @@ func TestUnlockConnectorResultIsRouted(t *testing.T) {
 		engine,
 		&tenancy.Resolver{Stations: engine},
 		nil,
-		&fakeTariffService{},
 		&fakeCertValidationService{},
 		&fakeChargeStationCertProvider{},
 		&fakeContractCertProvider{},
 		5*time.Minute,
 		schemas.OcppSchemas,
+		nil,
+		nil,
+		nil,
 		nil,
 	)
 

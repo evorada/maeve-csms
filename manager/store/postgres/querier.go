@@ -13,6 +13,10 @@ import (
 type Querier interface {
 	AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error)
 	AddMeterValues(ctx context.Context, arg AddMeterValuesParams) error
+	// A tariff moves to a new version only when it still has the version that the caller
+	// saw and is not deleted: no row is changed otherwise. The row stays locked until the
+	// transaction ends, so that two new versions of one tariff are made one after the other.
+	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
 	ClaimUnpublishedOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	// The approved station becomes active with the auth details of its approval; its pending
@@ -30,17 +34,31 @@ type Querier interface {
 	CountInventoryStations(ctx context.Context, arg CountInventoryStationsParams) (int64, error)
 	CountInventoryTokens(ctx context.Context, arg CountInventoryTokensParams) (int64, error)
 	CountMeterValues(ctx context.Context, arg CountMeterValuesParams) (int64, error)
+	// The records that refer to a tariff: the connectors that use it as their tariff or as
+	// their ad hoc tariff, the locations that have it as their default tariff, the token
+	// groups that have it as their override tariff, and the tenant of the org of the tariff
+	// when its config names the tariff as its default tariff (default_tariff_ref, the id of
+	// the tariff in any case).
+	CountTariffReferences(ctx context.Context, tariffID pgtype.UUID) (CountTariffReferencesRow, error)
 	CountTransactionsFiltered(ctx context.Context, arg CountTransactionsFilteredParams) (int64, error)
 	// A connector belongs to the org of its EVSE. Returns no row when there is no such EVSE.
 	CreateAssetConnector(ctx context.Context, arg CreateAssetConnectorParams) (AssetConnector, error)
 	CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams) (AssetEvse, error)
 	CreateAssetLocation(ctx context.Context, arg CreateAssetLocationParams) (AssetLocation, error)
+	// A CDR is inserted and never changed (a trigger refuses every update). An insert that
+	// would repeat a unique key (the id, the OCPI id, the revision and financial type of the
+	// transaction, the credit CDR of a CDR) inserts nothing and returns no row, instead of
+	// raising a unique violation that would abort an enclosing database transaction.
+	CreateCdr(ctx context.Context, arg CreateCdrParams) (Cdr, error)
 	CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOrUpdateDisplayMessageParams) error
 	// A station that was registered at the same moment is left as it is (no row).
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
 	// The reservation belongs to the org of its charge station, or to the legacy org when
 	// the charge station is not registered.
 	CreateReservation(ctx context.Context, arg CreateReservationParams) error
+	CreateTariff(ctx context.Context, arg CreateTariffParams) (Tariff, error)
+	CreateTariffVersion(ctx context.Context, arg CreateTariffVersionParams) (TariffVersion, error)
+	CreateTokenGroup(ctx context.Context, arg CreateTokenGroupParams) (TokenGroup, error)
 	// CreateTransaction returns no row when the transaction already exists, instead of
 	// raising a unique violation that would abort an enclosing database transaction.
 	// The transaction belongs to the org of its charge station, or to the legacy org when
@@ -82,12 +100,21 @@ type Querier interface {
 	DeleteTenantHostnames(ctx context.Context, orgID pgtype.UUID) error
 	DeleteToken(ctx context.Context, arg DeleteTokenParams) error
 	DeleteTokenForOrg(ctx context.Context, arg DeleteTokenForOrgParams) error
+	// The tokens of the group leave it (ON DELETE SET NULL).
+	DeleteTokenGroup(ctx context.Context, id pgtype.UUID) error
 	DeleteUnlockConnectorRequest(ctx context.Context, chargeStationID string) error
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
 	ExpireReservations(ctx context.Context) (int64, error)
 	FindActiveTransaction(ctx context.Context, chargeStationID string) (Transaction, error)
+	// The group of the token of the org with exactly the UID.
+	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
+	// The group with prefix_match that has the token with the longest UID that the presented
+	// UID starts with, ignoring case. The UID of the token is matched as plain text: %, _ and
+	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
+	// the order of their bytes on every server.
+	FindPrefixTokenGroup(ctx context.Context, arg FindPrefixTokenGroupParams) (TokenGroup, error)
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
@@ -96,6 +123,8 @@ type Querier interface {
 	GetAssetEvseByOcpp(ctx context.Context, arg GetAssetEvseByOcppParams) (AssetEvse, error)
 	GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLocation, error)
 	GetAssetLocationByOcpiId(ctx context.Context, arg GetAssetLocationByOcpiIdParams) (AssetLocation, error)
+	GetCdr(ctx context.Context, id pgtype.UUID) (Cdr, error)
+	GetCdrByOcpiId(ctx context.Context, ocpiID string) (Cdr, error)
 	GetCertificate(ctx context.Context, certificateHash string) (Certificate, error)
 	// Auth
 	GetChargeStationAuth(ctx context.Context, chargeStationID string) (ChargeStation, error)
@@ -145,6 +174,10 @@ type Querier interface {
 	GetReservation(ctx context.Context, reservationID int32) (Reservation, error)
 	GetReservationByConnector(ctx context.Context, arg GetReservationByConnectorParams) (Reservation, error)
 	GetResetRequest(ctx context.Context, chargeStationID string) (ResetRequest, error)
+	// The tariff reads return the tariff with its current version.
+	GetTariff(ctx context.Context, id pgtype.UUID) (GetTariffRow, error)
+	GetTariffByOcpiId(ctx context.Context, arg GetTariffByOcpiIdParams) (GetTariffByOcpiIdRow, error)
+	GetTariffVersion(ctx context.Context, arg GetTariffVersionParams) (TariffVersion, error)
 	// The path column is an ltree, which sqlc cannot type: it is always read as text and
 	// written through a text cast. The hostnames of a tenant are read with the tenant, in
 	// the same statement.
@@ -154,6 +187,7 @@ type Querier interface {
 	GetTenantIdentityForUpdate(ctx context.Context, orgID pgtype.UUID) (GetTenantIdentityForUpdateRow, error)
 	GetTokenAnyOrg(ctx context.Context, uid string) (Token, error)
 	GetTokenForOrg(ctx context.Context, arg GetTokenForOrgParams) (Token, error)
+	GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup, error)
 	// Transactions are identified by (charge_station_id, id): ids are only unique per station.
 	GetTransaction(ctx context.Context, arg GetTransactionParams) (Transaction, error)
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
@@ -171,6 +205,15 @@ type Querier interface {
 	ListAssetEvsesByStation(ctx context.Context, stationKey string) ([]AssetEvse, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it.
 	ListAssetLocations(ctx context.Context, arg ListAssetLocationsParams) ([]AssetLocation, error)
+	// A page of the CDRs of the orgs, by the start of the session and the id: the page after
+	// the CDR with after_start and after_id. The issuer is given in capital letters, as it is
+	// stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
+	// pattern, in which the store escapes %, _ and \. The period is one of the start of the
+	// session, or with by_created of the time at which the CDR was stored.
+	ListCdrs(ctx context.Context, arg ListCdrsParams) ([]Cdr, error)
+	// The CDRs of a transaction: by revision, the debit CDR of a revision before its credit
+	// CDR.
+	ListCdrsForTransaction(ctx context.Context, arg ListCdrsForTransactionParams) ([]Cdr, error)
 	ListCertificates(ctx context.Context) ([]Certificate, error)
 	ListChargeStationCertificateDeletions(ctx context.Context, arg ListChargeStationCertificateDeletionsParams) ([]ChargeStationCertificateDeletion, error)
 	ListChargeStationCertificateQueries(ctx context.Context, arg ListChargeStationCertificateQueriesParams) ([]ChargeStationCertificateQuery, error)
@@ -192,6 +235,10 @@ type Querier interface {
 	ListDisplayMessagesByPriority(ctx context.Context, arg ListDisplayMessagesByPriorityParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByState(ctx context.Context, arg ListDisplayMessagesByStateParams) ([]DisplayMessage, error)
 	ListDisplayMessagesByStateAndPriority(ctx context.Context, arg ListDisplayMessagesByStateAndPriorityParams) ([]DisplayMessage, error)
+	// The ended transactions that have no CDR and get one, the one that ended first first: a
+	// transaction that is marked no_cdr (it had ended before CDRs were made) is left out. The
+	// ids are ordered by their bytes, which is the same on every server.
+	ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListEndedTransactionsWithoutCdrParams) ([]Transaction, error)
 	ListExpiredQueuedCommands(ctx context.Context, arg ListExpiredQueuedCommandsParams) ([]Command, error)
 	ListFirmwareUpdateRequests(ctx context.Context, arg ListFirmwareUpdateRequestsParams) ([]FirmwareUpdateRequest, error)
 	// The id of a connector is its subject key (store.ConnectorSubjectKey): the station key
@@ -217,13 +264,22 @@ type Querier interface {
 	ListRemoteStartTransactionRequests(ctx context.Context, arg ListRemoteStartTransactionRequestsParams) ([]RemoteStartTransactionRequest, error)
 	ListRemoteStopTransactionRequests(ctx context.Context, arg ListRemoteStopTransactionRequestsParams) ([]RemoteStopTransactionRequest, error)
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
+	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
+	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
+	// of the current version.
+	ListTariffs(ctx context.Context, arg ListTariffsParams) ([]ListTariffsRow, error)
 	ListTenants(ctx context.Context, arg ListTenantsParams) ([]ListTenantsRow, error)
+	// The tokens of a group in the order in which they were stored.
+	ListTokenGroupMembers(ctx context.Context, arg ListTokenGroupMembersParams) ([]Token, error)
+	ListTokenGroups(ctx context.Context, arg ListTokenGroupsParams) ([]TokenGroup, error)
 	ListTokens(ctx context.Context, arg ListTokensParams) ([]Token, error)
 	ListTokensForOrgs(ctx context.Context, arg ListTokensForOrgsParams) ([]Token, error)
 	ListTransactions(ctx context.Context) ([]Transaction, error)
 	// The transactions of a charge station, of the given orgs: no org is every org.
 	ListTransactionsFiltered(ctx context.Context, arg ListTransactionsFilteredParams) ([]Transaction, error)
 	ListVariableMonitoring(ctx context.Context, arg ListVariableMonitoringParams) ([]VariableMonitoring, error)
+	// The default tariff of a location, with the row locked until the transaction ends.
+	LockAssetLocationDefaultTariff(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	// A charge station that moves to another org, with its EVSEs, their connectors, its
 	// charging profiles and maybe its location. The station row is locked first, so that
 	// transfers of one station happen one after the other.
@@ -256,6 +312,16 @@ type Querier interface {
 	// The optional filters are nullable parameters: NULL means "no filter". No org is every
 	// org.
 	QueryMeterValues(ctx context.Context, arg QueryMeterValuesParams) ([]MeterValue, error)
+	// A page of the transactions of the orgs, of every charge station: the transaction that
+	// started last first, then by charge station and id (by their bytes, the last first). The
+	// page after the transaction with after_start, after_station and after_id, or the first
+	// page.
+	//
+	// location_id is the location of the EVSE of the transaction in the asset model, when
+	// that EVSE belongs to the org of the transaction (the EVSE id of an OCPP 1.6 transaction
+	// is its connector id). cdr_id is the debit CDR of the transaction that stands: its
+	// newest debit CDR, unless a credit CDR takes that one back.
+	QueryTransactions(ctx context.Context, arg QueryTransactionsParams) ([]QueryTransactionsRow, error)
 	// Like the other connectivity statements, it decides in its WHERE clause whether the
 	// event still applies, so that the events of one station that several manager replicas
 	// handle at the same time cannot interleave between a read and a write.
@@ -264,6 +330,8 @@ type Querier interface {
 	RedactCommandPayload(ctx context.Context, arg RedactCommandPayloadParams) error
 	RejectPendingChargeStation(ctx context.Context, arg RejectPendingChargeStationParams) error
 	RemoveStationEvses(ctx context.Context, stationKey string) error
+	// A deleted tariff takes no new name: no row is changed.
+	RenameTariff(ctx context.Context, arg RenameTariffParams) (int64, error)
 	SetCertificate(ctx context.Context, arg SetCertificateParams) (Certificate, error)
 	// SetChargeStationAuth without an org (NULL) registers a new charge station in the
 	// legacy org and leaves the org of a charge station that is already there as it is.
@@ -291,16 +359,35 @@ type Querier interface {
 	SetResetRequest(ctx context.Context, arg SetResetRequestParams) (ResetRequest, error)
 	SetStationLocation(ctx context.Context, arg SetStationLocationParams) (int64, error)
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
+	// The tokens of the org with the UID, of every party, go into the group (NULL: into no
+	// group). No row is changed when the group is not a group of the org.
+	SetTokenGroup(ctx context.Context, arg SetTokenGroupParams) (int64, error)
+	// The analysis of an ended transaction. An earlier analysis is replaced. The average
+	// power is rounded to the one decimal that the column keeps.
+	SetTransactionAnalysis(ctx context.Context, arg SetTransactionAnalysisParams) (int64, error)
+	// The cost of a transaction, with its amount with VAT in last_cost as well. An earlier
+	// cost is replaced, but a final cost only by another final cost: no row is changed when
+	// the transaction has its final cost and the new cost is not final.
+	SetTransactionCost(ctx context.Context, arg SetTransactionCostParams) (int64, error)
+	// The tariff of a transaction is set once: no row is changed when the transaction has a
+	// tariff source already.
+	SetTransactionTariff(ctx context.Context, arg SetTransactionTariffParams) (int64, error)
 	// Unlock Connector Request
 	SetUnlockConnectorRequest(ctx context.Context, arg SetUnlockConnectorRequestParams) (UnlockConnectorRequest, error)
+	SoftDeleteTariff(ctx context.Context, id pgtype.UUID) error
 	// StoreMeterValue stores a meter value for the org that owns it: the org of its
 	// transaction when the transaction is known, else the org of its charge station, else
 	// the legacy org (a charge station that is not registered).
 	StoreMeterValue(ctx context.Context, arg StoreMeterValueParams) error
+	// The sums of the CDRs that the filters of ListCdrs select, for each issuer of tokens and
+	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
+	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
+	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another
-	// station is at it: no row is changed otherwise.
+	// station is at it: no row is changed otherwise. It loses its default tariff, which
+	// belongs to the old org.
 	TransferLocation(ctx context.Context, arg TransferLocationParams) (int64, error)
 	// Tariffs belong to an org: the connectors of a station that moves to another org lose
 	// theirs.
@@ -324,6 +411,9 @@ type Querier interface {
 	// The entitlement and config documents are only replaced by a document of the same or
 	// a newer version. The status, the slug and the org key are never changed here.
 	UpdateTenant(ctx context.Context, arg UpdateTenantParams) error
+	// An update that names a version that is not stored returns no row: the group does not
+	// exist, or it was changed since the caller read it.
+	UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupParams) (TokenGroup, error)
 	UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (Transaction, error)
 	UpdateTransactionDetails(ctx context.Context, arg UpdateTransactionDetailsParams) (int64, error)
 	UpsertChargeStationStatus(ctx context.Context, arg UpsertChargeStationStatusParams) error

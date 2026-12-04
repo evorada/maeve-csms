@@ -1,0 +1,552 @@
+paths:
+  /token-groups:
+    get:
+      summary: List token groups
+      description: |
+        Lists the token groups of the orgs that the caller may reach, ordered by id, one page at
+        a time. `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+      operationId: listTokenGroups
+      x-permission: cpms.token.read
+      parameters:
+      - name: limit
+        in: query
+        description: Maximum number of token groups to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroupPage'
+        '400':
+          description: The limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    post:
+      summary: Create a token group
+      description: |
+        Creates a token group of the org in `orgId`, or of the org of the caller when there is
+        none. A token group is a set of tokens that an org charges with a tariff of its own
+        (`overrideTariffRef`), whatever the tariff of the connector. With `prefixMatch` the
+        UIDs of its tokens are prefixes: every presented UID that starts with one of them, in
+        any case, belongs to the group. It is not the group that the issuer of a token gives it
+        (`groupId` of a token).
+      operationId: createTokenGroup
+      x-permission: cpms.token.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroupInput'
+      responses:
+        '201':
+          description: The token group
+          headers:
+            Location:
+              description: Where the token group can be read
+              schema:
+                type: string
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroup'
+        '400':
+          description: The body cannot be read, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: The org already has a token group with the name (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: Fields of the token group break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /token-groups/{groupId}:
+    get:
+      summary: Read a token group
+      description: |
+        The token group, without its tokens.
+      operationId: getTokenGroup
+      x-permission: cpms.token.read
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The token group
+          headers:
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroup'
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    put:
+      summary: Change a token group
+      description: |
+        Replaces the name, the prefix match and the override tariff of the token group with the
+        body; `orgId`, when given, must be the org of the group. Its tokens stay in it. With
+        `If-Match` the group is only changed while it has that version.
+      operationId: updateTokenGroup
+      x-permission: cpms.token.write
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-Match
+        in: header
+        description: The version that the token group must have, as `"<version>"` (the `ETag` of a read)
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroupInput'
+      responses:
+        '200':
+          description: The token group
+          headers:
+            ETag:
+              description: The version of the token group, as `"<version>"`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TokenGroup'
+        '400':
+          description: The body or `If-Match` cannot be read, or the group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: Another token group of the org has the name (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '412':
+          description: The token group does not have the version in `If-Match` (error `version_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: Fields of the token group break a rule
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    delete:
+      summary: Delete a token group
+      description: |
+        Deletes the token group. Its tokens stay as they are and are in no group afterwards.
+      operationId: deleteTokenGroup
+      x-permission: cpms.token.write
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: The token group is deleted
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /token-groups/{groupId}/members:
+    get:
+      summary: List the tokens of a token group
+      description: |
+        Lists the tokens that are in the token group, the token that was stored first first, one
+        page at a time. `nextCursor` is the `cursor` of the next page, and `null` after the last
+        page.
+      operationId: listTokenGroupMembers
+      x-permission: cpms.token.read
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        description: Maximum number of tokens to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of tokens
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/TokenPage'
+        '400':
+          description: The group id is not a UUID, the limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /token-groups/{groupId}/members/{tokenUid}:
+    put:
+      summary: Put a token into a token group
+      description: |
+        Puts the tokens of the org of the group with the UID into the group: the token of every
+        party of the org that has the UID. A token is in one group at most: a token of another
+        group moves to this one.
+      operationId: addTokenGroupMember
+      x-permission: cpms.token.write
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tokenUid
+        in: path
+        description: The UID of the token
+        required: true
+        schema:
+          type: string
+          maxLength: 36
+      responses:
+        '204':
+          description: The token is in the group
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group, or the org of the group has no token with the UID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    delete:
+      summary: Take a token out of a token group
+      description: |
+        Takes the tokens of the org of the group with the UID out of the group. They are in no
+        group afterwards.
+      operationId: removeTokenGroupMember
+      x-permission: cpms.token.write
+      parameters:
+      - name: groupId
+        in: path
+        description: The id of the token group
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: tokenUid
+        in: path
+        description: The UID of the token
+        required: true
+        schema:
+          type: string
+          maxLength: 36
+      responses:
+        '204':
+          description: The token is not in the group any more
+        '400':
+          description: The group id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown token group, or a token that is not in the group
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep token groups
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

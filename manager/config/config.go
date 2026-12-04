@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/subnova/slog-exporter/slogtrace"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
@@ -23,12 +24,15 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/firestore"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	mqtt2 "github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
@@ -72,8 +76,15 @@ type Config struct {
 	ContractCertValidationService    services.CertificateValidationService
 	ContractCertProviderService      services.ContractCertificateProvider
 	ChargeStationCertProviderService services.ChargeStationCertificateProvider
-	TariffService                    services.TariffService
-	OcpiApi                          ocpi.Api
+	// Sessions works out what the transactions cost and stores it with them.
+	Sessions *sessions.Service
+	// CdrGenerator makes the CDR of a transaction when it has ended, and corrects the
+	// CDRs for the API. It is nil when the storage has no CDR store (Firestore).
+	CdrGenerator *cdrs.Generator
+	// CdrSweeper makes the CDRs of the ended transactions that have none. It is nil when
+	// CdrGenerator is.
+	CdrSweeper *cdrs.Sweeper
+	OcpiApi    ocpi.Api
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -343,6 +354,21 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
+	if err != nil {
+		return nil, err
+	}
+
+	tariffSettings, err := parseTariffServiceConfig(&cfg.TariffService)
+	if err != nil {
+		return nil, err
+	}
+
+	cdrSettings, err := parseCdrConfig(&cfg.Cdr, &cfg.TariffService)
+	if err != nil {
+		return nil, err
+	}
+
 	c.AuthVerifier, err = getAuthVerifier(ctx, &cfg.Api.Auth, c.DefaultOrgId)
 	if err != nil {
 		return nil, err
@@ -414,11 +440,6 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
-	c.TariffService, err = getTariffService(&cfg.TariffService)
-	if err != nil {
-		return nil, err
-	}
-
 	if cfg.usesNats() {
 		natsConn, err = getNatsConn(cfg.Nats)
 		if err != nil {
@@ -457,6 +478,38 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		c.Connectivity.OnConnected = c.CommandDispatcher
 	}
 
+	// a new transaction is charged with the tariff that applies where and for whom it
+	// starts. The fallback price of the tariff service, when there is one, is what a
+	// session without a tariff costs.
+	tariffSelector := &tariffs.Selector{
+		Assets:   c.Storage,
+		Registry: c.Storage,
+		Tariffs:  c.Storage,
+		Groups:   c.Storage,
+		Tokens:   c.Storage,
+		Tenants:  c.TenantConfig,
+		Fallback: tariffSettings.fallback != nil,
+	}
+	// a transaction that ends is analysed: how long it charged and how long it was idle
+	analyzer := &rating.Analyzer{
+		Transactions: c.Storage,
+		MeterValues:  c.Storage,
+		Assets:       c.Storage,
+		Registry:     c.Storage,
+		Tariffs:      c.Storage,
+		Defaults:     idleSettings,
+		Clock:        clock.RealClock{},
+	}
+	// a transaction is rated with its tariff: its cost so far while it runs, its final
+	// cost when it ends
+	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
+	// a transaction whose final cost was worked out gets its CDR, and a job makes the CDRs
+	// that are missing; the same generator corrects a CDR when the API asks for it
+	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver, c.TenantConfig)
+	if c.CdrGenerator != nil {
+		c.Sessions.Cdrs = c.CdrGenerator
+	}
+
 	if cfg.Ocpp.Ocpp16Enabled {
 		c.Ocpp16Handler = ocpp16.NewRouter(c.MsgEmitter,
 			clock.RealClock{},
@@ -470,7 +523,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			heartbeatInterval,
 			schemas.OcppSchemas,
 			commandObserver(c.CommandDispatcher),
-			commandTracker(c.CommandTracker))
+			commandTracker(c.CommandTracker),
+			tariffSelector,
+			analyzer,
+			c.Sessions)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
 		c.Ocpp201Handler = ocpp201.NewRouter(c.MsgEmitter,
@@ -478,13 +534,15 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.Storage,
 			c.TenantResolver,
 			c.TenantConfig,
-			c.TariffService,
 			c.ContractCertValidationService,
 			c.ChargeStationCertProviderService,
 			c.ContractCertProviderService,
 			heartbeatInterval,
 			schemas.OcppSchemas,
-			commandObserver(c.CommandDispatcher))
+			commandObserver(c.CommandDispatcher),
+			tariffSelector,
+			analyzer,
+			c.Sessions)
 	}
 
 	if cfg.Ocpi != nil {
@@ -821,15 +879,23 @@ func getLocalSource(cfg *LocalSourceConfig) (source services.LocalSource, err er
 	return
 }
 
-func getTariffService(cfg *TariffServiceConfig) (tariffService services.TariffService, err error) {
-	switch cfg.Type {
-	case "kwh":
-		tariffService = services.BasicKwhTariffService{}
-	default:
-		return nil, fmt.Errorf("unknown tariff service type: %s", cfg.Type)
+// getSessionService creates what rates the transactions of the storage: with the tariff
+// version that a transaction was given when it started or, for a transaction without a
+// tariff, with the fallback price of [tariff_service] when there is one.
+func getSessionService(settings tariffServiceSettings, engine store.Engine, analyzer *rating.Analyzer) *sessions.Service {
+	return &sessions.Service{
+		Rater:        rating.Rater{Rounding: settings.rounding},
+		Analyzer:     analyzer,
+		Transactions: engine,
+		MeterValues:  engine,
+		Tariffs:      engine,
+		Assets:       engine,
+		Registry:     engine,
+		Tx:           engine,
+		Clock:        clock.RealClock{},
+		Fallback:     settings.fallback,
+		RunningEvery: settings.runningCostInterval,
 	}
-
-	return
 }
 
 // getNatsConn opens the connection to NATS that [nats] describes.

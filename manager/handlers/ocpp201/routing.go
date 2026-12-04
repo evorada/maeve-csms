@@ -10,27 +10,35 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"k8s.io/utils/clock"
 )
 
 // NewRouter returns the handler of the OCPP 2.0.1 messages. observer (may be nil) sees
-// every CallResult and CallError first.
+// every CallResult and CallError first. tariffSelector (may be nil) selects the tariff
+// that a new transaction is charged with. analyzer (may be nil) works out the idle time
+// of a transaction that ends. sessionService (may be nil) works out what a transaction
+// costs.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
 	orgResolver tenancy.StationOrgResolver,
 	tenantConfig *tenancy.ConfigProvider,
-	tariffService services.TariffService,
 	certValidationService services.CertificateValidationService,
 	chargeStationCertProvider services.ChargeStationCertificateProvider,
 	contractCertProvider services.ContractCertificateProvider,
 	heartbeatInterval time.Duration,
 	schemaFS fs.FS,
-	observer handlers.CallOutcomeObserver) transport.MessageHandler {
+	observer handlers.CallOutcomeObserver,
+	tariffSelector *tariffs.Selector,
+	analyzer *rating.Analyzer,
+	sessionService *sessions.Service) transport.MessageHandler {
 
 	return &handlers.Router{
 		Emitter:     emitter,
@@ -225,7 +233,11 @@ func NewRouter(emitter transport.Emitter,
 						OrgResolver: orgResolver,
 						Registry:    engine,
 					},
-					TariffService: tariffService,
+					Sessions:       sessionService,
+					TariffSelector: tariffSelector,
+					OrgResolver:    orgResolver,
+					Clock:          clk,
+					Analyzer:       analyzer,
 				},
 			},
 		},

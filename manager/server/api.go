@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/cors"
 	"github.com/thoughtworks/maeve-csms/manager/api"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
@@ -38,6 +39,9 @@ type ApiDeps struct {
 	// Commands queues the commands that callers send to the charge stations. Without it
 	// (a storage engine that does not keep commands) the command operations answer 501.
 	Commands *commands.Service
+	// Cdrs corrects the CDRs. Without it (a storage engine that does not keep CDRs) the
+	// CDR operations answer 501.
+	Cdrs *cdrs.Generator
 }
 
 // apiBasePath is where the API is mounted.
@@ -60,7 +64,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	}
 
 	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
-		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands))
+		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs))
 	if err != nil {
 		panic(err)
 	}

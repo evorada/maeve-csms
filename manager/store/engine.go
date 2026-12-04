@@ -42,4 +42,7 @@ type Engine interface {
 	AssetStore
 	ChargeStationRegistryStore
 	InventoryStore
+	TariffStore
+	TokenGroupStore
+	CdrStore
 }

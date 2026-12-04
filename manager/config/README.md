@@ -77,6 +77,8 @@ Configuration is defined in TOML.
 | commands      | remote_start_window         | string | How long after an OCPP 1.6 charge station accepted a remote start the transaction it began is waited for, e.g. "5m" (the default). The transaction that the station starts for the idTag (and the connector, when the command names one) is linked in the `progress` of the command (`transaction_started`); after the window the progress is `no_transaction`. Each change of the progress emits `command.progress` |
 | commands      | remote_stop_window          | string | How long after an OCPP 1.6 charge station accepted a remote stop the end of the transaction is waited for, e.g. "2m" (the default): `transaction_stopped` with the stop reason, else `stop_not_confirmed` |
 | commands      | availability_window         | string | How long after an OCPP 1.6 charge station accepted a change of availability the connector status it asks for is waited for, e.g. "2m" (the default): `applied` once the station reports it, else `not_applied`. A change that the station scheduled (it waits for the running transaction to end) has no window |
+| cdr           | finalize_delay              | string | How long after its end a transaction gets its CDR, e.g. "0s" (the default): the CDR is made when the transaction ends. With a delay, e.g. "15m", the CDR is made by the job `cdr-sweep` once the transaction has ended for longer than that, with the meter values that came in until then (a charge station that was offline sends them late). See [the CDR of a transaction](#the-cdr-of-a-transaction). No CDRs are made with Firestore storage |
+| cdr           | sweep_interval              | string | Pause between two runs of the job `cdr-sweep`, which makes the CDRs of the ended transactions that have none, e.g. "1m" (the default). It is also the time after which a transaction whose CDR could not be made is tried again first |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -113,8 +115,8 @@ exist (`404`). In "dev" mode with `mode = "multi"` set `[api.auth.dev] org_id` t
 default org is not a tenant, so the dev caller would reach nothing.
 
 While the platform has suspended a tenant (`mode = "multi"`), the operations that create or change what the
-tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write` or `cpms.tariff.write`
-that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
+tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write` or
+`cpms.cdr.write` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
 charge stations (`cpms.connector.command`) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
@@ -145,7 +147,8 @@ the platform called, within `[tenancy] cache_ttl` on any other instance, and for
 | `default_security_profile` | A charge station that is registered through the API without `securityProfile`: `SP1`, `SP2` or `SP3` (stored as `0`, `1`, `2`). A `securityProfile` in the request always wins | `SP2` (TLS with basic auth) |
 | `accepted_cert_org_names`  | The organisation names (`O`) that the gateway accepts in the client certificate of a charge station of the tenant (OCPP security profile 3, `securityProfile` `2`), instead of its `--org-name`. The first name is the organization of the client certificates that the admin pages issue | empty: the organisation is not checked |
 | `heartbeat_interval_s`     | The interval in the answer to a BootNotification of a charge station of the tenant, 60 to 86400 seconds | `[ocpp] heartbeat_interval` |
-| `default_tariff_ref`       | Stored for the tariffs; not applied yet | none |
+| `default_tariff_ref`       | The id of the tariff that a transaction of the tenant is charged with when no other tariff is found for it (see [the tariff of a transaction](#the-tariff-of-a-transaction)) | none |
+| `adhoc_emsp_parties`       | The parties that issue the tokens of ad hoc payment, each as country code, `*` and party id (`XX*PAY`), at most 50. A transaction with a token of one of these parties is an ad hoc session, like one with a token of the type `AD_HOC_USER` | empty |
 | `onboarding_mode`          | A charge station that connects to a host of the tenant without being registered: `pending_approval` admits it as a pending station that cannot charge until it is approved, `preregistered_only` refuses it (as before there was onboarding) | `pending_approval` |
 | `onboarding_open_sp1`      | With `pending_approval`: such a station may connect without TLS and without a password (OCPP security profile 1) | `true` |
 | `onboarding_password_sha256` | With `pending_approval`: the base64 encoded SHA-256 hash of the onboarding password, with which such a station may connect (any username, with or without TLS) | none |
@@ -362,8 +365,8 @@ ensure_stream = true  # local development only
 The manager runs its periodic work as named jobs: `sync-settings`, `sync-certificates`
 and `sync-triggers` (send what is pending to the charge stations, every `sync_interval`),
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
-(when the relay is enabled), `outbox-purge`, `commands-sweep` and `commands-purge` (these
-three not with Firestore storage). A job runs
+(when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
+`cdr-sweep` (these four not with Firestore storage). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -495,12 +498,415 @@ There is no additional configuration for the default charge station certificate 
 
 ### Tariff service
 
-There is a single tariff service implementation:
-* [`kwh`](#kwh-tariff-service) - calculates the tariff based on the energy consumed
+The tariff service works out what a transaction costs. There is a single implementation:
+* [`ocpi`](#ocpi-tariff-service) - rates a transaction with the OCPI tariff that was chosen for it when it started
 
-#### kWh tariff service
+The type `kwh`, which charged every transaction 0.55 per kWh, is gone: a configuration that names it is refused
+when the manager starts. Set `fallback_energy_price_per_kwh = "0.55"` to go on charging the transactions without
+a tariff that price.
 
-There is no additional configuration for the kWh tariff service.
+#### OCPI tariff service
+
+| Key                             | Description | Default |
+|---------------------------------|-------------|---------|
+| `fallback_energy_price_per_kwh` | The price per kWh, without VAT, of a transaction that has no tariff, as a decimal number in a string with at most 4 decimals. Empty: such a transaction has no price | `""` |
+| `fallback_currency`             | The currency of that price (ISO 4217, three capital letters) | `"EUR"` |
+| `rounding_scale`                | The number of decimals of the amounts of a price, 0 to 4 | `2` |
+| `rounding_mode`                 | What happens to a half: `"half_up"` (away from zero) or `"half_even"` (to the even neighbour) | `"half_up"` |
+| `running_cost_interval`         | The least time between two ratings of a transaction that runs. `"0s"` rates with every meter values message | `"60s"` |
+
+```toml
+[tariff_service]
+type = "ocpi"
+fallback_energy_price_per_kwh = "0.55"
+fallback_currency = "EUR"
+rounding_scale = 2
+rounding_mode = "half_up"
+running_cost_interval = "60s"
+```
+
+How a transaction gets its tariff, how it is rated and how its idle time is told are described below; the
+settings of [the idle time of a transaction](#the-idle-time-of-a-transaction) are in
+`[tariff_service.idle_detection]`.
+
+#### The tariff of a transaction
+
+When a transaction starts, the manager chooses the tariff that it is charged with and stores the version of
+that tariff with the transaction (`tariff_id`, `tariff_version` and `tariff_source`; the `session.started`
+event of an OCPP 1.6 transaction has them too). The tariff is the first of these that is a tariff of the org
+of the transaction, is not deleted and is valid at the start of the transaction (the `start_date_time` and
+`end_date_time` of its current version):
+
+| Order | Tariff | `tariff_source` |
+|-------|--------|-----------------|
+| 1 | The override tariff of the token group of the token. A token is in the group that it was put in; otherwise, in the group with prefix match that has the token with the longest UID that the UID of the token starts with (in any case) | `token_group` |
+| 2 | For an ad hoc session, the ad hoc tariff of the connector. A session is ad hoc when its token has the OCPI type `AD_HOC_USER`, or when the party of its token is one of the `adhoc_emsp_parties` of the [tenant config](#tenant-config) | `connector_adhoc` |
+| 3 | The tariff of the connector | `connector` |
+| 4 | The default tariff of the location of the EVSE, or of the location of the charge station when the EVSE is not in the asset model | `location` |
+| 5 | The `default_tariff_ref` of the [tenant config](#tenant-config) | `tenant_default` |
+
+A transaction for which none of them applies has no tariff: only its `tariff_source` is stored, `fallback`
+when the tariff service has a price for such a session and `none` otherwise.
+
+The tariff of a transaction is chosen once. A tariff that gets a new version, or a connector that gets another
+tariff, during the session does not change what the session is charged with. An OCPP 1.6 transaction gets its
+tariff when it is recorded (the time of the manager decides whether a tariff is valid); an OCPP 2.0.1
+transaction with the first event that names its EVSE (the time of that event decides). Charging never waits
+for a tariff and is never refused for want of one: when the tariff cannot be selected within 2 seconds, or
+cannot be stored, that is logged and the transaction starts without a tariff (no `tariff_source`).
+
+Tariffs, token groups and the asset model are only stored in PostgreSQL and in memory. With Firestore no
+transaction gets a tariff.
+
+#### Tariffs and token groups
+
+The tariffs and the token groups of an org are managed through the API (`/api/v0`). The fields of these
+operations are in camelCase; the references to tariffs in the asset operations keep the names of those
+operations (`tariff_ref`, `adhoc_tariff_ref`, `default_tariff_ref`).
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /tariffs` | `cpms.station.read` | A page of the tariffs of the orgs of the caller, each with its current version. Filters: `partyRef`, `type` (of the current version), `q` (name or OCPI id), `includeDeleted` |
+| `POST /tariffs` | `cpms.tariff.write` | Creates a tariff with the body as its version 1 |
+| `GET /tariffs/{tariffId}` | `cpms.station.read` | The tariff with its current version; its `ETag` is `"<currentVersion>"` |
+| `PUT /tariffs/{tariffId}` | `cpms.tariff.write` | Stores the body as the next version, which becomes the current one |
+| `PATCH /tariffs/{tariffId}` | `cpms.tariff.write` | Renames the tariff (`{"name": "..."}`); the name is not part of a version |
+| `DELETE /tariffs/{tariffId}` | `cpms.tariff.write` | Marks the tariff as deleted |
+| `GET /tariffs/{tariffId}/versions`, `.../versions/{version}` | `cpms.station.read` | Every version (the newest first), or one of them |
+| `GET /tariffs/{tariffId}/ocpi` | `cpms.station.read` | The current version as the OCPI 2.2.1 Tariff of its party |
+| `GET`, `POST /token-groups`; `GET`, `PUT`, `DELETE /token-groups/{groupId}` | `cpms.token.read`, `cpms.token.write` | The token groups of an org: name, `prefixMatch` and `overrideTariffRef`; the `ETag` of a group is `"<version>"` |
+| `GET /token-groups/{groupId}/members`; `PUT`, `DELETE .../members/{tokenUid}` | `cpms.token.read`, `cpms.token.write` | The tokens of a group. `PUT` puts the tokens of the org with the UID into the group (out of the group that they were in), `DELETE` takes them out of it |
+
+A tariff is an OCPI 2.2.1 Tariff (elements with price components and restrictions, minimum and maximum price,
+validity, alternative texts) with three extensions: a `TIME` or `PARKING_TIME` component can have a grace period
+(`gracePeriodS`) and a price per step (`pricePerStep`, from which its price per hour follows), and the tariff can
+set `idleDetection` (see [the idle time of a transaction](#the-idle-time-of-a-transaction)). Its party
+(`partyRef`) is a CPO party of the tenant, or an internal identity of it (country code `XX`). A body that breaks
+a rule is answered with `422` and the fields that break it.
+
+The content of a tariff only changes by a new version. A version is never changed after it was stored, so a
+transaction that started under a version is still rated with it, and a CDR can be rated again with any version.
+`PUT /tariffs/{tariffId}` needs `If-Match` with the current version as the caller read it (`"3"`), or `*`:
+without it the answer is `428`, and `412` when the tariff has another current version by then.
+
+A tariff is deleted by marking it: it is not chosen for a new transaction any more and is left out of the list
+(unless `includeDeleted=true`), but it can still be read with its versions, and its OCPI id stays taken. A tariff
+that is referred to cannot be deleted (`409`, `in_use`): by a connector (`tariff_ref`, `adhoc_tariff_ref`), by a
+location (`default_tariff_ref`), by a token group (`overrideTariffRef`), or by the `default_tariff_ref` of the
+[tenant config](#tenant-config) of its org.
+
+Wherever the API sets a reference to a tariff, the tariff must be a tariff of the same org that is not deleted.
+The tariff of a connector and the default tariff of a location must also belong to the party of the location (a
+connector is published through OCPI with the tariffs of the party that publishes its location), and the ad hoc
+tariff of a connector must have the type `AD_HOC_PAYMENT` in its current version. Anything else is answered with
+`422` and the field. The connectors of `GET /locations/{locationId}/ocpi` name the OCPI ids of their tariffs
+(`tariff_ids`: the tariff, then the ad hoc tariff).
+
+OCPI has no field for the extensions, so `GET /tariffs/{tariffId}/ocpi` renders them as what OCPI can say: the
+grace period of the charging time is the restriction `min_duration` of the element of the `TIME` component
+(which becomes an element of its own when its element has other components, because a restriction holds for
+every component of its element); the grace period of the parking time, which starts when the session stops
+charging, is a sentence in the English `tariff_alt_text`; the price of a component with a price per step is its
+price per hour; the idle detection settings are left out.
+
+Every change of a tariff stores a `tariff.updated` event in the same database transaction (subject
+`cpms.tariff.updated.<org_id>`, resource `urn:cpms:<org_id>:tariff/<tariff_id>`):
+
+| Field       | Description |
+|-------------|-------------|
+| `tariff_id`, `ocpi_id`, `party_ref` | The tariff, its OCPI id and the party that publishes it |
+| `version`   | The current version of the tariff after the change |
+| `change`    | `created`, `versioned` (a new version), `renamed` or `deleted` |
+
+A change of a token group stores no event. These operations are refused (`403`, `tenant_suspended`) while the
+tenant is suspended; reading is not, and neither is the charging of the sessions that the tariffs apply to. With
+Firestore storage the operations answer `501`.
+
+#### The cost of a transaction
+
+A transaction is rated with the tariff version that was stored with it when it started, by the rules of OCPI
+2.2.1; a transaction without a tariff with `fallback_energy_price_per_kwh`, and not at all when that is not set.
+
+* The session is cut wherever a price can change: at every meter reading, where the idle time starts, where a
+  grace period ends, and where a restriction of a tariff element starts or stops to hold (time of day, weekday,
+  date, duration, energy; power and current are those of the readings). The energy between two readings is
+  spread evenly over the time between them. Times of day, weekdays and dates are read on the clock of the
+  location of the EVSE (its `time_zone`), else of the location of the charge station, else in UTC.
+* For each of energy, charging time and parking time the price is that of the first tariff element whose
+  restrictions hold and which has a price component for it; without one it is free. Elements for reservations
+  are passed over.
+* Charging time (`TIME`) is charged while the transaction charges, parking time (`PARKING_TIME`) while it is idle
+  (see [the idle time of a transaction](#the-idle-time-of-a-transaction)). A grace period (`grace_period_s`) runs
+  on the clock from the start of the transaction, or of the idle time, whether or not a price applies then, and
+  only the time after it is charged. A `FLAT` component is charged once.
+* What was charged of a dimension is rounded up to whole steps (`step_size`) of the price component that applied
+  last. A time component with a `price_per_step` is charged by that price.
+* Every part (start fee, energy, charging time, parking time) is rounded on its own, without and with VAT, to
+  `rounding_scale` decimals. The VAT is that of each price component; a component without `vat` has the same
+  amount with and without. The total is the sum of the rounded parts, raised to the `min_price` or held to the
+  `max_price` of the tariff.
+
+While a transaction runs, its cost so far is worked out with its meter values (OCPP 1.6 `MeterValues`, OCPP
+2.0.1 `TransactionEvent` Updated), at most once in `running_cost_interval`. When it ends, its final cost is
+worked out, and the answer to an OCPP 2.0.1 Ended event has it as `totalCost`, with VAT. The cost is stored with
+the transaction (`cost_currency`, `cost_excl_vat`, `cost_incl_vat`, `cost_final`, `cost_rated_at`; `last_cost`
+has the amount with VAT), and the transaction API shows it as `cost` (`currency`, `exclVat`, `inclVat`, `final`)
+beside `tariffId` and `tariffVersion`. The `session.updated` and `session.completed` events of an OCPP 1.6
+transaction carry it as `cost`, when it was worked out for them:
+
+| Field            | Description |
+|------------------|-------------|
+| `currency`       | The currency of the tariff |
+| `excl_vat`, `incl_vat` | The total without and with VAT |
+| `final`          | `false` in `session.updated` (the cost so far), `true` in `session.completed` |
+| `tariff_id`, `tariff_version` | The tariff version that the session was rated with; left out for a session without a tariff |
+| `energy_wh`      | The energy that the cost is for |
+| `charging_s`, `parking_s` | The charging and the idle time in seconds that the cost is for |
+
+The rating never holds up or fails the answer to the charge station, and never stops a transaction: each rating
+has at most 2 seconds, and when it fails that is logged and the event, the answer or the transaction is left
+without a cost. With Firestore only the transactions without a tariff can be rated (there are no tariffs), in
+UTC, and only the amount with VAT is kept.
+
+#### The idle time of a transaction
+
+When a transaction ends, the manager works out from the readings of its energy register (the meter start, the
+meter values and the meter stop) how long it charged and how long it stayed plugged in after that, and stores
+that with the transaction: `idle_started_at`, `idle_s` and `charging_s` (seconds), `average_power_w` and
+`analysed_at`. The transaction API shows them as `idleStartedAt`, `idleS`, `chargingS` and `averagePowerW`.
+
+The power of a transaction is measured between two readings that differ, so a charger that charges slowly, or
+whose register moves in steps of 100 Wh, is not taken for idle. The transaction charges while that power is at
+least the higher of `min_charging_power_w` and `charging_power_share` of the highest power of the connector, and
+it is idle from the end of the last such interval to its stop. A transaction that never charged is idle from its
+start. The highest power of the connector is the `max_electric_power` of the connector in the asset model; without
+one, the capacity of the charge station (`max_capacity_kw`); when neither is known, only `min_charging_power_w`
+counts. The average power is measured over the same intervals, from one change of the energy register to the
+next: the energy divided by the time of those in which the power was above `min_charging_power_w`. A charger of
+3.6 kW whose register moves in steps of 100 Wh therefore shows 3.6 kW, however often it is read. A pause in which
+nothing is drawn is time of the interval that the next change ends: it lowers the average as long as the power of
+that interval stays above `min_charging_power_w`.
+
+| Key                    | Description | Default |
+|------------------------|-------------|---------|
+| `charging_power_share` | The share of the highest power of the connector from which a transaction charges, above 0 and at most 1 | `0.01` |
+| `min_charging_power_w` | The lowest power in W that counts as charging | `200` |
+| `timestamp_tolerance`  | How long before the start or after the end of a transaction a meter reading may be timed and still be used; a reading further away comes from a clock that was wrong | `"1h"` |
+| `fresh_session`        | How long after its start a running transaction is never shown as parking. No stored value depends on it | `"60s"` |
+
+```toml
+[tariff_service]
+type = "ocpi"
+
+[tariff_service.idle_detection]
+charging_power_share = 0.01
+min_charging_power_w = 200
+timestamp_tolerance = "1h"
+fresh_session = "60s"
+```
+
+A tariff version can set `charging_power_share` and `min_charging_power_w` for the transactions that are charged
+with it (`idle_detection`); what it does not set comes from these settings.
+
+The analysis never holds up or fails the answer to the charge station: when it takes more than 2 seconds, or
+fails, that is logged and the transaction has no analysis. With Firestore no transaction is analysed.
+
+#### The CDR of a transaction
+
+Every transaction that ends gets a charge detail record (CDR): what the session is charged, with where and
+for whom it took place. A session without energy, or one that costs nothing, gets one too. A CDR is written once
+and never changed (the table refuses every update), and an event `cdr.created` is stored with it in the same
+database transaction. A CDR holds:
+
+* the price of the final rating of the transaction (see [the cost of a transaction](#the-cost-of-a-transaction)):
+  the total and its parts (start fee, energy, charging time, parking time) without and with VAT, the energy, the
+  duration with its charging and its idle time, the charging periods, the price breakdown, and what the price was
+  worked out from, so that the session can be rated again later;
+* the tariff version that the session was rated with, as it was: a tariff that changes later changes no CDR. A
+  session that was rated with `fallback_energy_price_per_kwh` has that price as its tariff;
+* the location, the EVSE and the connector of the asset model, and the party of the location with its OCPI
+  country code and party id. A session at a charge station without an EVSE for it has the location of the charge
+  station (remark `no EVSE in the asset model`), and one at a charge station without a place has none (remark
+  `no asset mapping`);
+* the token of the org with the UID of the session (type, contract id, issuer) and its token group. A token that
+  the token store does not have is recorded by its UID, as `RFID` for what was held against a reader, `APP_USER`
+  for a token of type `Central`, and `OTHER` for anything else;
+* how the session was authorised: `WHITELIST` for a transaction that the charge station reported as offline,
+  `COMMAND` when a remote start began it, `AUTH_REQUEST` otherwise;
+* the serial number of the meter that the charge station reported, and the meter start and stop.
+
+A CDR belongs to the org of its transaction, and its event is emitted there. That stays so when the charge
+station has moved to another org before the CDR is made: the location, the EVSE and the connector are records
+of the new org by then, so the CDR has no location and no party (remark `the charge station belongs to another
+org now: no location`), and keeps the token and the tariff version of the org of the session.
+
+A transaction without a tariff, when `fallback_energy_price_per_kwh` is not set, has no price: its CDR says what
+happened at no cost and is marked `unpriced`, in the currency `fallback_currency`. A transaction that cannot be
+rated because its record does not describe a session (it ends before its start, which is how a stop of a
+transaction is recorded that the manager never saw start; or its start is not known) gets a CDR without costs
+too, marked `unpriced`, whose remark starts with `not rated:` and gives the reason. The costs of an unpriced CDR
+are not a price.
+
+The CDR is made when the transaction ends (`finalize_delay = "0s"`), from the rating that gives the transaction
+its final cost, and within the 2 seconds that this rating has: the answer to the charge station takes no longer
+with a CDR than without one. A CDR that cannot be made then is logged, and the job `cdr-sweep` makes it: every
+`sweep_interval` it takes the ended transactions that have no CDR, the one that ended first first, at most 100
+in a run. A transaction whose CDR cannot be made is logged and tried again after `sweep_interval`, then after
+twice as long each time, an hour at most; the runs pass over it in the meantime, so the other transactions get
+their CDRs. With a `finalize_delay` every CDR is made by that job. With Firestore storage no CDRs are made.
+
+CDRs are made for the transactions that end after the database was upgraded to keep CDRs. The transactions that
+had already ended at that moment get no CDR and no `cdr.created` event: the upgrade marks them (the column
+`no_cdr` of `transactions`, migration `000051`), the job passes over them, and a stop that a charge station sends
+once more for one of them makes no CDR either. What counts is the transaction as it was at the upgrade, not the
+time of its stop: a transaction that ran then, and one that the manager first hears of later, gets its CDR also
+when its charge station was offline and reports a stop from before the upgrade. A CDR that a transaction has
+already is kept. To give one of the marked transactions its CDR after all, clear its mark in the database; the job
+makes the CDR at its next run, with its event:
+
+```sql
+UPDATE transactions SET no_cdr = false WHERE charge_station_id = '<station key>' AND id = '<transaction id>';
+```
+
+The `cdr.created` event (subject `cpms.cdr.created.<org_id>`, resource `urn:cpms:<org_id>:cdr/<cdr_id>`):
+
+| Field            | Description |
+|------------------|-------------|
+| `cdr_id`, `ocpi_id` | The id of the CDR and its OCPI id (the id without hyphens) |
+| `revision`, `financial_type`, `credit_reference_id` | 0, `DEBIT` and null for the CDR of an ended transaction; for the CDRs of a [correction](#correcting-a-cdr) see there |
+| `party_ref`, `country_code`, `party_id` | The party of the location, and its OCPI ids; null when they are not known |
+| `station_key`, `station_id`, `transaction_id` | The charge station and the id that the transaction is stored with |
+| `location_id`, `evse_uid` | The location and the EVSE of the asset model; null when they are not known |
+| `start_date_time`, `end_date_time` | The start and the end of the session |
+| `token`          | `uid`, `type`, `contract_id` and the issuer, `country_code` and `party_id` (empty for a token that is not stored) |
+| `currency`, `total_cost` | The currency, and the total as `excl_vat` and `incl_vat` |
+| `total_energy_kwh`, `total_parking_time_h` | The energy in kWh and the idle time in hours |
+| `unpriced`       | `true` when the cost of zero is not a price |
+
+```toml
+[cdr]
+finalize_delay = "0s"
+sweep_interval = "1m"
+```
+
+#### Correcting a CDR
+
+A CDR is never changed. `POST /api/v0/cdrs/{cdrId}/corrections` (permission `cpms.cdr.write`) corrects one by
+adding CDRs to those of its transaction:
+
+* a **credit CDR** (`financial_type` `CREDIT`), which takes the CDR back: a copy of it with every amount negated
+  (the stored amounts with the other sign, not the amounts of another rating), the same `revision`, and
+  `credit_reference_id` set to the CDR that it takes back;
+* unless the correction only takes back, a **new debit CDR** with the next `revision`, which charges the session
+  again. The place, the token and the meter of the session are those that the corrected CDR recorded.
+
+The `mode` of the request says how the session is charged again:
+
+| Mode          | The new debit CDR |
+|---------------|-------------------|
+| `rerate`      | The session is rated again from what the price of the CDR was worked out from, with the tariff version that the request names (`tariffId`, `tariffVersion`: a tariff of the org of the CDR, in any of its versions) and with the start of the idle time that it gives (`idleStartedAt`, a moment of the session, or `null` for a session that was never idle). Without a version it is the current version of the tariff, and without a tariff the tariff of the CDR. A CDR that was rated with `fallback_energy_price_per_kwh` is rated with that price as the CDR recorded it. A CDR without a price needs a tariff, and may get one in another currency; otherwise the tariff must have the currency of the CDR. The tariff source of the new CDR is `correction` when the tariff is not the one that the session started under |
+| `manual`      | The amounts without VAT of the parts of the price that `components` names (`flat`, `energy`, `time`, `parking`) are set; the other parts, and what the CDR says about how the session was charged (energy, minutes, steps, charging periods), stay. The amount with VAT of a part follows from the `vat` that is given, else from the VAT that the part had in the CDR (none when it cost nothing), and is rounded as the rating rounds. The total is the sum of the parts: a minimum or a maximum price of the tariff is not applied. An amount has no more decimals than `rounding_scale` |
+| `credit_only` | None: the session is not charged any more |
+
+Every correction needs a `reason` (at most 255 characters), which is recorded with who asked for it in the new
+CDRs (`correction`) and in the event; a `remark` replaces the remark of the CDR in the new CDRs. With
+`dryRun=true` the correction is worked out and answered (`200`), and nothing is stored: the CDRs of the answer
+have no id. A correction that is stored is answered with `201`, a request that breaks a rule with `422` and the
+fields that break it.
+
+A CDR is corrected once, at any time after it was made. A second correction of it, and a correction of a credit
+CDR, are answered with `409` (`already_corrected`, `not_a_debit`) and `currentCdrId`, the CDR of the transaction
+that can be corrected: its newest debit CDR. To undo a correction, correct that CDR (for example with `rerate` and
+the tariff version of the first CDR). After a `credit_only` correction the transaction has no CDR left that can be
+corrected.
+
+The CDRs of a correction belong to the org of the CDR that is corrected, also when its charge station has moved
+to another org since: only a caller that may reach that org can correct the CDR (anyone else gets `404`, as for a
+CDR that does not exist), and the events are emitted there. A correction is refused (`403`, `tenant_suspended`)
+while the tenant is suspended.
+
+The credit CDR, the new debit CDR, their events and the new cost of the transaction (the total of the new debit
+CDR, or zero) are stored in one database transaction, or not at all. The events are a `cdr.created` event for
+each new CDR (the credit CDR with its negative `total_cost` and its `credit_reference_id`), followed by
+`cdr.corrected` (subject `cpms.cdr.corrected.<org_id>`, resource `urn:cpms:<org_id>:cdr/<original_cdr_id>`):
+
+| Field            | Description |
+|------------------|-------------|
+| `original_cdr_id`, `credit_cdr_id`, `debit_cdr_id` | The CDR that was corrected, its credit CDR and the new debit CDR (null for `credit_only`) |
+| `station_key`, `station_id`, `transaction_id` | The charge station and the id that the transaction is stored with |
+| `currency`       | The currency of the new total (of the original one for `credit_only`) |
+| `original_total`, `new_total`, `delta` | The total of the corrected CDR, the total of the new debit CDR (zero without one) and the new total less the original one, each as `excl_vat` and `incl_vat`; `delta` is negative when the session got cheaper |
+| `mode`, `reason`, `actor` | `rerate`, `manual` or `credit_only`, the reason that was given and who asked for the correction |
+| `token`          | The token of the session as the CDR recorded it: `uid`, `type`, `contract_id`, `country_code` and `party_id` |
+| `adhoc`          | `true` when the session is one of ad hoc payment by that token: its type is `AD_HOC_USER`, or its issuer is one of the `adhoc_emsp_parties` of the tenant |
+
+The manager moves no money: a correction only writes CDRs and events, and a consumer of `cdr.corrected` decides
+what follows from it. With Firestore storage there are no CDRs, and the operation is answered with `501`.
+
+#### Sessions, CDRs and the CDR export
+
+The sessions and the CDRs of an org are read through the API (`/api/v0`), across all its charge stations, with
+the permission `cpms.session.read`. The fields and the parameters are in camelCase. A session and its CDRs belong
+to the org that owned the charge station when the session started, and stay with it when the charge station
+moves to another org: each caller gets what belongs to the orgs that it may reach, and a CDR of another org is
+answered with `404`, like one that does not exist. A suspended tenant can still read.
+
+| Operation | What it answers |
+|-----------|-----------------|
+| `GET /sessions` | A page of the transactions of every charge station, the one that started last first: what `GET /cs/{csId}/transactions` shows of a transaction, with `chargeStationId`, `orgId`, `locationId` (the location of its EVSE in the asset model as it is now, when that EVSE belongs to the org of the session), `tariffSource` and `cdrId` (its newest debit CDR, unless a correction took that one back and charged nothing in its place). Filters: `chargeStationId`, `locationId`, `status` (`active`, `completed`), `tokenUid`, `from` and `to` (the start of the session) |
+| `GET /cdrs` | A page of CDRs, by the start of their session and then by their id. Filters: see below |
+| `GET /cdrs/{cdrId}` | One CDR with the tariff version that the session was rated with (`tariff`), the charging periods, the price by its parts (`priceBreakdown`, and `priceInfo`, the same amounts as a flat list) and `chain`: every CDR of its transaction, by revision, the debit CDR of a revision before its credit CDR |
+| `GET /cdrs/export` | The CDRs of a period as CSV: the CDR export |
+| `GET /cdrs/summary` | The number of CDRs, their total cost and their energy for each issuer of tokens and currency, the row with the most CDRs first; with `format=csv` as CSV |
+
+The lists come in pages of `limit` (50, at most 200) with `nextCursor`, which is the `cursor` of the next page.
+The transactions that had ended before the database was upgraded to keep CDRs are in the list of the sessions,
+without a CDR.
+
+The list, the export and the sums of the CDRs have the same filters:
+
+| Parameter | Selects |
+|-----------|---------|
+| `from`, `to` | A period: from `from`, before `to`. The export needs both, at most 366 days apart |
+| `periodField` | What the period is about: `start` (the default), the start of the session, or `created`, the time at which the CDR was stored. With `start` the credit and the new debit CDR of a correction are in the period of their session, so an export of a past month changes when one of its sessions is corrected; with `created` they are in the period in which the correction was made, and a period that is over does not change any more |
+| `partyRef` | The CDRs of the locations of a party of the org |
+| `emsp` | The CDRs whose token was issued by a party, as `CC*PID` in any case, or `none` for the CDRs whose token has no issuer |
+| `locationId`, `chargeStationId`, `transactionId` | The CDRs of a location, of a charge station (as in `/cs/{csId}`), of a transaction |
+| `financialType` | `DEBIT` or `CREDIT` |
+| `includeFree` | Also the CDRs whose total cost without VAT is zero (sessions without energy, with a free tariff, or without a price), which are left out otherwise |
+| `contractIdPrefix` | The CDRs whose token has a contract id that starts with a text, in any case |
+
+**The CDR export** is CSV with 44 columns: a first line with their names, then a line for each CDR, by the start
+of the session and then by the id. The fields are separated by `;`, numbers have a decimal point, and the file
+is named after the period and the filters (`Content-Disposition`, `<from>_<to>_<emsp or ALL>_<party or ALL>.csv`).
+The amounts are without VAT and are those of the CDRs as they are stored: nothing is rated again and nothing is
+rounded. They have 2 decimals (`rounding_scale` when that is more), and never fewer than the stored amount has. A
+credit CDR has the negative amounts that it is stored with and a negative `Volume`, so the lines of a CDR and of
+its credit CDR add up to nothing, and the sums of `GET /cdrs/summary` with the same filters are the sums of the
+lines. The CDRs are written while they are read, 200 at a time; an export that fails after its first lines were
+sent closes the connection before the answer is complete.
+
+| Columns | Value |
+|---------|-------|
+| `CDR_ID` | The OCPI id of the CDR |
+| `Start_datetime`, `End_datetime` | The start and the end of the session in UTC (`2026-10-01T10:00:00Z`) |
+| `LocalStart_datetime`, `LocalEnd_datetime`, `Timezone` | The same in the time zone of the location, with its offset (`2026-10-01T12:00:00+02:00`), and that time zone; UTC for a CDR without a location |
+| `Duration`, `Volume` | The duration in hours, with 4 decimals, and the energy in kWh, with 3 |
+| `Charge_Point_Address`, `Charge_Point_ZIP`, `Charge_Point_City`, `Charge_Point_Country`, `Location_ID`, `ExternalReference` | The location as the CDR recorded it: address, postal code, city, country, OCPI id, and the first of its external references |
+| `Charge_Point_ID`, `ConnectorId` | The id of the charge station without its org key, and that id with the OCPI id of the connector (`CP001-1`) |
+| `Authentication_ID`, `Contract_ID` | The UID and the contract id of the token |
+| `Service_Provider_ID`, `Token_OU_Code` | The country code and the party id of the issuer of the token (`ESABC`), and its party id |
+| `Infra_Provider_ID` | The country code and the party id of the party of the location |
+| `OU_Code`, `OU_Name` | The slug of the tenant (the manager keeps no other name of a tenant) |
+| `Tariff_Name`, `Tariff_kWh` | The name that the tariff has now, and the price per kWh without VAT of the first energy component of the tariff version of the CDR, with 4 decimals |
+| `Calculated_Cost` | The total cost |
+| `Start_Tariff`, `EnergyCosts`, `Charging_Time_Cost`, `Parking_Time_Cost` | The start fee, and the cost of the energy, of the charging time and of the parking time |
+| `Meter_ID`, `MeterStart`, `MeterStop` | The serial number of the meter, and the meter start and stop in Wh |
+| `TransactionId` | The id that the transaction is stored with |
+| `ApprovalStatus` | `APPROVED` for a debit CDR, `CREDIT` for a credit CDR |
+| `Charge_Point_Type`, `Product_Type`, `Tariff_Type`, `OBIS_Code`, `Token_OU_Name`, `Owner`, `Operator`, `Sub_Operator`, `FirstSuccessfulSync` | Empty: the manager has nothing for them |
+
+With Firestore storage these operations answer `501`.
 
 ### Root certificate provider
 

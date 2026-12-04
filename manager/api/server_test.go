@@ -28,11 +28,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/api"
+	"github.com/thoughtworks/maeve-csms/manager/assets"
+	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/rating"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -561,9 +566,27 @@ func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi 
 
 	domainEvents := &events.OutboxEmitter{Store: engine, Orgs: scoper.Resolver, Clock: c, Product: events.Product}
 	enforcer := &entitlements.Enforcer{Tenants: engine, Counter: engine, Mode: scoper.Mode}
-	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer))
+	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer),
+		api.WithCdrs(newCdrGenerator(engine, c, domainEvents, scoper)))
 	require.NoError(t, err)
 	return routerOf(t, srv, scoper, callerOf)
+}
+
+// newCdrGenerator creates what makes and corrects the CDRs, as the manager sets it up on
+// a storage engine that keeps CDRs.
+func newCdrGenerator(engine store.Engine, c clock.PassiveClock, domainEvents events.Emitter, scoper *tenancy.Scoper) *cdrs.Generator {
+	service := &sessions.Service{
+		Analyzer: &rating.Analyzer{
+			Transactions: engine, MeterValues: engine, Assets: engine, Registry: engine, Tariffs: engine,
+			Defaults: rating.DefaultIdleSettings(), Clock: c,
+		},
+		Transactions: engine, MeterValues: engine, Tariffs: engine, Assets: engine, Registry: engine, Tx: engine, Clock: c,
+	}
+	return &cdrs.Generator{
+		Sessions: service, Cdrs: engine, Tokens: engine, Groups: engine, Assets: engine, Registry: engine, Commands: engine,
+		Parties: assets.TenantParties{Tenants: engine}, Orgs: scoper.Resolver, Tx: engine, Events: domainEvents, Currency: "EUR",
+		Tenants: &tenancy.ConfigProvider{Resolver: scoper.Resolver}, Clock: c,
+	}
 }
 
 // routerOf mounts an API server as newRouter does.
@@ -1442,6 +1465,167 @@ func TestTransactionsPreferStoredDetailsOverSamples(t *testing.T) {
 	assert.Len(t, gotDetail.MeterValues, 2)
 }
 
+// TestTransactionsReturnTheAnalysis checks that the list and the detail of the
+// transactions carry the analysis of an ended transaction (its idle time, its charging
+// time and its average power), and nothing of it for a transaction that has none.
+func TestTransactionsReturnTheAnalysis(t *testing.T) {
+	server, r, engine, _ := setupServer(t)
+	defer server.Close()
+	registerStation(t, engine, "cs001")
+	ctx := context.Background()
+
+	startTime := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	idleStartedAt := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
+	stopTime := time.Date(2026, 11, 26, 12, 30, 0, 0, time.UTC)
+	for _, transactionId := range []string{"tx-analysed", "tx-not-analysed", "tx-without-readings"} {
+		require.NoError(t, engine.CreateTransaction(ctx, "cs001", transactionId, "MYRFIDTAG", "ISO14443", nil, 0, false))
+		require.NoError(t, engine.EndTransaction(ctx, "cs001", transactionId, "MYRFIDTAG", "ISO14443", nil, 1))
+		require.NoError(t, engine.UpdateTransactionDetails(ctx, "cs001", transactionId, &store.TransactionDetails{
+			StartedAt: &startTime, StoppedAt: &stopTime,
+		}))
+	}
+	require.NoError(t, engine.CreateTransaction(ctx, "cs001", "tx-running", "MYRFIDTAG", "ISO14443", nil, 0, false))
+	require.NoError(t, engine.SetTransactionAnalysis(ctx, "cs001", "tx-analysed", store.TransactionAnalysis{
+		IdleStartedAt: &idleStartedAt, IdleS: 5400, ChargingS: 3600, AveragePowerW: ptr(11000.5), AnalysedAt: stopTime,
+	}))
+	// an analysis of a transaction without meter readings: times, but nothing to tell from
+	require.NoError(t, engine.SetTransactionAnalysis(ctx, "cs001", "tx-without-readings", store.TransactionAnalysis{
+		ChargingS: 9000, AnalysedAt: stopTime,
+	}))
+
+	gotDetail := new(api.TransactionDetail)
+	getJson(t, r, "/cs/cs001/transaction/tx-analysed", gotDetail)
+	assert.Equal(t, &idleStartedAt, gotDetail.IdleStartedAt)
+	assert.Equal(t, ptr(int64(5400)), gotDetail.IdleS)
+	assert.Equal(t, ptr(int64(3600)), gotDetail.ChargingS)
+	assert.Equal(t, ptr(11000.5), gotDetail.AveragePowerW)
+
+	gotDetail = new(api.TransactionDetail)
+	getJson(t, r, "/cs/cs001/transaction/tx-without-readings", gotDetail)
+	assert.Nil(t, gotDetail.IdleStartedAt)
+	assert.Equal(t, ptr(int64(0)), gotDetail.IdleS, "analysed: no idle time")
+	assert.Equal(t, ptr(int64(9000)), gotDetail.ChargingS)
+	assert.Nil(t, gotDetail.AveragePowerW)
+
+	for _, transactionId := range []string{"tx-not-analysed", "tx-running"} {
+		fields := map[string]any{}
+		getJson(t, r, "/cs/cs001/transaction/"+transactionId, &fields)
+		require.Equal(t, transactionId, fields["transactionId"])
+		for _, field := range []string{"idleStartedAt", "idleS", "chargingS", "averagePowerW"} {
+			assert.NotContains(t, fields, field, transactionId)
+		}
+	}
+
+	gotList := new(api.TransactionList)
+	getJson(t, r, "/cs/cs001/transactions", gotList)
+	require.Len(t, gotList.Transactions, 4)
+	listed := map[string]api.TransactionSummary{}
+	for _, summary := range gotList.Transactions {
+		listed[summary.TransactionId] = summary
+	}
+	analysed := listed["tx-analysed"]
+	assert.Equal(t, &idleStartedAt, analysed.IdleStartedAt)
+	assert.Equal(t, ptr(int64(5400)), analysed.IdleS)
+	assert.Equal(t, ptr(int64(3600)), analysed.ChargingS)
+	assert.Equal(t, ptr(11000.5), analysed.AveragePowerW)
+	withoutReadings := listed["tx-without-readings"]
+	assert.Nil(t, withoutReadings.IdleStartedAt)
+	assert.Equal(t, ptr(int64(0)), withoutReadings.IdleS)
+	assert.Equal(t, ptr(int64(9000)), withoutReadings.ChargingS)
+	assert.Nil(t, withoutReadings.AveragePowerW)
+	for _, transactionId := range []string{"tx-not-analysed", "tx-running"} {
+		summary := listed[transactionId]
+		assert.Nil(t, summary.IdleStartedAt, transactionId)
+		assert.Nil(t, summary.IdleS, transactionId)
+		assert.Nil(t, summary.ChargingS, transactionId)
+		assert.Nil(t, summary.AveragePowerW, transactionId)
+	}
+}
+
+// TestTransactionsReturnTheCost checks that the list and the detail of the transactions
+// carry the tariff version and the cost of a transaction, and nothing of them for a
+// transaction that has none.
+func TestTransactionsReturnTheCost(t *testing.T) {
+	server, r, engine, _ := setupServer(t)
+	defer server.Close()
+	registerStation(t, engine, "cs001")
+	ctx := context.Background()
+
+	const tariffId = "0193b2c5-0000-7000-8000-000000000021"
+	ratedAt := time.Date(2026, 11, 26, 12, 30, 0, 0, time.UTC)
+	for _, transactionId := range []string{"tx-ended", "tx-running", "tx-fallback", "tx-unpriced", "tx-not-rated"} {
+		require.NoError(t, engine.CreateTransaction(ctx, "cs001", transactionId, "MYRFIDTAG", "ISO14443", nil, 0, false))
+	}
+	require.NoError(t, engine.EndTransaction(ctx, "cs001", "tx-ended", "MYRFIDTAG", "ISO14443", nil, 1))
+	// the final cost of an ended transaction and the cost so far of a running one, with
+	// version 3 of a tariff
+	require.NoError(t, engine.SetTransactionTariff(ctx, "cs001", "tx-ended", ptr(tariffId), ptr(3), "connector"))
+	require.NoError(t, engine.SetTransactionCost(ctx, "cs001", "tx-ended", store.TransactionCost{
+		Currency: "EUR", Total: money.Price{ExclVat: 5_8000, InclVat: 7_0200}, Final: true, RatedAt: ratedAt,
+	}))
+	require.NoError(t, engine.SetTransactionTariff(ctx, "cs001", "tx-running", ptr(tariffId), ptr(3), "connector"))
+	require.NoError(t, engine.SetTransactionCost(ctx, "cs001", "tx-running", store.TransactionCost{
+		Currency: "EUR", Total: money.Price{ExclVat: 3_8000, InclVat: 4_6050}, RatedAt: ratedAt,
+	}))
+	// a transaction without a tariff, with the price of the manager for such transactions
+	require.NoError(t, engine.SetTransactionTariff(ctx, "cs001", "tx-fallback", nil, nil, "fallback"))
+	require.NoError(t, engine.SetTransactionCost(ctx, "cs001", "tx-fallback", store.TransactionCost{Currency: "PLN", RatedAt: ratedAt}))
+	// a transaction without a tariff and without a price, and one whose tariff was never
+	// chosen
+	require.NoError(t, engine.SetTransactionTariff(ctx, "cs001", "tx-unpriced", nil, nil, "none"))
+
+	want := map[string]struct {
+		tariffId *string
+		version  *int
+		cost     *api.TransactionCost
+	}{
+		"tx-ended":     {ptr(tariffId), ptr(3), &api.TransactionCost{Currency: "EUR", ExclVat: 5.8, InclVat: 7.02, Final: true}},
+		"tx-running":   {ptr(tariffId), ptr(3), &api.TransactionCost{Currency: "EUR", ExclVat: 3.8, InclVat: 4.605}},
+		"tx-fallback":  {nil, nil, &api.TransactionCost{Currency: "PLN"}},
+		"tx-unpriced":  {},
+		"tx-not-rated": {},
+	}
+
+	for transactionId, tc := range want {
+		gotDetail := new(api.TransactionDetail)
+		getJson(t, r, "/cs/cs001/transaction/"+transactionId, gotDetail)
+		assert.Equal(t, tc.tariffId, gotDetail.TariffId, transactionId)
+		assert.Equal(t, tc.version, gotDetail.TariffVersion, transactionId)
+		assert.Equal(t, tc.cost, gotDetail.Cost, transactionId)
+	}
+
+	gotList := new(api.TransactionList)
+	getJson(t, r, "/cs/cs001/transactions", gotList)
+	require.Len(t, gotList.Transactions, len(want))
+	for _, summary := range gotList.Transactions {
+		tc := want[summary.TransactionId]
+		assert.Equal(t, tc.tariffId, summary.TariffId, summary.TransactionId)
+		assert.Equal(t, tc.version, summary.TariffVersion, summary.TransactionId)
+		assert.Equal(t, tc.cost, summary.Cost, summary.TransactionId)
+	}
+
+	// the fields as they are sent: amounts as numbers, a cost of nothing in full, and no
+	// field for what a transaction does not have
+	fields := map[string]any{}
+	getJson(t, r, "/cs/cs001/transaction/tx-ended", &fields)
+	assert.Equal(t, map[string]any{"currency": "EUR", "exclVat": 5.8, "inclVat": 7.02, "final": true}, fields["cost"])
+	assert.Equal(t, tariffId, fields["tariffId"])
+	assert.Equal(t, float64(3), fields["tariffVersion"])
+	fields = map[string]any{}
+	getJson(t, r, "/cs/cs001/transaction/tx-fallback", &fields)
+	assert.Equal(t, map[string]any{"currency": "PLN", "exclVat": 0.0, "inclVat": 0.0, "final": false}, fields["cost"])
+	assert.NotContains(t, fields, "tariffId")
+	assert.NotContains(t, fields, "tariffVersion")
+	for _, transactionId := range []string{"tx-unpriced", "tx-not-rated"} {
+		fields := map[string]any{}
+		getJson(t, r, "/cs/cs001/transaction/"+transactionId, &fields)
+		require.Equal(t, transactionId, fields["transactionId"])
+		for _, field := range []string{"cost", "tariffId", "tariffVersion"} {
+			assert.NotContains(t, fields, field, transactionId)
+		}
+	}
+}
+
 // TestTransactionsFallBackToSamples covers transactions that have no stored details
 // (written before the details existed, or by a store that does not keep them): the
 // times and the meter readings are derived from the samples.
@@ -1562,6 +1746,106 @@ func TestTransactionsFallBackToSamples(t *testing.T) {
 			assert.Nil(t, gotDetail.EvseId)
 			assert.Nil(t, gotDetail.StopReason)
 			assert.Nil(t, gotDetail.EnergyWh)
+		})
+	}
+}
+
+// TestTransactionsReadTheEnergyRegisterInWh covers the meter start and the meter stop of
+// a transaction without stored details when the charge station does not report its
+// register in plain Wh at the outlet: they are in Wh, read with the rule of
+// store.SampledValue.EnergyRegisterWh.
+func TestTransactionsReadTheEnergyRegisterInWh(t *testing.T) {
+	register := func(value float64, unit string, multiplier int) store.SampledValue {
+		return store.SampledValue{
+			Measurand:     ptr("Energy.Active.Import.Register"),
+			UnitOfMeasure: &store.UnitOfMeasure{Unit: unit, Multipler: multiplier},
+			Value:         value,
+		}
+	}
+	ofPhase := func(sv store.SampledValue, phase string) store.SampledValue {
+		sv.Phase = &phase
+		return sv
+	}
+	at := func(sv store.SampledValue, location string) store.SampledValue {
+		sv.Location = &location
+		return sv
+	}
+
+	tests := []struct {
+		name           string
+		first, last    []store.SampledValue
+		wantMeterStart int
+		wantMeterStop  *int
+	}{
+		{
+			name:           "kWh",
+			first:          []store.SampledValue{register(12.5, "kWh", 0)},
+			last:           []store.SampledValue{register(23.5, "kWh", 0)},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "a multiplier",
+			first:          []store.SampledValue{register(12.5, "Wh", 3)},
+			last:           []store.SampledValue{register(2350, "Wh", 1)},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "no measurand",
+			first:          []store.SampledValue{{UnitOfMeasure: &store.UnitOfMeasure{Unit: "kWh"}, Value: 12.5}},
+			last:           []store.SampledValue{{Value: 23_500}},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			// the readings of the phases and of the inlet are not the register of the outlet
+			name: "the phases and the inlet next to the outlet",
+			first: []store.SampledValue{
+				ofPhase(register(4.1, "kWh", 0), "L1"), at(register(98_765.4, "kWh", 0), "Inlet"), at(register(12.5, "kWh", 0), "Outlet"),
+			},
+			last: []store.SampledValue{
+				at(register(23.5, "kWh", 0), "Outlet"), at(register(98_776.4, "kWh", 0), "Inlet"), ofPhase(register(7.8, "kWh", 0), "L3"),
+			},
+			wantMeterStart: 12_500,
+			wantMeterStop:  intRef(23_500),
+		},
+		{
+			name:           "rounded to the nearest Wh",
+			first:          []store.SampledValue{register(0.9995, "kWh", 0)},
+			last:           []store.SampledValue{register(2.01, "kWh", 0)},
+			wantMeterStart: 1000,
+			wantMeterStop:  intRef(2010),
+		},
+		{
+			name:  "only the phases and the inlet: no register of the connector",
+			first: []store.SampledValue{ofPhase(register(4.1, "kWh", 0), "L1"), at(register(98_765.4, "kWh", 0), "Inlet")},
+			last:  []store.SampledValue{ofPhase(register(7.8, "kWh", 0), "L1"), at(register(98_776.4, "kWh", 0), "Inlet")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, r, engine, _ := setupServer(t)
+			defer server.Close()
+			registerStation(t, engine, "cs001")
+			ctx := context.Background()
+
+			require.NoError(t, engine.CreateTransaction(ctx, "cs001", "tx001", "MYRFIDTAG", "ISO14443",
+				[]store.MeterValue{{Timestamp: "2026-11-28T10:00:00Z", SampledValues: tt.first}}, 0, false))
+			require.NoError(t, engine.EndTransaction(ctx, "cs001", "tx001", "MYRFIDTAG", "ISO14443",
+				[]store.MeterValue{{Timestamp: "2026-11-28T11:00:00Z", SampledValues: tt.last}}, 1))
+
+			gotList := new(api.TransactionList)
+			getJson(t, r, "/cs/cs001/transactions", gotList)
+			require.Len(t, gotList.Transactions, 1)
+			assert.Equal(t, tt.wantMeterStart, gotList.Transactions[0].MeterStart)
+			assert.Equal(t, tt.wantMeterStop, gotList.Transactions[0].MeterStop)
+
+			gotDetail := new(api.TransactionDetail)
+			getJson(t, r, "/cs/cs001/transaction/tx001", gotDetail)
+			assert.Equal(t, tt.wantMeterStart, gotDetail.MeterStart)
+			assert.Equal(t, tt.wantMeterStop, gotDetail.MeterStop)
 		})
 	}
 }

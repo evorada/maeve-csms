@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -33,10 +34,6 @@ func (s *Store) Transactions(ctx context.Context) ([]*store.Transaction, error) 
 	return result, nil
 }
 
-// energyRegisterMeasurand is the measurand of the energy meter reading that is used to
-// derive the meter start and stop values of a transaction.
-const energyRegisterMeasurand = "Energy.Active.Import.Register"
-
 // FindTransaction retrieves a transaction by charge station ID and transaction ID.
 // Transaction ids are only unique per charge station: a transaction with the same id
 // on another charge station is not found.
@@ -55,6 +52,22 @@ func (s *Store) FindTransaction(ctx context.Context, chargeStationId, transactio
 	return s.toStoreTransaction(ctx, &txn)
 }
 
+// FindTransactionSummary retrieves a transaction without its meter values.
+func (s *Store) FindTransactionSummary(ctx context.Context, chargeStationId, transactionId string) (*store.Transaction, error) {
+	txn, err := s.readQueries(ctx).GetTransaction(ctx, GetTransactionParams{
+		ChargeStationID: chargeStationId,
+		ID:              transactionId,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to find transaction: %w", err)
+	}
+
+	return transactionSummary(&txn), nil
+}
+
 func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId string) (*store.Transaction, error) {
 	txn, err := s.readQueries(ctx).FindActiveTransaction(ctx, chargeStationId)
 	if err != nil {
@@ -67,14 +80,14 @@ func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId strin
 	return s.toStoreTransaction(ctx, &txn)
 }
 
-// energyRegisterValue returns the energy meter reading (Wh) of a meter value, if it has one.
+// energyRegisterValue returns the energy register of the connector that a meter value
+// holds, in whole Wh, for the meter start and the meter stop of a transaction; NULL for a
+// meter value without a reading of it. What a reading is, its conversion to Wh (a charge
+// station may report kWh, or with a multiplier) and its rounding are the rule of
+// store.MeterValue.EnergyRegisterWh.
 func energyRegisterValue(mv *store.MeterValue) pgtype.Int8 {
-	for _, sv := range mv.SampledValues {
-		if sv.Measurand != nil && *sv.Measurand == energyRegisterMeasurand {
-			return pgtype.Int8{Int64: int64(sv.Value), Valid: true}
-		}
-	}
-	return pgtype.Int8{}
+	wh, ok := mv.EnergyRegisterWh()
+	return pgtype.Int8{Int64: wh, Valid: ok}
 }
 
 // CreateTransaction creates a new transaction with initial meter values. It returns an
@@ -262,6 +275,112 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 	return nil
 }
 
+// SetTransactionTariff stores the tariff version and the tariff source of a transaction
+// that has none yet. What it is given is checked before anything is sent, so that a call
+// that is refused leaves a transaction of the caller usable.
+func (s *Store) SetTransactionTariff(ctx context.Context, chargeStationId, transactionId string, tariffId *string, version *int, source string) error {
+	what := fmt.Sprintf("set the tariff of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionTariff(tariffId, version, source); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	params := SetTransactionTariffParams{ChargeStationID: chargeStationId, ID: transactionId, TariffSource: source}
+	if tariffId != nil {
+		id, err := pgUUID(*tariffId)
+		if err != nil {
+			return fmt.Errorf("%s: invalid tariff id %q: %w", what, *tariffId, err)
+		}
+		number, err := safeIntToInt32(*version)
+		if err != nil {
+			return fmt.Errorf("%s: tariff version: %w", what, err)
+		}
+		params.TariffID = id
+		params.TariffVersion = pgtype.Int4{Int32: number, Valid: true}
+	}
+
+	q := s.writeQueries(ctx)
+	rows, err := q.SetTransactionTariff(ctx, params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if rows == 0 {
+		_, err := q.GetTransaction(ctx, GetTransactionParams{ChargeStationID: chargeStationId, ID: transactionId})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+		case err != nil:
+			return fmt.Errorf("%s: %w", what, err)
+		default:
+			return fmt.Errorf("%s: the transaction has its tariff: %w", what, store.ErrAlreadyExists)
+		}
+	}
+	return nil
+}
+
+// SetTransactionAnalysis stores what was worked out about an ended transaction. What it
+// is given is checked before anything is sent, so that a call that is refused leaves a
+// transaction of the caller usable.
+func (s *Store) SetTransactionAnalysis(ctx context.Context, chargeStationId, transactionId string, analysis store.TransactionAnalysis) error {
+	what := fmt.Sprintf("set the analysis of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionAnalysis(analysis); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	params := SetTransactionAnalysisParams{
+		ChargeStationID: chargeStationId,
+		ID:              transactionId,
+		IdleStartedAt:   toNullTimestamptz(analysis.IdleStartedAt),
+		IdleS:           analysis.IdleS,
+		ChargingS:       analysis.ChargingS,
+		AnalysedAt:      pgtype.Timestamptz{Time: analysis.AnalysedAt, Valid: true},
+	}
+	if analysis.AveragePowerW != nil {
+		params.AveragePowerW = pgtype.Float8{Float64: *analysis.AveragePowerW, Valid: true}
+	}
+
+	rows, err := s.writeQueries(ctx).SetTransactionAnalysis(ctx, params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+	}
+	return nil
+}
+
+// SetTransactionCost stores what a transaction costs. What it is given is checked before
+// anything is sent, so that a call that is refused leaves a transaction of the caller
+// usable.
+func (s *Store) SetTransactionCost(ctx context.Context, chargeStationId, transactionId string, cost store.TransactionCost) error {
+	what := fmt.Sprintf("set the cost of transaction %s/%s", chargeStationId, transactionId)
+	if err := store.CheckTransactionCost(cost); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	q := s.writeQueries(ctx)
+	rows, err := q.SetTransactionCost(ctx, SetTransactionCostParams{
+		ChargeStationID: chargeStationId,
+		ID:              transactionId,
+		Currency:        cost.Currency,
+		ExclVat:         numericFromAmount(cost.Total.ExclVat),
+		InclVat:         numericFromAmount(cost.Total.InclVat),
+		Final:           cost.Final,
+		RatedAt:         pgtype.Timestamptz{Time: cost.RatedAt, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if rows == 0 {
+		// no such transaction, or one that keeps its final cost
+		_, err := q.GetTransaction(ctx, GetTransactionParams{ChargeStationID: chargeStationId, ID: transactionId})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+		case err != nil:
+			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	return nil
+}
+
 // NextOcpp16TransactionId returns the next CSMS-assigned OCPP 1.6 transaction id
 // (1..2147483647, wrapping).
 func (s *Store) NextOcpp16TransactionId(ctx context.Context) (int, error) {
@@ -371,6 +490,77 @@ func (s *Store) ListTransactionsForChargeStation(ctx context.Context, chargeStat
 	return result, total, nil
 }
 
+// QueryTransactions lists a page of the transactions of the orgs of the query, of every
+// charge station, without their meter values, with the location of their EVSE and the
+// debit CDR that stands.
+func (s *Store) QueryTransactions(ctx context.Context, q store.TransactionQuery) ([]*store.TransactionRecord, string, error) {
+	if err := store.CheckTransactionQuery(q); err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	after, first, err := store.DecodeTransactionCursor(q.Page.Cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	orgIds, err := orgIdArray(q.OrgIds)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	if len(orgIds) == 0 {
+		return []*store.TransactionRecord{}, "", nil
+	}
+	params := QueryTransactionsParams{
+		OrgIds:     orgIds,
+		StationKey: toPgText(q.StationKey),
+		Status:     toPgText(q.Status),
+		TokenUid:   toPgText(q.TokenUid),
+		// the start of a transaction is stored without a time zone, in UTC
+		FromTime:     toNullTimestamp(q.From),
+		ToTime:       toNullTimestamp(q.To),
+		FirstPage:    first,
+		AfterStart:   timestampFromTime(after.Start.UTC()),
+		AfterStation: after.StationKey,
+		AfterID:      after.Id,
+	}
+	if q.LocationId != nil {
+		locationId, ok := assetId(*q.LocationId)
+		if !ok {
+			// an id that is not a UUID names no location
+			return []*store.TransactionRecord{}, "", nil
+		}
+		params.LocationID = locationId
+	}
+	limit := q.Page.EffectiveLimit()
+	// one more row than the page tells whether there is a next page
+	if params.RowLimit, err = safeIntToInt32(limit + 1); err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+
+	rows, err := s.readQueries(ctx).QueryTransactions(ctx, params)
+	if err != nil {
+		return nil, "", fmt.Errorf("query transactions: %w", err)
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	records := make([]*store.TransactionRecord, len(rows))
+	for i := range rows {
+		records[i] = &store.TransactionRecord{
+			Transaction: transactionSummary(&rows[i].Transaction),
+			LocationId:  optionalUUIDString(rows[i].LocationID),
+			CdrId:       optionalUUIDString(rows[i].CdrID),
+		}
+	}
+	nextCursor := ""
+	if more {
+		last := rows[limit-1].Transaction
+		nextCursor = store.EncodeTransactionCursor(store.TransactionCursor{
+			Start: timeFromTimestamp(last.StartTimestamp), StationKey: last.ChargeStationID, Id: last.ID,
+		})
+	}
+	return records, nextCursor, nil
+}
+
 // Helper function to convert PostgreSQL Transaction to store.Transaction
 func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*store.Transaction, error) {
 	// Retrieve meter values for this transaction
@@ -396,6 +586,14 @@ func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*stor
 		}
 	}
 
+	transaction := transactionSummary(txn)
+	transaction.MeterValues = meterValues
+	return transaction, nil
+}
+
+// transactionSummary converts the row of a transaction to a store.Transaction without
+// meter values.
+func transactionSummary(txn *Transaction) *store.Transaction {
 	// Calculate sequence numbers
 	startSeqNo := 0
 	endedSeqNo := 0
@@ -416,7 +614,6 @@ func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*stor
 		TransactionId:     txn.ID,
 		IdToken:           txn.TokenUid,
 		TokenType:         txn.TokenType,
-		MeterValues:       meterValues,
 		StartSeqNo:        startSeqNo,
 		EndedSeqNo:        endedSeqNo,
 		UpdatedSeqNoCount: int(txn.UpdatedSeqNo),
@@ -433,5 +630,51 @@ func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*stor
 		IdTokenGroup:      stringFromText(txn.IDTokenGroup),
 		ReservationId:     fromNullInt32(txn.ReservationID),
 		OrgId:             uuidString(txn.OrgID),
-	}, nil
+		TariffId:          optionalUUIDString(txn.TariffID),
+		TariffVersion:     fromNullInt32(txn.TariffVersion),
+		TariffSource:      stringFromText(txn.TariffSource),
+		Analysis:          transactionAnalysis(txn),
+		Cost:              transactionCost(txn),
+		NoCdr:             txn.NoCdr,
+	}
+}
+
+// transactionCost returns the cost of the row of a transaction; nil for a transaction
+// that was not rated.
+func transactionCost(txn *Transaction) *store.TransactionCost {
+	if !txn.CostRatedAt.Valid {
+		return nil
+	}
+	exclVat, _, exclErr := amountFromNumeric(txn.CostExclVat)
+	inclVat, _, inclErr := amountFromNumeric(txn.CostInclVat)
+	if exclErr != nil || inclErr != nil {
+		// not what SetTransactionCost writes
+		return nil
+	}
+	return &store.TransactionCost{
+		Currency: txn.CostCurrency.String,
+		Total:    money.Price{ExclVat: exclVat, InclVat: inclVat},
+		Final:    txn.CostFinal.Bool,
+		RatedAt:  txn.CostRatedAt.Time.UTC(),
+	}
+}
+
+// transactionAnalysis returns the analysis of the row of a transaction; nil for a
+// transaction that was not analysed.
+func transactionAnalysis(txn *Transaction) *store.TransactionAnalysis {
+	if !txn.AnalysedAt.Valid {
+		return nil
+	}
+	analysis := &store.TransactionAnalysis{
+		IdleStartedAt: fromNullTimestamptz(txn.IdleStartedAt),
+		IdleS:         txn.IdleS.Int64,
+		ChargingS:     txn.ChargingS.Int64,
+		AnalysedAt:    txn.AnalysedAt.Time.UTC(),
+	}
+	if txn.AveragePowerW.Valid {
+		if f, err := txn.AveragePowerW.Float64Value(); err == nil && f.Valid {
+			analysis.AveragePowerW = &f.Float64
+		}
+	}
+	return analysis
 }

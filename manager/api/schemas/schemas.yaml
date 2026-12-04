@@ -428,6 +428,11 @@ components:
           type: string
           format: uuid
           description: The org that owns the token. When a token is set it defaults to the org of the caller and must be an org that the caller may reach. Absent in a response when the storage does not keep it
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The token group of the org that the token is in; absent for a token in no group. It is changed with the token group operations, and ignored when a token is set
     RemoteStartTransactionRequest:
       type: object
       description: Request to remotely start a charging transaction
@@ -760,6 +765,53 @@ components:
           type: integer
           format: int64
           description: Delivered energy in Wh, null while active or if unknown
+        idleStartedAt:
+          type: string
+          format: date-time
+          description: When the transaction stopped charging, as worked out from its meter readings after it ended. Equal to the stop time when it charged until then. Null while active, and when it was not analysed or had no meter reading to tell from
+        idleS:
+          type: integer
+          format: int64
+          description: Idle time in seconds, plugged in after charging ended (from idleStartedAt to the stop). Null while active or if not analysed
+        chargingS:
+          type: integer
+          format: int64
+          description: Charging time in seconds, the duration of the transaction less idleS. Null while active or if not analysed
+        averagePowerW:
+          type: number
+          format: double
+          description: Average power in W over the intervals between two changes of the energy register in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
+        tariffId:
+          type: string
+          description: The tariff that the transaction is charged with, chosen when it started. Null for a transaction without a tariff
+        tariffVersion:
+          type: integer
+          description: The version of that tariff that the transaction is charged with. It stays the same when the tariff gets a new version
+        cost:
+          $ref: '#/components/schemas/TransactionCost'
+    TransactionCost:
+      type: object
+      description: What a transaction costs with its tariff, as the rating engine worked it out. The total of the price, of which every part (start fee, energy, charging time, parking time) was rounded on its own. Null for a transaction that was not rated, among them the transactions without a tariff when the manager has no price for them
+      required:
+      - currency
+      - exclVat
+      - inclVat
+      - final
+      properties:
+        currency:
+          type: string
+          description: The currency of the tariff (ISO 4217)
+        exclVat:
+          type: number
+          format: double
+          description: The total without VAT
+        inclVat:
+          type: number
+          format: double
+          description: The total with VAT
+        final:
+          type: boolean
+          description: False for the cost so far of a transaction that runs (it is worked out again with its meter values, at most once in the running cost interval), true for the cost of a transaction that has ended
     TransactionDetail:
       type: object
       description: Detailed transaction information including meter values
@@ -813,6 +865,30 @@ components:
           type: integer
           format: int64
           description: Delivered energy in Wh, null while active or if unknown
+        idleStartedAt:
+          type: string
+          format: date-time
+          description: When the transaction stopped charging, as worked out from its meter readings after it ended. Equal to the stop time when it charged until then. Null while active, and when it was not analysed or had no meter reading to tell from
+        idleS:
+          type: integer
+          format: int64
+          description: Idle time in seconds, plugged in after charging ended (from idleStartedAt to the stop). Null while active or if not analysed
+        chargingS:
+          type: integer
+          format: int64
+          description: Charging time in seconds, the duration of the transaction less idleS. Null while active or if not analysed
+        averagePowerW:
+          type: number
+          format: double
+          description: Average power in W over the intervals between two changes of the energy register in which the transaction charged, 0 when there was none. Null while active, if not analysed, or without two meter readings
+        tariffId:
+          type: string
+          description: The tariff that the transaction is charged with, chosen when it started. Null for a transaction without a tariff
+        tariffVersion:
+          type: integer
+          description: The version of that tariff that the transaction is charged with. It stays the same when the tariff gets a new version
+        cost:
+          $ref: '#/components/schemas/TransactionCost'
         meterValues:
           type: array
           items:
@@ -2215,6 +2291,14 @@ components:
           items:
             type: string
             maxLength: 255
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: |
+            The id of the tariff of the connectors at the location that have none of their
+            own: a tariff of the org and of the party of the location. A change that leaves
+            it out takes it away
     AssetLocation:
       type: object
       description: A location of an org, with the charge stations at it
@@ -2237,6 +2321,7 @@ components:
       - facilities
       - charging_when_closed
       - external_refs
+      - default_tariff_ref
       - version
       - created_at
       - updated_at
@@ -2292,6 +2377,12 @@ components:
           type: array
           items:
             type: string
+        default_tariff_ref:
+          type: string
+          format: uuid
+          x-go-type: string
+          nullable: true
+          description: The id of the tariff of the connectors at the location that have none of their own
         version:
           type: integer
           format: int64
@@ -2471,12 +2562,12 @@ components:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the tariff of the connector
+          description: The id of the tariff of the connector - a tariff of the org and of the party of the location
         adhoc_tariff_ref:
           type: string
           format: uuid
           x-go-type: string
-          description: The id of the ad hoc payment tariff of the connector
+          description: The id of the ad hoc payment tariff of the connector - a tariff of the org and of the party of the location whose current version has the type `AD_HOC_PAYMENT`
     AssetConnector:
       type: object
       description: A connector of an EVSE
@@ -2892,3 +2983,1256 @@ components:
           type: boolean
           default: false
           description: Decommission the charge station also while a transaction is running on it
+    Price:
+      type: object
+      description: An amount of money without and with VAT
+      required:
+      - exclVat
+      - inclVat
+      properties:
+        exclVat:
+          type: number
+          description: The amount without VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        inclVat:
+          type: number
+          description: The amount with VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    CdrFinancialType:
+      type: string
+      description: Whether a CDR charges a session (`DEBIT`) or takes a CDR back (`CREDIT`)
+      enum:
+      - DEBIT
+      - CREDIT
+      x-enum-varnames:
+      - CdrFinancialTypeDebit
+      - CdrFinancialTypeCredit
+    CdrToken:
+      type: object
+      description: The token of a session, as it was when the first CDR of the session was made
+      required:
+      - uid
+      - type
+      - contractId
+      - countryCode
+      - partyId
+      properties:
+        uid:
+          type: string
+        type:
+          type: string
+          description: The OCPI token type - AD_HOC_USER, APP_USER, OTHER or RFID
+        contractId:
+          type: string
+        countryCode:
+          type: string
+          description: The country code of the party that issued the token; empty for a token that is not stored
+        partyId:
+          type: string
+          description: The party id of the party that issued the token; empty for a token that is not stored
+        tokenGroupId:
+          type: string
+          description: The token group of the org that the token was in
+    CdrLocation:
+      type: object
+      description: |
+        Where a session took place, as it was when the first CDR of the session was made.
+        The fields of the EVSE and of the connector are empty when the asset model did not
+        have them
+      required:
+      - id
+      - address
+      - city
+      - country
+      - latitude
+      - longitude
+      - evseUid
+      - evseId
+      - connectorId
+      - connectorStandard
+      - connectorFormat
+      - connectorPowerType
+      - timeZone
+      - stationId
+      properties:
+        id:
+          type: string
+          description: The OCPI id of the location
+        name:
+          type: string
+        address:
+          type: string
+        city:
+          type: string
+        postalCode:
+          type: string
+        state:
+          type: string
+        country:
+          type: string
+          description: ISO 3166-1 alpha-3 code
+        latitude:
+          type: string
+        longitude:
+          type: string
+        evseUid:
+          type: string
+          description: The id of the EVSE in the asset model
+        evseId:
+          type: string
+          description: The eMI3 id of the EVSE
+        connectorId:
+          type: string
+          description: The OCPI id of the connector
+        connectorStandard:
+          type: string
+        connectorFormat:
+          type: string
+        connectorPowerType:
+          type: string
+        timeZone:
+          type: string
+          description: The IANA time zone of the location
+        stationId:
+          type: string
+          description: The id of the charge station without its org key
+        externalRefs:
+          type: array
+          description: The references of the location in other systems
+          items:
+            type: string
+    CdrDimension:
+      type: object
+      description: What was measured in a charging period (OCPI CdrDimension)
+      required:
+      - type
+      - volume
+      properties:
+        type:
+          type: string
+          description: ENERGY (kWh), TIME (hours of charging) or PARKING_TIME (hours plugged in without charging)
+        volume:
+          type: number
+          format: double
+    CdrChargingPeriod:
+      type: object
+      description: A part of a session during which the same prices applied (OCPI ChargingPeriod)
+      required:
+      - startDateTime
+      - dimensions
+      properties:
+        startDateTime:
+          type: string
+          format: date-time
+        dimensions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrDimension'
+        tariffId:
+          type: string
+          description: The tariff of the session; left out for a session without one
+    CdrTimeBreakdown:
+      type: object
+      description: How a time dimension of a session was charged - the charging time or the idle time
+      required:
+      - totalS
+      - graceS
+      - billableS
+      - stepSizeS
+      - steps
+      - minutes
+      - cost
+      properties:
+        totalS:
+          type: integer
+          format: int64
+          description: The time of the session in the state of the dimension, in seconds
+        graceS:
+          type: integer
+          format: int64
+          description: The part of it in the grace period, which is never charged
+        billableS:
+          type: integer
+          format: int64
+          description: The part of it after the grace period for which a price applied, before it was rounded up to steps
+        stepSizeS:
+          type: integer
+          format: int32
+          description: The step of the price component that applied last; 0 when nothing was charged
+        steps:
+          type: integer
+          format: int64
+          description: The number of steps that the charged time was rounded up to
+        minutes:
+          type: number
+          format: double
+          description: The time of the session in the state of the dimension, in minutes
+        cost:
+          $ref: '#/components/schemas/Price'
+    CdrEnergyBreakdown:
+      type: object
+      description: How the energy of a session was charged
+      required:
+      - wh
+      - billedWh
+      - cost
+      properties:
+        wh:
+          type: integer
+          format: int64
+          description: The energy of the session in Wh
+        billedWh:
+          type: integer
+          format: int64
+          description: The energy that was charged, rounded up to the step of the price component that applied last
+        cost:
+          $ref: '#/components/schemas/Price'
+    CdrPriceBreakdown:
+      type: object
+      description: |
+        The price of a session by its parts. Every part is rounded on its own; the total is
+        their sum, or the minimum or the maximum price of the tariff when the sum is below
+        or above it. In a CDR that a manual correction made, the quantities are those of
+        the CDR that was corrected and the amounts those that the correction set
+      required:
+      - flat
+      - energy
+      - time
+      - parking
+      - minPriceApplied
+      - maxPriceApplied
+      - total
+      properties:
+        flat:
+          $ref: '#/components/schemas/Price'
+        energy:
+          $ref: '#/components/schemas/CdrEnergyBreakdown'
+        time:
+          $ref: '#/components/schemas/CdrTimeBreakdown'
+        parking:
+          $ref: '#/components/schemas/CdrTimeBreakdown'
+        adjustment:
+          allOf:
+          - $ref: '#/components/schemas/Price'
+          description: What the minimum or the maximum price of the tariff added to the sum of the parts (negative for the maximum price); left out when neither applied
+        minPriceApplied:
+          type: boolean
+        maxPriceApplied:
+          type: boolean
+        total:
+          $ref: '#/components/schemas/Price'
+    CdrCorrectionMode:
+      type: string
+      description: |
+        How a CDR is corrected: `rerate` rates the session again, `manual` sets amounts of
+        its price by hand, `credit_only` takes the CDR back and charges nothing in its
+        place
+      enum:
+      - rerate
+      - manual
+      - credit_only
+      x-enum-varnames:
+      - CdrCorrectionModeRerate
+      - CdrCorrectionModeManual
+      - CdrCorrectionModeCreditOnly
+    CdrCorrection:
+      type: object
+      description: Why a CDR exists that is not the first of its transaction - it is the credit or the new debit CDR of a correction
+      required:
+      - mode
+      - reason
+      - actor
+      - originalCdrId
+      - at
+      properties:
+        mode:
+          $ref: '#/components/schemas/CdrCorrectionMode'
+        reason:
+          type: string
+        actor:
+          type: string
+          description: Who asked for the correction - the subject of the caller, followed by `;act=` and whoever acted as the subject when somebody did
+        originalCdrId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that was corrected
+        at:
+          type: string
+          format: date-time
+    Cdr:
+      type: object
+      description: |
+        A charge detail record: what an ended transaction is charged. A stored CDR never
+        changes. The first CDR of a transaction is its debit CDR with revision 0; a
+        correction adds a credit CDR, which takes a CDR back with its amounts negated, and
+        a new debit CDR with the next revision
+      required:
+      - orgId
+      - chargeStationId
+      - transactionId
+      - revision
+      - financialType
+      - startDateTime
+      - endDateTime
+      - authMethod
+      - token
+      - currency
+      - chargingPeriods
+      - priceBreakdown
+      - totalEnergyWh
+      - totalTimeS
+      - totalChargingS
+      - totalParkingS
+      - totalCost
+      - totalFixedCost
+      - totalEnergyCost
+      - totalTimeCost
+      - totalParkingCost
+      - unpriced
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the CDR; left out for a CDR that is not stored (a dry run)
+        ocpiId:
+          type: string
+          description: The OCPI id of the CDR; left out for a CDR that is not stored
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The org of the CDR - the org of its transaction, also after the charge station has moved to another org
+        partyRef:
+          type: string
+          description: The party of the org that the location of the session belongs to; left out when it is not known
+        countryCode:
+          type: string
+          description: The OCPI country code of that party
+        partyId:
+          type: string
+          description: The OCPI party id of that party
+        chargeStationId:
+          type: string
+          description: The charge station of the session
+        transactionId:
+          type: string
+          description: The id that the transaction is stored with
+        revision:
+          type: integer
+          description: 0 for the first debit CDR of a transaction, one more for each debit CDR that a correction makes; a credit CDR has the revision of the CDR that it takes back
+        financialType:
+          $ref: '#/components/schemas/CdrFinancialType'
+        creditReferenceId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that a credit CDR takes back; left out for a debit CDR
+        startDateTime:
+          type: string
+          format: date-time
+        endDateTime:
+          type: string
+          format: date-time
+        authMethod:
+          type: string
+          description: How the session was authorised (OCPI AuthMethod) - AUTH_REQUEST, COMMAND or WHITELIST
+        authorizationReference:
+          type: string
+        token:
+          $ref: '#/components/schemas/CdrToken'
+        location:
+          $ref: '#/components/schemas/CdrLocation'
+        locationId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The location of the session in the asset model
+        evseUid:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The EVSE of the session in the asset model
+        connectorUid:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The connector of the session in the asset model
+        meterId:
+          type: string
+          description: The serial number of the meter that the charge station reported
+        meterStartWh:
+          type: integer
+          format: int64
+        meterStopWh:
+          type: integer
+          format: int64
+        currency:
+          type: string
+          description: The currency of the amounts (ISO 4217)
+        tariffId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The tariff that the session was rated with; left out for a session without one
+        tariffVersion:
+          type: integer
+          description: The version of that tariff
+        tariffSource:
+          type: string
+          description: The rule that chose the tariff at the start of the session, or `correction` for a tariff that a correction named
+        tariff:
+          $ref: '#/components/schemas/CdrTariff'
+        chargingPeriods:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrChargingPeriod'
+        priceBreakdown:
+          $ref: '#/components/schemas/CdrPriceBreakdown'
+        priceInfo:
+          $ref: '#/components/schemas/CdrPriceInfo'
+        totalEnergyWh:
+          type: integer
+          format: int64
+        totalTimeS:
+          type: integer
+          format: int64
+          description: The duration of the session in seconds
+        totalChargingS:
+          type: integer
+          format: int64
+          description: The part of the duration in which the session charged
+        totalParkingS:
+          type: integer
+          format: int64
+          description: The part of the duration after the session stopped charging
+        totalCost:
+          $ref: '#/components/schemas/Price'
+        totalFixedCost:
+          $ref: '#/components/schemas/Price'
+        totalEnergyCost:
+          $ref: '#/components/schemas/Price'
+        totalTimeCost:
+          $ref: '#/components/schemas/Price'
+        totalParkingCost:
+          $ref: '#/components/schemas/Price'
+        unpriced:
+          type: boolean
+          description: The costs of zero are not a price - the session had no tariff, or could not be rated
+        remark:
+          type: string
+        correction:
+          $ref: '#/components/schemas/CdrCorrection'
+        createdAt:
+          type: string
+          format: date-time
+          description: When the CDR was stored; left out for a CDR that is not stored
+        chain:
+          type: array
+          description: |
+            Every CDR of the transaction of the CDR, the CDR itself among them, by revision,
+            the debit CDR of a revision before the credit CDR that takes it back. It is only
+            in the answer to a read of one CDR
+          items:
+            $ref: '#/components/schemas/CdrChainEntry'
+    CdrTariff:
+      description: |
+        The tariff version that a session was rated with, as it was. A session that was
+        rated with the price of the manager for sessions without a tariff has that price
+        here, without `tariffId`, `version` and `createdAt`
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        properties:
+          tariffId:
+            type: string
+            format: uuid
+            x-go-type: string
+          version:
+            type: integer
+            description: The number of the version
+          createdAt:
+            type: string
+            format: date-time
+          createdBy:
+            type: string
+            description: Who made the version
+    CdrPriceInfo:
+      type: object
+      description: |
+        The price of a session as a flat list of amounts without VAT, as billing systems
+        read it, with the minutes and the steps of the charging and the parking time. The
+        amounts are those of `priceBreakdown`
+      x-go-type: json.RawMessage
+      properties:
+        startPrice:
+          type: number
+          description: The start fee
+        energyPrice:
+          type: number
+        chargingTimePrice:
+          type: number
+        parkingTimePrice:
+          type: number
+        totalPrice:
+          type: number
+        totalChargingTimeInMinutes:
+          type: number
+        totalChargingTimeSteps:
+          type: integer
+          format: int64
+        totalParkingTimeInMinutes:
+          type: number
+        totalParkingTimeSteps:
+          type: integer
+          format: int64
+    CdrChainEntry:
+      type: object
+      description: A CDR of a transaction, in the list of the CDRs that its corrections made
+      required:
+      - id
+      - ocpiId
+      - revision
+      - financialType
+      - currency
+      - totalCost
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        ocpiId:
+          type: string
+        revision:
+          type: integer
+        financialType:
+          $ref: '#/components/schemas/CdrFinancialType'
+        creditReferenceId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR that a credit CDR takes back; left out for a debit CDR
+        currency:
+          type: string
+        totalCost:
+          $ref: '#/components/schemas/Price'
+        correction:
+          $ref: '#/components/schemas/CdrCorrection'
+        createdAt:
+          type: string
+          format: date-time
+    CdrPeriodField:
+      type: string
+      description: What a period of CDRs is about - the start of the session, or the time at which the CDR was stored
+      default: start
+      enum:
+      - start
+      - created
+      x-enum-varnames:
+      - CdrPeriodFieldStart
+      - CdrPeriodFieldCreated
+    CdrSummaryFormat:
+      type: string
+      description: The form of the answer with the sums of CDRs
+      default: json
+      enum:
+      - json
+      - csv
+      x-enum-varnames:
+      - CdrSummaryFormatJson
+      - CdrSummaryFormatCsv
+    CdrPage:
+      type: object
+      description: A page of CDRs
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cdr'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    CdrSummaryRow:
+      type: object
+      description: The sums of the CDRs of one issuer of tokens in one currency
+      required:
+      - emsp
+      - currency
+      - cdrCount
+      - totalExclVat
+      - totalInclVat
+      - totalEnergyKwh
+      properties:
+        emsp:
+          type: string
+          description: The party that issued the tokens of the CDRs, as `CC*PID`, or `none` for the CDRs whose token has no issuer
+        countryCode:
+          type: string
+          description: The country code of that party; left out for `none`
+        partyId:
+          type: string
+          description: The party id of that party; left out for `none`
+        currency:
+          type: string
+          description: The currency of the amounts (ISO 4217)
+        cdrCount:
+          type: integer
+          format: int64
+          description: The number of CDRs, debit and credit CDRs alike
+        totalExclVat:
+          type: number
+          description: The sum of the total costs without VAT. The amounts of a credit CDR are negative, so a CDR and its credit CDR add up to nothing
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        totalInclVat:
+          type: number
+          description: The sum of the total costs with VAT
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        totalEnergyKwh:
+          type: number
+          format: double
+          description: The energy of the debit CDRs less that of the credit CDRs, in kWh
+    CdrSummary:
+      type: object
+      description: The sums of a selection of CDRs for each issuer of tokens and currency, the row with the most CDRs first
+      required:
+      - rows
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/CdrSummaryRow'
+    Session:
+      description: |
+        A charging session - a transaction of a charge station, in the list of the
+        sessions of every charge station
+      allOf:
+      - $ref: '#/components/schemas/TransactionSummary'
+      - type: object
+        required:
+        - chargeStationId
+        - orgId
+        properties:
+          chargeStationId:
+            type: string
+            description: The charge station of the session, as in `/cs/{csId}`
+          orgId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The org of the session - the org that owned the charge station when the session started, also after the charge station has moved to another org
+          locationId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The location of the EVSE of the session in the asset model as it is now; left out when the asset model has no such EVSE of the org of the session
+          tariffSource:
+            type: string
+            description: The rule that chose the tariff at the start of the session; left out for a session whose tariff was not chosen
+          cdrId:
+            type: string
+            format: uuid
+            x-go-type: string
+            description: The CDR of the session - its newest debit CDR, unless a correction took that one back and charged nothing in its place. Left out for a session that runs, and for one without a CDR
+    SessionPage:
+      type: object
+      description: A page of sessions
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    CdrManualComponent:
+      type: object
+      description: The amount of one part of a price that a manual correction sets
+      required:
+      - exclVat
+      properties:
+        exclVat:
+          type: number
+          minimum: 0
+          description: The amount without VAT, with no more decimals than the amounts of a rating have (2 unless the manager is set up otherwise)
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        vat:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: The VAT in percent that the amount with VAT is worked out with; when left out, the VAT that the part had in the CDR that is corrected (none when that part cost nothing)
+          x-go-type: money.Percent
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    CdrManualComponents:
+      type: object
+      description: (`manual`) The parts of the price that a manual correction sets, at least one - the start fee, the energy, the charging time and the parking time
+      properties:
+        flat:
+          $ref: '#/components/schemas/CdrManualComponent'
+        energy:
+          $ref: '#/components/schemas/CdrManualComponent'
+        time:
+          $ref: '#/components/schemas/CdrManualComponent'
+        parking:
+          $ref: '#/components/schemas/CdrManualComponent'
+    CdrCorrectionRequest:
+      type: object
+      description: How a CDR is corrected
+      required:
+      - mode
+      - reason
+      properties:
+        mode:
+          $ref: '#/components/schemas/CdrCorrectionMode'
+        reason:
+          type: string
+          maxLength: 255
+          description: Why the CDR is corrected; recorded in the new CDRs and in the `cdr.corrected` event
+        remark:
+          type: string
+          maxLength: 255
+          description: The remark of the new CDRs; when left out they keep the remark of the CDR that is corrected
+        tariffId:
+          type: string
+          description: (`rerate`) A tariff of the org of the CDR to rate the session with; when left out, the tariff of the CDR
+        tariffVersion:
+          type: integer
+          description: (`rerate`) The version of the tariff to rate with, also an old one; when left out, its current version
+        idleStartedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: (`rerate`) The start of the idle time of the session, a moment of the session, or `null` for a session that was never idle; when left out, the start that the CDR was rated with
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        components:
+          $ref: '#/components/schemas/CdrManualComponents'
+    CdrCorrectionResult:
+      type: object
+      description: A correction of a CDR
+      required:
+      - original
+      - credit
+      - debit
+      - delta
+      properties:
+        original:
+          $ref: '#/components/schemas/Cdr'
+        credit:
+          $ref: '#/components/schemas/Cdr'
+        debit:
+          allOf:
+          - $ref: '#/components/schemas/Cdr'
+          nullable: true
+          description: The new debit CDR; `null` for a correction that only takes back
+        delta:
+          $ref: '#/components/schemas/Price'
+    CdrCorrectionConflict:
+      type: object
+      description: Why a CDR cannot be corrected
+      required:
+      - status
+      - error
+      properties:
+        status:
+          type: string
+          description: The status description
+        error:
+          type: string
+          description: Starts with `already_corrected` for a CDR that was corrected before, and with `not_a_debit` for a credit CDR
+        currentCdrId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The CDR of the transaction that can be corrected - its newest debit CDR; left out when the transaction has none, because its last correction only took back
+    TariffType:
+      type: string
+      description: The kind of a tariff (OCPI TariffType)
+      enum:
+      - AD_HOC_PAYMENT
+      - PROFILE_CHEAP
+      - PROFILE_FAST
+      - PROFILE_GREEN
+      - REGULAR
+      x-enum-varnames:
+      - TariffTypeAdHocPayment
+      - TariffTypeProfileCheap
+      - TariffTypeProfileFast
+      - TariffTypeProfileGreen
+      - TariffTypeRegular
+    TariffDisplayText:
+      type: object
+      description: A text in a language (OCPI DisplayText)
+      required:
+      - language
+      - text
+      properties:
+        language:
+          type: string
+          minLength: 2
+          maxLength: 2
+          description: ISO 639-1 language code
+        text:
+          type: string
+          maxLength: 512
+    TariffPriceComponent:
+      type: object
+      description: |
+        One price of a tariff element (OCPI PriceComponent), with two extensions for the time
+        dimensions - a grace period and a price per step
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          description: What the component charges for (OCPI TariffDimensionType)
+          enum:
+          - ENERGY
+          - FLAT
+          - PARKING_TIME
+          - TIME
+          x-enum-varnames:
+          - TariffPriceComponentTypeEnergy
+          - TariffPriceComponentTypeFlat
+          - TariffPriceComponentTypeParkingTime
+          - TariffPriceComponentTypeTime
+        price:
+          type: number
+          minimum: 0
+          description: |
+            The price without VAT, with at most 4 decimals: per kWh (`ENERGY`), per hour (`TIME`,
+            `PARKING_TIME`) or per session (`FLAT`). It is required, unless the component has
+            a `pricePerStep`: it is then the price per hour that follows from it, and can be
+            left out
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        vat:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: The VAT of the price in percent, with at most 2 decimals; left out when no VAT applies
+          x-go-type: money.Percent
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+        stepSize:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The smallest amount that is billed - Wh (`ENERGY`) or seconds (`TIME`, `PARKING_TIME`); 1 when left out or 0. It has no meaning for `FLAT`
+        gracePeriodS:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            (`TIME`, `PARKING_TIME`) The first seconds of the dimension that are free - of the
+            session for the charging time, after the session stopped charging for the parking
+            time. Every component of a dimension of a tariff has the same grace period
+        pricePerStep:
+          type: number
+          minimum: 0
+          description: (`TIME`, `PARKING_TIME`) The price without VAT of one step of `stepSize` seconds, with at most 4 decimals. The time is then billed as started steps times this price
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/thoughtworks/maeve-csms/manager/money
+    TariffRestrictions:
+      type: object
+      description: When a tariff element applies (OCPI TariffRestrictions). Times and dates are local to the location of the session
+      properties:
+        startTime:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Time of day from which the element applies, `HH:MM`
+        endTime:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Time of day before which the element applies, `HH:MM`; before `startTime` it is on the next day
+        startDate:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Date from which the element applies, `YYYY-MM-DD`
+        endDate:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Date before which the element applies, `YYYY-MM-DD`
+        minKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh from which the element applies
+        maxKwh:
+          type: number
+          format: double
+          description: Energy of the session in kWh below which the element applies
+        minCurrent:
+          type: number
+          format: double
+          description: Current in A, the sum over the phases, from which the element applies
+        maxCurrent:
+          type: number
+          format: double
+          description: Current in A below which the element applies
+        minPower:
+          type: number
+          format: double
+          description: Power in kW from which the element applies
+        maxPower:
+          type: number
+          format: double
+          description: Power in kW below which the element applies
+        minDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session from which the element applies
+        maxDuration:
+          type: integer
+          format: int32
+          description: Seconds since the start of the session before which the element applies
+        dayOfWeek:
+          type: array
+          description: The days of the week on which the element applies, each at most once
+          items:
+            type: string
+            enum:
+            - MONDAY
+            - TUESDAY
+            - WEDNESDAY
+            - THURSDAY
+            - FRIDAY
+            - SATURDAY
+            - SUNDAY
+            x-enum-varnames:
+            - TariffDayOfWeekMonday
+            - TariffDayOfWeekTuesday
+            - TariffDayOfWeekWednesday
+            - TariffDayOfWeekThursday
+            - TariffDayOfWeekFriday
+            - TariffDayOfWeekSaturday
+            - TariffDayOfWeekSunday
+        reservation:
+          type: string
+          description: The element is for a reservation, or for a reservation that expires (OCPI ReservationRestrictionType)
+          enum:
+          - RESERVATION
+          - RESERVATION_EXPIRES
+          x-enum-varnames:
+          - TariffReservationReservation
+          - TariffReservationReservationExpires
+    TariffElement:
+      type: object
+      description: A group of price components that applies when its restrictions hold (OCPI TariffElement). Of the elements with a component of a dimension, the first one that applies charges it
+      required:
+      - priceComponents
+      properties:
+        priceComponents:
+          type: array
+          minItems: 1
+          description: The prices of the element, at most one of each type
+          items:
+            $ref: '#/components/schemas/TariffPriceComponent'
+        restrictions:
+          $ref: '#/components/schemas/TariffRestrictions'
+    TariffIdleDetection:
+      type: object
+      description: |
+        How the sessions of a tariff are told to have stopped charging - a session is idle
+        while it draws less than the higher of the two powers. What is left out comes from
+        the settings of the manager
+      properties:
+        chargingPowerShare:
+          type: number
+          format: double
+          maximum: 1
+          description: A share of the highest power of the connector, above 0 and at most 1
+        minChargingPowerW:
+          type: number
+          format: double
+          minimum: 0
+          description: A power in W
+    TariffVersionInput:
+      type: object
+      description: The content of a tariff - an OCPI 2.2.1 Tariff with the extensions of the price components and the idle detection settings
+      required:
+      - currency
+      - elements
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: The currency of the prices (ISO 4217)
+        type:
+          $ref: '#/components/schemas/TariffType'
+        tariffAltText:
+          type: array
+          description: Texts that describe the tariff, one per language
+          items:
+            $ref: '#/components/schemas/TariffDisplayText'
+        tariffAltUrl:
+          type: string
+          maxLength: 255
+          description: The address of a page that describes the tariff
+        minPrice:
+          allOf:
+          - $ref: '#/components/schemas/Price'
+          description: What a session costs at least
+        maxPrice:
+          allOf:
+          - $ref: '#/components/schemas/Price'
+          description: What a session costs at most
+        startDateTime:
+          type: string
+          format: date-time
+          description: From when the tariff is chosen for new sessions; from now on when left out
+        endDateTime:
+          type: string
+          format: date-time
+          description: Until when the tariff is chosen for new sessions; without an end when left out
+        elements:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TariffElement'
+        energyMix:
+          type: object
+          nullable: true
+          x-omitempty: true
+          additionalProperties: true
+          description: An OCPI 2.2.1 EnergyMix document, with the field names of OCPI; it is kept as it is given. `null` is no energy mix
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        idleDetection:
+          $ref: '#/components/schemas/TariffIdleDetection'
+    TariffInput:
+      description: A new tariff - what identifies it, and the content of its first version
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        required:
+        - partyRef
+        - name
+        properties:
+          orgId:
+            type: string
+            format: uuid
+            description: The org of the tariff - the org of the caller when left out, or an org in its scope
+          partyRef:
+            type: string
+            minLength: 1
+            description: The id of the party of the tenant that publishes the tariff, a CPO party
+          ocpiId:
+            type: string
+            minLength: 1
+            maxLength: 36
+            description: The OCPI id of the tariff, unique per party; the id of the tariff when left out
+          name:
+            type: string
+            minLength: 1
+            maxLength: 255
+            description: A label for the owner of the tariff; it can change and is not part of a version
+    TariffRename:
+      type: object
+      description: The new name of a tariff
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+    TariffVersion:
+      description: The content of a tariff at one version. A stored version never changes
+      allOf:
+      - $ref: '#/components/schemas/TariffVersionInput'
+      - type: object
+        required:
+        - tariffId
+        - version
+        - createdAt
+        properties:
+          tariffId:
+            type: string
+            format: uuid
+            x-go-type: string
+          version:
+            type: integer
+            description: The number of the version - 1 for the first version of a tariff
+          createdAt:
+            type: string
+            format: date-time
+          createdBy:
+            type: string
+            description: Who made the version - the subject of the caller, followed by `;act=` and whoever acted as the subject when somebody did
+    Tariff:
+      type: object
+      description: A tariff of an org, published through OCPI by one of the parties of the org. What a session is charged is in the versions of the tariff
+      required:
+      - id
+      - orgId
+      - partyRef
+      - ocpiId
+      - name
+      - currentVersion
+      - createdAt
+      - updatedAt
+      - current
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        partyRef:
+          type: string
+          description: The id of the party of the tenant that publishes the tariff
+        ocpiId:
+          type: string
+          description: The OCPI id of the tariff, unique per party
+        name:
+          type: string
+        currentVersion:
+          type: integer
+          description: The number of the newest version; the `ETag` of the tariff
+        current:
+          $ref: '#/components/schemas/TariffVersion'
+        deletedAt:
+          type: string
+          format: date-time
+          description: When the tariff was deleted; left out for a tariff that is in use
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TariffPage:
+      type: object
+      description: A page of tariffs
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tariff'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenGroupInput:
+      type: object
+      description: The fields of a token group that its owner sets
+      required:
+      - name
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: |
+            The org of the token group: on a create the org of the caller when left out, or
+            an org in its scope; on a change the org that the group has
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The name of the group, unique in its org
+        prefixMatch:
+          type: boolean
+          default: false
+          description: The UIDs of the tokens of the group are prefixes - a presented UID that starts with one of them, in any case, belongs to the group
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with, whatever the tariff of the connector - a tariff of the org. A change that leaves it out takes it away
+    TokenGroup:
+      type: object
+      description: A group of tokens of an org, which the org can charge with a tariff of their own
+      required:
+      - id
+      - orgId
+      - name
+      - prefixMatch
+      - version
+      - createdAt
+      - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        name:
+          type: string
+        prefixMatch:
+          type: boolean
+        overrideTariffRef:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The id of the tariff that the tokens of the group are charged with; left out for a group without one
+        version:
+          type: integer
+          format: int64
+          description: Changes with every change of the group (not of its tokens); the `ETag` of the group
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TokenGroupPage:
+      type: object
+      description: A page of token groups
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenGroup'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenPage:
+      type: object
+      description: A page of tokens
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Token'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
