@@ -536,6 +536,37 @@ type ResetRequest struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type SessionRule struct {
+	ID        pgtype.UUID        `db:"id" json:"id"`
+	OrgID     pgtype.UUID        `db:"org_id" json:"org_id"`
+	Scope     string             `db:"scope" json:"scope"`
+	ScopeRef  string             `db:"scope_ref" json:"scope_ref"`
+	Kind      string             `db:"kind" json:"kind"`
+	Name      pgtype.Text        `db:"name" json:"name"`
+	Params    []byte             `db:"params" json:"params"`
+	Enabled   bool               `db:"enabled" json:"enabled"`
+	Version   int64              `db:"version" json:"version"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type SessionRuleEvent struct {
+	ID            pgtype.UUID        `db:"id" json:"id"`
+	OrgID         pgtype.UUID        `db:"org_id" json:"org_id"`
+	RuleID        pgtype.UUID        `db:"rule_id" json:"rule_id"`
+	Kind          string             `db:"kind" json:"kind"`
+	Stage         string             `db:"stage" json:"stage"`
+	DryRun        bool               `db:"dry_run" json:"dry_run"`
+	DedupeKey     string             `db:"dedupe_key" json:"dedupe_key"`
+	StationKey    string             `db:"station_key" json:"station_key"`
+	ConnectorID   pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	TransactionID pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	TokenUid      pgtype.Text        `db:"token_uid" json:"token_uid"`
+	Details       []byte             `db:"details" json:"details"`
+	CommandID     pgtype.UUID        `db:"command_id" json:"command_id"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
 type Tariff struct {
 	ID             pgtype.UUID        `db:"id" json:"id"`
 	OrgID          pgtype.UUID        `db:"org_id" json:"org_id"`
@@ -656,6 +687,7 @@ type Transaction struct {
 	CostFinal       pgtype.Bool        `db:"cost_final" json:"cost_final"`
 	CostRatedAt     pgtype.Timestamptz `db:"cost_rated_at" json:"cost_rated_at"`
 	NoCdr           bool               `db:"no_cdr" json:"no_cdr"`
+	TokenGroupID    pgtype.UUID        `db:"token_group_id" json:"token_group_id"`
 }
 
 type TransactionMeterValue struct {

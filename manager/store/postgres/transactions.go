@@ -250,6 +250,13 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 	if details == nil {
 		details = &store.TransactionDetails{}
 	}
+	// checked before anything is sent, so that a call that is refused leaves a
+	// transaction of the caller usable
+	tokenGroupId, err := optionalUUID(details.TokenGroupId)
+	if err != nil {
+		return fmt.Errorf("failed to update transaction details for %s/%s: invalid token group id %q: %w",
+			chargeStationId, transactionId, *details.TokenGroupId, err)
+	}
 
 	rows, err := s.writeQueries(ctx).UpdateTransactionDetails(ctx, UpdateTransactionDetailsParams{
 		ChargeStationID: chargeStationId,
@@ -264,6 +271,7 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 		StopReason:      textFromString(details.StopReason),
 		IDTokenGroup:    textFromString(details.IdTokenGroup),
 		ReservationID:   toNullInt32(details.ReservationId),
+		TokenGroupID:    tokenGroupId,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update transaction details for %s/%s: %w", chargeStationId, transactionId, err)
@@ -561,6 +569,31 @@ func (s *Store) QueryTransactions(ctx context.Context, q store.TransactionQuery)
 	return records, nextCursor, nil
 }
 
+// ListOpenTransactions lists a page of the transactions that have not ended, of every org
+// and charge station, without their meter values, by charge station and id.
+func (s *Store) ListOpenTransactions(ctx context.Context, afterStationKey, afterTransactionId string, limit int) ([]*store.Transaction, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("list open transactions: the limit %d is below 1", limit)
+	}
+	rowLimit, err := safeIntToInt32(limit)
+	if err != nil {
+		return nil, fmt.Errorf("list open transactions: %w", err)
+	}
+	rows, err := s.readQueries(ctx).ListOpenTransactions(ctx, ListOpenTransactionsParams{
+		AfterStation: afterStationKey,
+		AfterID:      afterTransactionId,
+		RowLimit:     rowLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list open transactions: %w", err)
+	}
+	transactions := make([]*store.Transaction, len(rows))
+	for i := range rows {
+		transactions[i] = transactionSummary(&rows[i])
+	}
+	return transactions, nil
+}
+
 // Helper function to convert PostgreSQL Transaction to store.Transaction
 func (s *Store) toStoreTransaction(ctx context.Context, txn *Transaction) (*store.Transaction, error) {
 	// Retrieve meter values for this transaction
@@ -629,6 +662,7 @@ func transactionSummary(txn *Transaction) *store.Transaction {
 		StopReason:        stringFromText(txn.StoppedReason),
 		IdTokenGroup:      stringFromText(txn.IDTokenGroup),
 		ReservationId:     fromNullInt32(txn.ReservationID),
+		TokenGroupId:      optionalUUIDString(txn.TokenGroupID),
 		OrgId:             uuidString(txn.OrgID),
 		TariffId:          optionalUUIDString(txn.TariffID),
 		TariffVersion:     fromNullInt32(txn.TariffVersion),

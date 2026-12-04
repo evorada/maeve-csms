@@ -10,6 +10,7 @@ import (
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
@@ -47,8 +48,8 @@ type TransactionEventHandler struct {
 	Sessions *sessions.Service
 	// TariffSelector selects the tariff of a transaction. Nil: transactions get no tariff.
 	TariffSelector *tariffs.Selector
-	// OrgResolver gives the org of a charge station, for a transaction that the store
-	// gave the legacy org. It is only used with a TariffSelector.
+	// OrgResolver gives the org of a charge station: for the tariff of a transaction that
+	// the store gave the legacy org, and for the token group of a transaction that starts.
 	OrgResolver tenancy.StationOrgResolver
 	// Clock gives the time for an event whose timestamp cannot be read. Nil is the real
 	// clock.
@@ -112,6 +113,8 @@ func (t TransactionEventHandler) HandleCall(ctx context.Context, chargeStationId
 	t.pinTariff(ctx, chargeStationId, req, idToken)
 
 	switch req.EventType {
+	case types.TransactionEventEnumTypeStarted:
+		t.recordTokenGroup(ctx, chargeStationId, req.TransactionInfo.TransactionId, idToken)
 	case types.TransactionEventEnumTypeUpdated:
 		t.updateRunningCost(ctx, chargeStationId, req.TransactionInfo.TransactionId)
 	case types.TransactionEventEnumTypeEnded:
@@ -218,6 +221,25 @@ func (t TransactionEventHandler) pinTariff(ctx context.Context, chargeStationId 
 	}
 	if err != nil {
 		slog.Error("failed to select the tariff of a transaction, it goes on without one", append(logAttrs, "err", err)...)
+	}
+}
+
+// recordTokenGroup records with a transaction that has just started the token group
+// that its idToken belongs to (sessionrules.RecordTokenGroup), so that its energy counts
+// for that group. The transaction was created in the org of its charge station (the
+// default org for one that is not registered), whose groups apply. The energy limits do
+// not apply to OCPP 2.0.1 transactions yet. Nothing here fails the event.
+func (t TransactionEventHandler) recordTokenGroup(ctx context.Context, chargeStationId, transactionId, idToken string) {
+	if idToken == "" || t.OrgResolver == nil {
+		return
+	}
+	orgId, err := t.OrgResolver.OrgIdForStation(ctx, chargeStationId)
+	if err == nil {
+		_, err = sessionrules.RecordTokenGroup(ctx, t.Store, t.Store, orgId, chargeStationId, transactionId, idToken)
+	}
+	if err != nil {
+		slog.Error("failed to record the token group of a transaction, its energy counts for no group",
+			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionId), "err", err)
 	}
 }
 

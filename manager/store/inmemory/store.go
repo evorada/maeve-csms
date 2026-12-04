@@ -98,6 +98,11 @@ type Store struct {
 	tokenGroups map[string]*store.TokenGroup
 	// the CDRs by the canonical text of their id
 	cdrs map[string]*store.Cdr
+	// the session rules and the events of the rules by the canonical text of their id,
+	// and the id of the event that a rule has for a dedupe key (see sessionRuleDedupeKey)
+	sessionRules          map[string]*store.SessionRule
+	sessionRuleEvents     map[string]*store.SessionRuleEvent
+	sessionRuleDedupeKeys map[string]string
 }
 
 func NewStore(clock clock.PassiveClock) *Store {
@@ -157,6 +162,9 @@ func NewStore(clock clock.PassiveClock) *Store {
 		tariffVersions:                   make(map[string][]*store.TariffVersion),
 		tokenGroups:                      make(map[string]*store.TokenGroup),
 		cdrs:                             make(map[string]*store.Cdr),
+		sessionRules:                     make(map[string]*store.SessionRule),
+		sessionRuleEvents:                make(map[string]*store.SessionRuleEvent),
+		sessionRuleDedupeKeys:            make(map[string]string),
 	}
 }
 
@@ -752,6 +760,16 @@ func (s *Store) EndTransaction(_ context.Context, chargeStationId, transactionId
 // transaction. It returns an error wrapping store.ErrNotFound if the transaction does
 // not exist.
 func (s *Store) UpdateTransactionDetails(_ context.Context, chargeStationId, transactionId string, details *store.TransactionDetails) error {
+	// the id of a token group is a UUID, kept in its canonical form; nothing is written
+	// when it is not one
+	var tokenGroupId *string
+	if details != nil {
+		var err error
+		if tokenGroupId, err = optionalAssetKey(details.TokenGroupId); err != nil {
+			return fmt.Errorf("transaction %s/%s: invalid token group id %q: %w", chargeStationId, transactionId, *details.TokenGroupId, err)
+		}
+	}
+
 	s.Lock()
 	defer s.Unlock()
 	transaction := s.getTransaction(chargeStationId, transactionId)
@@ -792,6 +810,9 @@ func (s *Store) UpdateTransactionDetails(_ context.Context, chargeStationId, tra
 	}
 	if details.ReservationId != nil {
 		transaction.ReservationId = copyOf(details.ReservationId)
+	}
+	if tokenGroupId != nil {
+		transaction.TokenGroupId = tokenGroupId
 	}
 	return nil
 }

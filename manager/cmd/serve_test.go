@@ -18,6 +18,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
@@ -65,12 +66,14 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.OutboxPurge = &config.OutboxPurgeSettings{Retention: time.Hour, Interval: time.Hour}
 		withAll.CommandDispatcher = &commands.Dispatcher{Store: engine, Config: commands.Config{SweepInterval: 7 * time.Second}}
 		withAll.CdrSweeper = &cdrs.Sweeper{Transactions: engine, Interval: 45 * time.Second}
+		withAll.SessionRules = &sessionrules.Evaluator{Config: sessionrules.Config{TimeLimitInterval: 2 * time.Minute}}
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
 			"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry",
 			connectivity.SweepJobName, events.RelayJobName, events.PurgeJobName,
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
+			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName,
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -78,7 +81,8 @@ func TestBackgroundJobs(t *testing.T) {
 				"reservation-expiry": time.Minute, connectivity.SweepJobName: 30 * time.Second,
 				events.RelayJobName: time.Second, events.PurgeJobName: time.Hour,
 				commands.SweepJobName: 7 * time.Second, commands.PurgeJobName: time.Hour,
-				cdrs.SweepJobName: 45 * time.Second,
+				cdrs.SweepJobName: 45 * time.Second, sessionrules.TimeLimitsJobName: 2 * time.Minute,
+				sessionrules.PurgeJobName: 24 * time.Hour,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}

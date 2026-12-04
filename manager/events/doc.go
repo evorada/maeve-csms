@@ -20,7 +20,9 @@
 // the API location.updated for every change of a location, an EVSE or a connector, and
 // station.decommissioned, and tariff.updated for every change of a tariff, and the CDR
 // generator cdr.created, in the transaction that stores the CDR, and cdr.corrected, in
-// the transaction that stores the CDRs of a correction.
+// the transaction that stores the CDRs of a correction. The session rules emit
+// session.rule_triggered, in the transaction that records the trigger of a rule, in the
+// org of the rule; its resource is the rule.
 //
 // # The envelope
 //

@@ -4236,3 +4236,444 @@ components:
           type: string
           nullable: true
           description: The cursor of the next page; null after the last page
+    SessionRuleScope:
+      type: string
+      description: |
+        What a session rule applies to: the org itself, a location, a token group or a token
+      enum:
+      - org
+      - location
+      - token_group
+      - token
+      x-enum-varnames:
+      - SessionRuleScopeOrg
+      - SessionRuleScopeLocation
+      - SessionRuleScopeTokenGroup
+      - SessionRuleScopeToken
+    SessionRuleKind:
+      type: string
+      description: |
+        What a session rule limits: the energy of a token in a period of a month
+        (`energy_limit`, for the org, a token group or a token), or how long a session lasts
+        (`time_limit`, for the org or a location)
+      enum:
+      - energy_limit
+      - time_limit
+      x-enum-varnames:
+      - SessionRuleKindEnergyLimit
+      - SessionRuleKindTimeLimit
+    SessionRuleStage:
+      type: string
+      description: |
+        What a session rule did when it was triggered: refused an authorization (`reject`),
+        warned of a session that comes close to its limit (`warn`), or asked the charge
+        station to stop a session (`stop`)
+      enum:
+      - reject
+      - warn
+      - stop
+      x-enum-varnames:
+      - SessionRuleStageReject
+      - SessionRuleStageWarn
+      - SessionRuleStageStop
+    SessionRuleBudgetMode:
+      type: string
+      description: |
+        Whom an energy limit gives its energy: every token for itself (`per_token`), or one
+        budget for all the tokens of a token group (`shared`, only for the scope `token_group`)
+      enum:
+      - per_token
+      - shared
+      x-enum-varnames:
+      - SessionRuleBudgetModePerToken
+      - SessionRuleBudgetModeShared
+    EnergyLimitParams:
+      type: object
+      description: |
+        The settings of an energy limit: so much energy in each period of a month, which starts
+        on the anchor day at midnight in the time zone. The names are those of the stored rule
+      additionalProperties: false
+      required:
+      - limit_kwh
+      properties:
+        limit_kwh:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 1000000000
+          description: The energy of a period, in kWh
+        anchor_day:
+          type: integer
+          minimum: 1
+          maximum: 28
+          default: 1
+          description: The day of the month on which a period starts
+        time_zone:
+          type: string
+          maxLength: 64
+          default: UTC
+          description: The IANA time zone in which a period starts, e.g. Europe/Madrid
+        reject_status:
+          type: string
+          enum:
+          - Blocked
+          - Invalid
+          x-enum-varnames:
+          - EnergyLimitRejectStatusBlocked
+          - EnergyLimitRejectStatusInvalid
+          default: Blocked
+          description: The OCPP authorization status that a token over its limit is refused with
+        budget_mode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        stop_running:
+          type: boolean
+          default: true
+          description: A session that crosses the limit while it charges is stopped
+        dry_run:
+          type: boolean
+          default: false
+          description: The rule only records what it would do - it refuses and stops nothing
+        exempt:
+          type: boolean
+          default: false
+          description: The scope of the rule has no limit, whatever a rule of a wider scope says
+    TimeLimitParams:
+      type: object
+      description: |
+        The settings of a time limit: how long a session may last. The names are those of the
+        stored rule
+      additionalProperties: false
+      required:
+      - max_duration_s
+      properties:
+        max_duration_s:
+          type: integer
+          minimum: 60
+          maximum: 31536000
+          description: The longest duration of a session, in seconds
+        warn_before_s:
+          type: integer
+          minimum: 0
+          maximum: 31536000
+          default: 0
+          description: How many seconds before the limit a warning is recorded - 0 for none, otherwise less than `max_duration_s`
+        count_idle:
+          type: boolean
+          default: true
+          description: The time in which the session does not charge counts too
+        dry_run:
+          type: boolean
+          default: true
+          description: |
+            The rule only records what it would do - it stops nothing. A time limit is created
+            in dry run; a change of the rule with `false` makes it stop sessions
+        exempt:
+          type: boolean
+          default: false
+          description: The scope of the rule has no limit, whatever a rule of a wider scope says
+    SessionRuleParams:
+      description: |
+        The settings of a session rule, as its kind says: `EnergyLimitParams` for an
+        `energy_limit`, `TimeLimitParams` for a `time_limit`
+      oneOf:
+      - $ref: '#/components/schemas/EnergyLimitParams'
+      - $ref: '#/components/schemas/TimeLimitParams'
+      x-go-type: json.RawMessage
+    SessionRuleInput:
+      type: object
+      description: The fields of a session rule that its owner sets
+      required:
+      - scope
+      - kind
+      - params
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: |
+            The org of the session rule: on a create the org of the caller when left out, or an
+            org in its scope; on a change the org that the rule has
+        name:
+          type: string
+          maxLength: 120
+          description: A name for the people who manage the rule
+        scope:
+          $ref: '#/components/schemas/SessionRuleScope'
+        scopeRef:
+          type: string
+          maxLength: 36
+          description: |
+            What the rule applies to - left out for the org; otherwise the id of the location
+            or of the token group, or the UID of the token, of the org of the rule
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        enabled:
+          type: boolean
+          default: true
+          description: false switches the rule off - it applies to nothing
+        params:
+          $ref: '#/components/schemas/SessionRuleParams'
+    SessionRuleUpdate:
+      description: |
+        A session rule as it is to be, with the version that it has now. The org, the kind,
+        the scope and the scope ref are those that the rule has
+      allOf:
+      - $ref: '#/components/schemas/SessionRuleInput'
+      - type: object
+        required:
+        - version
+        properties:
+          version:
+            type: integer
+            format: int64
+            minimum: 1
+            description: The version of the rule that the change is for
+    SessionRule:
+      type: object
+      description: A session rule of an org
+      required:
+      - id
+      - orgId
+      - scope
+      - kind
+      - enabled
+      - params
+      - version
+      - createdAt
+      - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        name:
+          type: string
+          description: Left out for a rule without one
+        scope:
+          $ref: '#/components/schemas/SessionRuleScope'
+        scopeRef:
+          type: string
+          description: The id of the location or of the token group, or the UID of the token; left out for the org
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        enabled:
+          type: boolean
+        params:
+          $ref: '#/components/schemas/SessionRuleParams'
+        version:
+          type: integer
+          format: int64
+          description: 1 for a new rule, one more with every change
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SessionRulePage:
+      type: object
+      description: A page of session rules
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionRule'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    SessionRuleEvent:
+      type: object
+      description: One time that a session rule was triggered
+      required:
+      - id
+      - ruleId
+      - orgId
+      - kind
+      - stage
+      - dryRun
+      - chargeStationId
+      - details
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        ruleId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The rule that was triggered; it may have been deleted since
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        stage:
+          $ref: '#/components/schemas/SessionRuleStage'
+        dryRun:
+          type: boolean
+          description: The rule only recorded this - nothing was refused or stopped
+        chargeStationId:
+          type: string
+          description: The charge station, as in `/cs/{csId}`
+        connectorId:
+          type: integer
+          description: Left out when it is not known
+        transactionId:
+          type: string
+          description: The id of the transaction of the session, as in `/cs/{csId}/transaction/{transactionId}`; left out for a refused authorization
+        tokenUid:
+          type: string
+          description: Left out when it is not known
+        commandId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The command that asked the charge station to stop the session (`/commands/{commandId}`); left out when none was sent
+        details:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: |
+            The figures of the trigger, as they were recorded: for an energy limit
+            `consumed_wh`, `limit_wh`, `period_start`, `period_end` and `budget_mode` (with
+            `token_group_id` for a shared budget); for a time limit `elapsed_s`, `limit_s`,
+            `count_idle` and `location_id`
+        createdAt:
+          type: string
+          format: date-time
+          description: When the rule was triggered
+    SessionRuleEventPage:
+      type: object
+      description: A page of triggers of session rules
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionRuleEvent'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenUsage:
+      type: object
+      description: |
+        The energy that a token used in a period, against the energy limit that applies to it.
+        The limit fields are left out without a limit
+      required:
+      - tokenUid
+      - ruleId
+      - periodStart
+      - periodEnd
+      - energyWh
+      - sessions
+      - blocked
+      properties:
+        tokenUid:
+          type: string
+        ruleId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: string
+          description: The energy limit that applies to the token; null without one, and for a period given with `from` and `to`
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+          description: The end of the period - the sessions that started before it count
+        energyWh:
+          type: integer
+          format: int64
+          description: The energy of the ended sessions of the token that started in the period, in Wh
+        sessions:
+          type: integer
+          description: The number of those sessions
+        budgetMode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The token group whose shared budget the token uses; only for `budgetMode` `shared`
+        budgetUsedWh:
+          type: integer
+          format: int64
+          description: The energy that counts against the limit, in Wh - of the sessions of the token group for a shared budget, else `energyWh`
+        limitWh:
+          type: integer
+          format: int64
+          description: The energy of a period of the limit, in Wh
+        remainingWh:
+          type: integer
+          format: int64
+          description: The energy that is left before the limit is reached, in Wh; 0 when it has been reached
+        blocked:
+          type: boolean
+          description: The authorization of the token is refused - the limit has been reached and the rule is not in dry run
+    TokenGroupUsage:
+      type: object
+      description: |
+        The energy of the sessions that were recorded under a token group in a period. The
+        limit fields are only given for a limit with a shared budget
+      required:
+      - tokenGroupId
+      - ruleId
+      - periodStart
+      - periodEnd
+      - energyWh
+      - sessions
+      - blocked
+      properties:
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+        ruleId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: string
+          description: The energy limit that applies to the token group; null without one, and for a period given with `from` and `to`
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+          description: The end of the period - the sessions that started before it count
+        energyWh:
+          type: integer
+          format: int64
+          description: The energy of the ended sessions that were recorded under the token group when they started and started in the period, in Wh
+        sessions:
+          type: integer
+          description: The number of those sessions
+        budgetMode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        limitWh:
+          type: integer
+          format: int64
+          description: The energy of a period of the shared budget, in Wh
+        remainingWh:
+          type: integer
+          format: int64
+          description: The energy that is left before the shared budget is used up, in Wh; 0 when it is
+        blocked:
+          type: boolean
+          description: The tokens of the group are refused - the shared budget is used up and the rule is not in dry run

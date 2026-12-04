@@ -402,6 +402,54 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, _, err := s.QueryTransactions(ctx, store.TransactionQuery{OrgIds: []string{"org001"}})
 			return err
 		},
+		"ListOpenTransactions": func() error {
+			_, err := s.ListOpenTransactions(ctx, "", "", 10)
+			return err
+		},
+		"CreateSessionRule": func() error {
+			return s.CreateSessionRule(ctx, &store.SessionRule{})
+		},
+		"UpdateSessionRule": func() error {
+			return s.UpdateSessionRule(ctx, &store.SessionRule{})
+		},
+		"LookupSessionRule": func() error {
+			_, err := s.LookupSessionRule(ctx, "rule001")
+			return err
+		},
+		"ListSessionRules": func() error {
+			_, _, err := s.ListSessionRules(ctx, []string{"org001"}, store.SessionRuleFilter{})
+			return err
+		},
+		"DeleteSessionRule": func() error {
+			return s.DeleteSessionRule(ctx, "rule001")
+		},
+		"ApplicableSessionRules": func() error {
+			_, err := s.ApplicableSessionRules(ctx, "org001", store.SessionRuleKindEnergyLimit, store.SessionRuleRefs{TokenUid: "token001"})
+			return err
+		},
+		"TokenEnergyUsage": func() error {
+			_, err := s.TokenEnergyUsage(ctx, "org001", "token001", time.Now().Add(-time.Hour), time.Now())
+			return err
+		},
+		"TokenGroupEnergyUsage": func() error {
+			_, err := s.TokenGroupEnergyUsage(ctx, "org001", "group001", time.Now().Add(-time.Hour), time.Now())
+			return err
+		},
+		"RecordSessionRuleEvent": func() error {
+			_, err := s.RecordSessionRuleEvent(ctx, &store.SessionRuleEvent{}, nil)
+			return err
+		},
+		"SetSessionRuleEventCommand": func() error {
+			return s.SetSessionRuleEventCommand(ctx, "0193b2c4-0000-7000-8000-000000000001", "0193b2c4-0000-7000-8000-000000000002")
+		},
+		"ListSessionRuleEvents": func() error {
+			_, _, err := s.ListSessionRuleEvents(ctx, []string{"org001"}, store.SessionRuleEventFilter{})
+			return err
+		},
+		"DeleteSessionRuleEventsBefore": func() error {
+			_, err := s.DeleteSessionRuleEventsBefore(ctx, time.Now(), 10)
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

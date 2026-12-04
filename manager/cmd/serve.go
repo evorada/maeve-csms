@@ -75,6 +75,7 @@ the gateway and send appropriate responses.`,
 				Events:       settings.Events,
 				Commands:     settings.Commands,
 				Cdrs:         settings.CdrGenerator,
+				SessionRules: settings.SessionRules,
 			}))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, nil,
 			server.NewInternalHandler(server.InternalDeps{
@@ -142,7 +143,8 @@ the gateway and send appropriate responses.`,
 
 		if settings.OcpiApi != nil {
 			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiHandler(settings.Storage, clock.RealClock{}, settings.OcpiApi, settings.MsgEmitter,
-				ocpi.WithCommands(settings.Commands, settings.TenantResolver)))
+				ocpi.WithCommands(settings.Commands, settings.TenantResolver),
+				ocpi.WithSessionRules(settings.SessionRules, settings.TenantResolver)))
 			ocpiServer.Start(errCh)
 		}
 
@@ -194,9 +196,9 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 }
 
 // backgroundJobs returns the periodic jobs of the manager. The connectivity sweep, the
-// relay and the purge of the outbox, the sweep and purge of the command queue and the
-// sweep of the CDRs are left out when the storage or the configuration has no use for
-// them.
+// relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
+// of the CDRs and the time limits and purge of the session rules are left out when the
+// storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -220,6 +222,11 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// the CDRs of the ended transactions that have none
 	if settings.CdrSweeper != nil {
 		jobList = append(jobList, settings.CdrSweeper.Job())
+	}
+	// the sessions that run longer than their time limits, and the old events of the
+	// session rules
+	if settings.SessionRules != nil {
+		jobList = append(jobList, settings.SessionRules.TimeLimitsJob(), settings.SessionRules.PurgeJob())
 	}
 	return jobList
 }

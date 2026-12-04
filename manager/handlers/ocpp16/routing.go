@@ -21,6 +21,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
@@ -37,7 +38,9 @@ import (
 // the stations report, to follow the commands to their effect. tariffSelector (may be
 // nil) selects the tariff that a new transaction is charged with. analyzer (may be nil)
 // works out the idle time of a transaction that ends. sessionService (may be nil) works
-// out what a transaction costs.
+// out what a transaction costs. sessionRules (may be nil) applies the session rules of the
+// orgs at authorization and to the transactions that run; the token group of the idTag
+// of a new transaction is recorded with it either way.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -53,9 +56,15 @@ func NewRouter(emitter transport.Emitter,
 	commandTracker CommandTracker,
 	tariffSelector *tariffs.Selector,
 	analyzer *rating.Analyzer,
-	sessionService *sessions.Service) transport.MessageHandler {
+	sessionService *sessions.Service,
+	sessionRules *sessionrules.Evaluator) transport.MessageHandler {
 
 	standardCallMaker := NewCallMaker(emitter)
+	// a nil evaluator is no checker at all, not a checker that is nil
+	var ruleChecker SessionRuleChecker
+	if sessionRules != nil {
+		ruleChecker = sessionRules
+	}
 	commandKicker, _ := observer.(CommandKicker)
 
 	// these handlers process both the result and the error returned for their call
@@ -120,6 +129,7 @@ func NewRouter(emitter transport.Emitter,
 					RegistryStore: engine,
 					OrgResolver:   orgResolver,
 					Clock:         clk,
+					SessionRules:  ruleChecker,
 				},
 			},
 			"StartTransaction": {
@@ -137,6 +147,8 @@ func NewRouter(emitter transport.Emitter,
 					Events:           domainEvents,
 					CommandTracker:   commandTracker,
 					TariffSelector:   tariffSelector,
+					SessionRules:     ruleChecker,
+					TokenGroups:      engine,
 				},
 			},
 			"StopTransaction": {
@@ -166,6 +178,8 @@ func NewRouter(emitter transport.Emitter,
 					Tx:               engine,
 					Events:           domainEvents,
 					Sessions:         sessionService,
+					SessionRules:     ruleChecker,
+					OrgResolver:      orgResolver,
 				},
 			},
 			"SecurityEventNotification": {

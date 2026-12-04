@@ -1835,6 +1835,7 @@ paths:
         Remotely starts a charging transaction on the specified charge station.
         This is an async operation that returns immediately with 202 Accepted.
         For an OCPP 1.6 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command.
+        A token that has reached an energy limit of a session rule of the org that owns the charge station is refused before anything is queued (409 `session_rule_blocked`).
       operationId: remoteStartTransaction
       x-permission: cpms.connector.command
       parameters:
@@ -1896,8 +1897,11 @@ paths:
         '409':
           description: |
             The OCPP version of the charge station could not be found when the command
-            was queued (error `station_version_unknown`), or the charge station may not
-            charge because it is pending or decommissioned (error `station_not_active`)
+            was queued (error `station_version_unknown`), the charge station may not
+            charge because it is pending or decommissioned (error `station_not_active`),
+            or a session rule refuses the token because it has reached its energy limit
+            for the period (error `session_rule_blocked`, followed by the energy used and
+            the limit)
           content:
             application/json:
               schema:
@@ -7573,6 +7577,659 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /token-groups/{groupId}/usage:
+    get:
+      summary: Read the energy usage of a token group
+      description: |
+        The energy of the ended sessions that were recorded under the token group when they
+        started, in a period: the period of the energy limit of the token group (or, without
+        one, of the org) that contains `at` (now when left out), or the calendar month in UTC
+        without a limit. With `from` and `to` the usage is of that period, without a limit.
+
+        The limit, `remainingWh` and `blocked` are only given for a limit with `budget_mode`
+        `shared`: a limit per token does not apply to the total of the group.
+      operationId: getTokenGroupUsage
+      x-permission: cpms.session.read
+      parameters:
+        - name: groupId
+          in: path
+          description: The id of the token group
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: at
+          in: query
+          description: A time in the period to read; now when left out. Not together with `from` and `to`
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: from
+          in: query
+          description: The start of the period to read, together with `to`
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: The end of the period to read (sessions that started before it), together with `from`
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: The energy usage of the token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenGroupUsage'
+        '400':
+          description: A parameter has a value that it cannot have, `from` or `to` is given without the other, `at` is given with them, or `to` is not after `from`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules or token groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /token/{tokenUid}/usage:
+    get:
+      summary: Read the energy usage of a token
+      description: |
+        The energy of the ended sessions of the token that started in a period, against the
+        energy limit that applies to the token now: the period of that limit that contains
+        `at` (now when left out), or the calendar month in UTC without a limit. The limit,
+        the budget and `blocked` are worked out as the authorization of the token is checked.
+        With `from` and `to` the usage is of that period, without a limit.
+
+        A session counts for the org that it belongs to: the org that owned its charge station
+        when it started.
+      operationId: getTokenUsage
+      x-permission: cpms.session.read
+      parameters:
+        - name: tokenUid
+          in: path
+          description: The UID of the token
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+        - name: orgId
+          in: query
+          description: The org that owns the token. Without it the token is looked up in the org of the caller
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: at
+          in: query
+          description: A time in the period to read; now when left out. Not together with `from` and `to`
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: from
+          in: query
+          description: The start of the period to read, together with `to`
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: The end of the period to read (sessions that started before it), together with `from`
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: The energy usage of the token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenUsage'
+        '400':
+          description: A parameter has a value that it cannot have, `from` or `to` is given without the other, `at` is given with them, or `to` is not after `from`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown token, or an org outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /session-rules:
+    get:
+      summary: List session rules
+      description: |
+        Lists the session rules of the orgs that the caller may reach, ordered by id, one page
+        at a time. `nextCursor` is the `cursor` of the next page, and `null` after the last
+        page.
+      operationId: listSessionRules
+      x-permission: cpms.session.read
+      parameters:
+        - name: kind
+          in: query
+          description: Only rules of this kind
+          required: false
+          schema:
+            $ref: '#/components/schemas/SessionRuleKind'
+        - name: scope
+          in: query
+          description: Only rules of this scope
+          required: false
+          schema:
+            $ref: '#/components/schemas/SessionRuleScope'
+        - name: scopeRef
+          in: query
+          description: |
+            Only rules for this location id, token group id or token UID. A token UID is matched
+            as it is written; an id in any case when `scope` is given too
+          required: false
+          schema:
+            type: string
+            maxLength: 36
+        - name: enabled
+          in: query
+          description: Only rules that are switched on (`true`) or off (`false`)
+          required: false
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          description: Maximum number of session rules to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRulePage'
+        '400':
+          description: A parameter has a value that it cannot have, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Create a session rule
+      description: |
+        Creates a session rule of the org in `orgId`, or of the org of the caller when there is
+        none. An org has one rule of a kind at most for each scope: one for the org itself, one
+        for each location, token group and token.
+
+        An energy limit (`energy_limit`) is for the org, a token group or a token: a token that
+        has used up the energy of the current period is refused at authorization, and a
+        session that crosses it while it charges is stopped. The rule of the narrowest scope
+        that matches a token applies: the rule of the token, else the rule of its token group,
+        else the rule of the org. `budget_mode` is written as `per_token` when it is left out.
+
+        A time limit (`time_limit`) is for the org or a location: a session is warned and then
+        stopped when it lasts too long. A new time limit only records what it would do: it is
+        created in dry run (`dry_run` is written as `true` when it is left out, and `false` is
+        refused), and is made to stop sessions by a change of the rule.
+
+        The location, token group or token in `scopeRef` must be one of the org.
+      operationId: createSessionRule
+      x-permission: cpms.station.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionRuleInput'
+      responses:
+        '201':
+          description: The session rule
+          headers:
+            Location:
+              description: Where the session rule can be read
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRule'
+        '400':
+          description: The body cannot be read, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The org already has a rule of the kind for the scope (error `already_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: |
+            Fields of the session rule break a rule: among others a scope that the kind cannot
+            have, `budget_mode` `shared` outside the scope `token_group`, params of the other
+            kind, a time limit that is not created in dry run (`time_limit_starts_in_dry_run`)
+            or a `scopeRef` that is not a location, token group or token of the org
+            (`unknown_scope_ref`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /session-rules/{ruleId}:
+    get:
+      summary: Read a session rule
+      operationId: getSessionRule
+      x-permission: cpms.session.read
+      parameters:
+        - name: ruleId
+          in: path
+          description: The id of the session rule
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The session rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRule'
+        '400':
+          description: The rule id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown session rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    put:
+      summary: Change a session rule
+      description: |
+        Replaces the name, the params and `enabled` of the session rule with the body, when
+        the rule still has the `version` of the body. The org, the kind, the scope and the
+        scope ref of a rule cannot be changed: the body gives the ones that the rule has, or
+        leaves `orgId` out. Defaults are written as on a create; a time limit can be made to
+        stop sessions here, with `dry_run` `false`.
+      operationId: updateSessionRule
+      x-permission: cpms.station.write
+      parameters:
+        - name: ruleId
+          in: path
+          description: The id of the session rule
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionRuleUpdate'
+      responses:
+        '200':
+          description: The session rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRule'
+        '400':
+          description: The body cannot be read, or the rule id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown session rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The session rule does not have the `version` of the body any more; the answer is the rule as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRule'
+        '422':
+          description: Fields of the session rule break a rule, or change the org, the kind, the scope or the scope ref of the rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Delete a session rule
+      description: |
+        Deletes the session rule. The record of when it was triggered stays
+        (`/session-rule-events`).
+      operationId: deleteSessionRule
+      x-permission: cpms.station.write
+      parameters:
+        - name: ruleId
+          in: path
+          description: The id of the session rule
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The session rule is deleted
+        '400':
+          description: The rule id is not a UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown session rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /session-rule-events:
+    get:
+      summary: List the triggers of session rules
+      description: |
+        Lists the times that the session rules of the orgs that the caller may reach were
+        triggered, the newest first, one page at a time: a refused authorization (`reject`), a
+        warning (`warn`) and a session that was asked to stop (`stop`). `nextCursor` is the
+        `cursor` of the next page, and `null` after the last page. The events of a rule stay
+        when the rule is deleted.
+      operationId: listSessionRuleEvents
+      x-permission: cpms.session.read
+      parameters:
+        - name: ruleId
+          in: query
+          description: Only the triggers of this rule
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: chargeStationId
+          in: query
+          description: Only triggers at this charge station, as in `/cs/{csId}`
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+        - name: tokenUid
+          in: query
+          description: Only triggers for the token with this UID, as it is written
+          required: false
+          schema:
+            type: string
+            maxLength: 36
+        - name: stage
+          in: query
+          description: Only triggers of this stage
+          required: false
+          schema:
+            $ref: '#/components/schemas/SessionRuleStage'
+        - name: from
+          in: query
+          description: Only triggers at this time or later
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only triggers before this time
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: Maximum number of triggers to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of triggers of session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRuleEventPage'
+        '400':
+          description: A parameter has a value that it cannot have, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep session rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -11765,3 +12422,444 @@ components:
       x-enum-varnames:
         - CdrSummaryFormatJson
         - CdrSummaryFormatCsv
+    SessionRuleScope:
+      type: string
+      description: |
+        What a session rule applies to: the org itself, a location, a token group or a token
+      enum:
+        - org
+        - location
+        - token_group
+        - token
+      x-enum-varnames:
+        - SessionRuleScopeOrg
+        - SessionRuleScopeLocation
+        - SessionRuleScopeTokenGroup
+        - SessionRuleScopeToken
+    SessionRuleKind:
+      type: string
+      description: |
+        What a session rule limits: the energy of a token in a period of a month
+        (`energy_limit`, for the org, a token group or a token), or how long a session lasts
+        (`time_limit`, for the org or a location)
+      enum:
+        - energy_limit
+        - time_limit
+      x-enum-varnames:
+        - SessionRuleKindEnergyLimit
+        - SessionRuleKindTimeLimit
+    SessionRuleStage:
+      type: string
+      description: |
+        What a session rule did when it was triggered: refused an authorization (`reject`),
+        warned of a session that comes close to its limit (`warn`), or asked the charge
+        station to stop a session (`stop`)
+      enum:
+        - reject
+        - warn
+        - stop
+      x-enum-varnames:
+        - SessionRuleStageReject
+        - SessionRuleStageWarn
+        - SessionRuleStageStop
+    SessionRuleBudgetMode:
+      type: string
+      description: |
+        Whom an energy limit gives its energy: every token for itself (`per_token`), or one
+        budget for all the tokens of a token group (`shared`, only for the scope `token_group`)
+      enum:
+        - per_token
+        - shared
+      x-enum-varnames:
+        - SessionRuleBudgetModePerToken
+        - SessionRuleBudgetModeShared
+    EnergyLimitParams:
+      type: object
+      description: |
+        The settings of an energy limit: so much energy in each period of a month, which starts
+        on the anchor day at midnight in the time zone. The names are those of the stored rule
+      additionalProperties: false
+      required:
+        - limit_kwh
+      properties:
+        limit_kwh:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 1000000000
+          description: The energy of a period, in kWh
+        anchor_day:
+          type: integer
+          minimum: 1
+          maximum: 28
+          default: 1
+          description: The day of the month on which a period starts
+        time_zone:
+          type: string
+          maxLength: 64
+          default: UTC
+          description: The IANA time zone in which a period starts, e.g. Europe/Madrid
+        reject_status:
+          type: string
+          enum:
+            - Blocked
+            - Invalid
+          x-enum-varnames:
+            - EnergyLimitRejectStatusBlocked
+            - EnergyLimitRejectStatusInvalid
+          default: Blocked
+          description: The OCPP authorization status that a token over its limit is refused with
+        budget_mode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        stop_running:
+          type: boolean
+          default: true
+          description: A session that crosses the limit while it charges is stopped
+        dry_run:
+          type: boolean
+          default: false
+          description: The rule only records what it would do - it refuses and stops nothing
+        exempt:
+          type: boolean
+          default: false
+          description: The scope of the rule has no limit, whatever a rule of a wider scope says
+    TimeLimitParams:
+      type: object
+      description: |
+        The settings of a time limit: how long a session may last. The names are those of the
+        stored rule
+      additionalProperties: false
+      required:
+        - max_duration_s
+      properties:
+        max_duration_s:
+          type: integer
+          minimum: 60
+          maximum: 31536000
+          description: The longest duration of a session, in seconds
+        warn_before_s:
+          type: integer
+          minimum: 0
+          maximum: 31536000
+          default: 0
+          description: How many seconds before the limit a warning is recorded - 0 for none, otherwise less than `max_duration_s`
+        count_idle:
+          type: boolean
+          default: true
+          description: The time in which the session does not charge counts too
+        dry_run:
+          type: boolean
+          default: true
+          description: |
+            The rule only records what it would do - it stops nothing. A time limit is created
+            in dry run; a change of the rule with `false` makes it stop sessions
+        exempt:
+          type: boolean
+          default: false
+          description: The scope of the rule has no limit, whatever a rule of a wider scope says
+    SessionRuleParams:
+      description: |
+        The settings of a session rule, as its kind says: `EnergyLimitParams` for an
+        `energy_limit`, `TimeLimitParams` for a `time_limit`
+      oneOf:
+        - $ref: '#/components/schemas/EnergyLimitParams'
+        - $ref: '#/components/schemas/TimeLimitParams'
+      x-go-type: json.RawMessage
+    SessionRuleInput:
+      type: object
+      description: The fields of a session rule that its owner sets
+      required:
+        - scope
+        - kind
+        - params
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: |
+            The org of the session rule: on a create the org of the caller when left out, or an
+            org in its scope; on a change the org that the rule has
+        name:
+          type: string
+          maxLength: 120
+          description: A name for the people who manage the rule
+        scope:
+          $ref: '#/components/schemas/SessionRuleScope'
+        scopeRef:
+          type: string
+          maxLength: 36
+          description: |
+            What the rule applies to - left out for the org; otherwise the id of the location
+            or of the token group, or the UID of the token, of the org of the rule
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        enabled:
+          type: boolean
+          default: true
+          description: false switches the rule off - it applies to nothing
+        params:
+          $ref: '#/components/schemas/SessionRuleParams'
+    SessionRuleUpdate:
+      description: |
+        A session rule as it is to be, with the version that it has now. The org, the kind,
+        the scope and the scope ref are those that the rule has
+      allOf:
+        - $ref: '#/components/schemas/SessionRuleInput'
+        - type: object
+          required:
+            - version
+          properties:
+            version:
+              type: integer
+              format: int64
+              minimum: 1
+              description: The version of the rule that the change is for
+    SessionRule:
+      type: object
+      description: A session rule of an org
+      required:
+        - id
+        - orgId
+        - scope
+        - kind
+        - enabled
+        - params
+        - version
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        name:
+          type: string
+          description: Left out for a rule without one
+        scope:
+          $ref: '#/components/schemas/SessionRuleScope'
+        scopeRef:
+          type: string
+          description: The id of the location or of the token group, or the UID of the token; left out for the org
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        enabled:
+          type: boolean
+        params:
+          $ref: '#/components/schemas/SessionRuleParams'
+        version:
+          type: integer
+          format: int64
+          description: 1 for a new rule, one more with every change
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SessionRulePage:
+      type: object
+      description: A page of session rules
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionRule'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    SessionRuleEvent:
+      type: object
+      description: One time that a session rule was triggered
+      required:
+        - id
+        - ruleId
+        - orgId
+        - kind
+        - stage
+        - dryRun
+        - chargeStationId
+        - details
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        ruleId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The rule that was triggered; it may have been deleted since
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/SessionRuleKind'
+        stage:
+          $ref: '#/components/schemas/SessionRuleStage'
+        dryRun:
+          type: boolean
+          description: The rule only recorded this - nothing was refused or stopped
+        chargeStationId:
+          type: string
+          description: The charge station, as in `/cs/{csId}`
+        connectorId:
+          type: integer
+          description: Left out when it is not known
+        transactionId:
+          type: string
+          description: The id of the transaction of the session, as in `/cs/{csId}/transaction/{transactionId}`; left out for a refused authorization
+        tokenUid:
+          type: string
+          description: Left out when it is not known
+        commandId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The command that asked the charge station to stop the session (`/commands/{commandId}`); left out when none was sent
+        details:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: |
+            The figures of the trigger, as they were recorded: for an energy limit
+            `consumed_wh`, `limit_wh`, `period_start`, `period_end` and `budget_mode` (with
+            `token_group_id` for a shared budget); for a time limit `elapsed_s`, `limit_s`,
+            `count_idle` and `location_id`
+        createdAt:
+          type: string
+          format: date-time
+          description: When the rule was triggered
+    SessionRuleEventPage:
+      type: object
+      description: A page of triggers of session rules
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionRuleEvent'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    TokenUsage:
+      type: object
+      description: |
+        The energy that a token used in a period, against the energy limit that applies to it.
+        The limit fields are left out without a limit
+      required:
+        - tokenUid
+        - ruleId
+        - periodStart
+        - periodEnd
+        - energyWh
+        - sessions
+        - blocked
+      properties:
+        tokenUid:
+          type: string
+        ruleId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: string
+          description: The energy limit that applies to the token; null without one, and for a period given with `from` and `to`
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+          description: The end of the period - the sessions that started before it count
+        energyWh:
+          type: integer
+          format: int64
+          description: The energy of the ended sessions of the token that started in the period, in Wh
+        sessions:
+          type: integer
+          description: The number of those sessions
+        budgetMode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The token group whose shared budget the token uses; only for `budgetMode` `shared`
+        budgetUsedWh:
+          type: integer
+          format: int64
+          description: The energy that counts against the limit, in Wh - of the sessions of the token group for a shared budget, else `energyWh`
+        limitWh:
+          type: integer
+          format: int64
+          description: The energy of a period of the limit, in Wh
+        remainingWh:
+          type: integer
+          format: int64
+          description: The energy that is left before the limit is reached, in Wh; 0 when it has been reached
+        blocked:
+          type: boolean
+          description: The authorization of the token is refused - the limit has been reached and the rule is not in dry run
+    TokenGroupUsage:
+      type: object
+      description: |
+        The energy of the sessions that were recorded under a token group in a period. The
+        limit fields are only given for a limit with a shared budget
+      required:
+        - tokenGroupId
+        - ruleId
+        - periodStart
+        - periodEnd
+        - energyWh
+        - sessions
+        - blocked
+      properties:
+        tokenGroupId:
+          type: string
+          format: uuid
+          x-go-type: string
+        ruleId:
+          type: string
+          format: uuid
+          nullable: true
+          x-go-type: string
+          description: The energy limit that applies to the token group; null without one, and for a period given with `from` and `to`
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+          description: The end of the period - the sessions that started before it count
+        energyWh:
+          type: integer
+          format: int64
+          description: The energy of the ended sessions that were recorded under the token group when they started and started in the period, in Wh
+        sessions:
+          type: integer
+          description: The number of those sessions
+        budgetMode:
+          $ref: '#/components/schemas/SessionRuleBudgetMode'
+        limitWh:
+          type: integer
+          format: int64
+          description: The energy of a period of the shared budget, in Wh
+        remainingWh:
+          type: integer
+          format: int64
+          description: The energy that is left before the shared budget is used up, in Wh; 0 when it is
+        blocked:
+          type: boolean
+          description: The tokens of the group are refused - the shared budget is used up and the rule is not in dry run

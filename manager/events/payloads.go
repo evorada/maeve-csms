@@ -400,3 +400,47 @@ type TariffUpdatedData struct {
 	Version  int    `json:"version"`
 	Change   string `json:"change"` // TariffChange*
 }
+
+// SessionRuleTriggeredData is the payload of session.rule_triggered: a session rule of an
+// org refused a token, warned of a session that comes close to its limit or asked a
+// charge station to stop a session. It is emitted in the org of the rule, in the database
+// transaction that records the trigger, and once for each trigger: a refusal once for
+// each token, period and rule, a stop once for each session and rule (and each again when
+// the rule changes between dry run and enforcement). A rule in dry run (DryRun) only
+// records what it would do: it refuses and stops nothing.
+//
+// Kind is the kind of the rule ("energy_limit", "time_limit") and Stage what it did
+// ("reject", "warn", "stop": store.SessionRuleStage). StationKey and StationId are the
+// charge station, ConnectorId its connector when known, TransactionId the id that the
+// transaction is stored with (only for a session that runs), TokenUid the token in clear
+// (the events stay on the internal NATS) and LocationId the location of the session, when
+// they are known.
+//
+// An energy limit fills ConsumedWh (the energy that counts against the limit: that of the
+// ended sessions of the period, and for a stop also that of the running session), LimitWh,
+// the period (PeriodStart, PeriodEnd, in UTC), BudgetMode ("per_token", "shared") and, for
+// a shared budget, TokenGroupId. A time limit fills ElapsedS and LimitS. The command that
+// asks the charge station to stop a session is not in the event: it is recorded with the
+// trigger, and a consumer of the event follows it with command.completed.
+type SessionRuleTriggeredData struct {
+	RuleId        string     `json:"rule_id"`
+	OrgId         string     `json:"org_id"`
+	Kind          string     `json:"kind"`
+	Stage         string     `json:"stage"` // "reject" | "warn" | "stop"
+	DryRun        bool       `json:"dry_run"`
+	StationKey    string     `json:"station_key"`
+	StationId     string     `json:"station_id"`
+	ConnectorId   *int       `json:"connector_id,omitempty"`
+	TransactionId *string    `json:"transaction_id,omitempty"`
+	TokenUid      *string    `json:"token_uid,omitempty"`
+	LocationId    *string    `json:"location_id,omitempty"`
+	ConsumedWh    *int64     `json:"consumed_wh,omitempty"`
+	LimitWh       *int64     `json:"limit_wh,omitempty"`
+	PeriodStart   *time.Time `json:"period_start,omitempty"`
+	PeriodEnd     *time.Time `json:"period_end,omitempty"`
+	BudgetMode    *string    `json:"budget_mode,omitempty"`    // "per_token" | "shared"
+	TokenGroupId  *string    `json:"token_group_id,omitempty"` // shared budgets
+	ElapsedS      *int64     `json:"elapsed_s,omitempty"`      // time limits
+	LimitS        *int64     `json:"limit_s,omitempty"`        // time limits
+	OccurredAt    time.Time  `json:"occurred_at"`
+}

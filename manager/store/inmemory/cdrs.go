@@ -453,6 +453,44 @@ func (s *Store) ListEndedTransactionsWithoutCdr(_ context.Context, endedBefore t
 	return transactions, nil
 }
 
+// ListOpenTransactions lists a page of the transactions that have not ended, of every org
+// and charge station, without their meter values, by charge station and id (by their
+// bytes). A transaction without a stored start is listed with the time of its first meter
+// value as its start, as QueryTransactions lists it.
+func (s *Store) ListOpenTransactions(_ context.Context, afterStationKey, afterTransactionId string, limit int) ([]*store.Transaction, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("list open transactions: the limit %d is below 1", limit)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	open := []*store.Transaction{}
+	for _, transaction := range s.transactions {
+		if _, ended := transactionEnd(transaction); ended || transaction.EndedSeqNo > 0 {
+			continue
+		}
+		if cmp.Or(strings.Compare(transaction.ChargeStationId, afterStationKey),
+			strings.Compare(transaction.TransactionId, afterTransactionId)) <= 0 {
+			continue
+		}
+		summary := *transaction
+		summary.MeterValues = nil
+		if start, known := transactionStart(transaction); known {
+			// kept to the microsecond, as PostgreSQL keeps it
+			start = tariffTime(start)
+			summary.StartedAt = &start
+		}
+		open = append(open, &summary)
+	}
+	slices.SortFunc(open, func(a, b *store.Transaction) int {
+		return cmp.Or(strings.Compare(a.ChargeStationId, b.ChargeStationId), strings.Compare(a.TransactionId, b.TransactionId))
+	})
+	if len(open) > limit {
+		open = open[:limit]
+	}
+	return open, nil
+}
+
 // MarkTransactionNoCdr marks a transaction as one that gets no CDR
 // (store.Transaction.NoCdr), as the upgrade of a PostgreSQL database marks the
 // transactions that have ended by then. This store is never upgraded, so nothing else

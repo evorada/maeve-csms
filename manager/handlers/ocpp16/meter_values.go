@@ -15,6 +15,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/slog"
@@ -31,6 +32,10 @@ import (
 // the session.updated event, and is stored with the transaction once the meter values
 // are. The answer never depends on it: a rating that fails or takes too long is logged,
 // and the meter values are stored and the event is emitted without a cost.
+//
+// Once the meter values are stored, the session rules check a transaction that runs with
+// the energy that it has delivered so far, the energy of the session.updated event: a
+// transaction that crosses an energy limit is stopped. The answer never depends on it.
 type MeterValuesHandler struct {
 	TransactionStore store.TransactionStore
 	MeterValuesStore store.MeterValuesStore
@@ -38,6 +43,11 @@ type MeterValuesHandler struct {
 	Events           events.Emitter
 	// Sessions works out the cost so far of the transaction. Nil: it is not rated.
 	Sessions *sessions.Service
+	// SessionRules applies the session rules of the orgs. Nil: no rules apply.
+	SessionRules SessionRuleChecker
+	// OrgResolver finds the org of a transaction of the legacy org: that of its charge
+	// station.
+	OrgResolver tenancy.StationOrgResolver
 }
 
 func (m MeterValuesHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -74,7 +84,10 @@ func (m MeterValuesHandler) HandleCall(ctx context.Context, chargeStationId stri
 		cost = m.runningCost(ctx, chargeStationId, transactionId, meterValues)
 	}
 
+	var transaction *store.Transaction
+	var energyWh *int64
 	err = m.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		transaction, energyWh = nil, nil
 		// connector 0 is the main power meter of the charge station
 		err := m.MeterValuesStore.StoreMeterValues(ctx, chargeStationId, req.ConnectorId, transactionId, meterValues)
 		if err != nil {
@@ -83,17 +96,22 @@ func (m MeterValuesHandler) HandleCall(ctx context.Context, chargeStationId stri
 		if req.TransactionId == nil {
 			return nil
 		}
-		transaction := m.findTransaction(ctx, chargeStationId, transactionId)
+		transaction = m.findTransaction(ctx, chargeStationId, transactionId)
 		if transaction == nil {
 			return nil
 		}
-		return m.Events.Emit(ctx, sessionUpdatedEvent(chargeStationId, *req.TransactionId, req.ConnectorId, transaction, meterValues, cost))
+		event := sessionUpdatedEvent(chargeStationId, *req.TransactionId, req.ConnectorId, transaction, meterValues, cost)
+		energyWh = event.Data.(events.SessionUpdatedData).EnergyWh
+		return m.Events.Emit(ctx, event)
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	m.storeCost(ctx, chargeStationId, transactionId, cost)
+	if transaction != nil {
+		onSessionEnergy(ctx, m.SessionRules, m.OrgResolver, chargeStationId, *req.TransactionId, transaction, energyWh)
+	}
 
 	return &types.MeterValuesResponseJson{}, nil
 }
@@ -168,10 +186,7 @@ func sessionUpdatedEvent(chargeStationId string, ocppTransactionId, connectorId 
 		data.ConnectorId = &connectorId
 		data.EvseId = &connectorId
 	}
-	if meterStart, ok := transactionMeterStartWh(transaction); ok && readings.meterWh != nil && *readings.meterWh >= meterStart {
-		energy := *readings.meterWh - meterStart
-		data.EnergyWh = &energy
-	}
+	data.EnergyWh = sessionEnergyWh(transaction, readings.meterWh)
 	return events.Event{
 		Type:         events.TypeSessionUpdated,
 		OrgId:        sessionOrgId(transaction),

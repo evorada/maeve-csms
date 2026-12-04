@@ -45,6 +45,17 @@ type Transaction struct {
 	IdTokenGroup  *string    `firestore:"idTokenGroup,omitempty"`  // token group id (1.6 parentIdTag) at start
 	ReservationId *int       `firestore:"reservationId,omitempty"` // reservation consumed by this transaction
 
+	// TokenGroupId is the token group of the org (TokenGroup.Id) that the token of the
+	// transaction was in when the transaction started; nil when it was in none, and for a
+	// transaction for which it was not recorded. It is written with
+	// TransactionStore.UpdateTransactionDetails, when the transaction starts, and tells
+	// which group the energy of the transaction counts for
+	// (SessionRuleStore.TokenGroupEnergyUsage): a token that moves to another group later
+	// leaves the transaction where it was. It is not IdTokenGroup, the group that the
+	// issuer of the token gave it. Firestore, which has no token groups, does not store
+	// it.
+	TokenGroupId *string `firestore:"-"`
+
 	// OrgId is the org (UUID) that owns the transaction. It is read-only: the store
 	// takes it from the charge station when the transaction is created (LegacyOrgId
 	// when the charge station is not registered), and it stays the same when the charge
@@ -135,6 +146,8 @@ type TransactionDetails struct {
 	StopReason    *string
 	IdTokenGroup  *string
 	ReservationId *int
+	// TokenGroupId is the id of a token group, a UUID (Transaction.TokenGroupId).
+	TokenGroupId *string
 }
 
 type MeterValue struct {
@@ -399,6 +412,15 @@ type TransactionStore interface {
 	// is not one of a previous page is an error wrapping ErrInvalidCursor; a query that
 	// CheckTransactionQuery refuses is an error. Firestore returns ErrNotImplemented.
 	QueryTransactions(ctx context.Context, q TransactionQuery) ([]*TransactionRecord, string, error)
+	// ListOpenTransactions returns a page of the transactions that have not ended, of
+	// every org and every charge station, without their meter values, ordered by charge
+	// station and id (by their bytes): at most limit of them, after the transaction with
+	// the station key afterStationKey and the id afterTransactionId. "" and "" ask for the
+	// first page; a page may start after a transaction that has ended since, or that
+	// never existed. A limit below 1 is an error. A transaction ends when it gets a stop:
+	// one that ends while the pages are read is not listed on a later page, and does not
+	// move the others. Firestore returns ErrNotImplemented.
+	ListOpenTransactions(ctx context.Context, afterStationKey, afterTransactionId string, limit int) ([]*Transaction, error)
 }
 
 // CheckTransactionTariff checks what SetTransactionTariff is given: a source, and a

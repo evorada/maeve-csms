@@ -6,6 +6,8 @@ package postgres_test
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -343,6 +345,10 @@ func TestTransactionEnergyRegister(t *testing.T) {
 	storetest.TestTransactionEnergyRegister(t, emptyTestStore)
 }
 
+func TestListOpenTransactions(t *testing.T) {
+	storetest.TestListOpenTransactions(t, emptyTestStore)
+}
+
 // The meter start and the meter stop are kept in columns of the transaction, in whole Wh:
 // a charge station that reports its register in kWh, or with a multiplier, does not get
 // the number of its reading there.
@@ -675,4 +681,98 @@ func TestTransaction_DeleteCascadesToMeterValues(t *testing.T) {
 
 	assert.Equal(t, 0, countMeterValues("cs001"))
 	assert.Equal(t, 2, countMeterValues("cs002"))
+}
+
+// The open transactions are read through a partial index in the order of the query:
+// migration 000054 adds it, and takes it away again without touching a transaction.
+func TestMigration_AddTransactionsOpenIndex(t *testing.T) {
+	ctx := context.Background()
+	const (
+		versionBefore = 53
+		versionAfter  = 54
+	)
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000054")
+
+	index := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_transactions_open'`)
+		require.NoError(t, err)
+		defer rows.Close()
+		found := []string{}
+		for rows.Next() {
+			var definition string
+			require.NoError(t, rows.Scan(&definition))
+			found = append(found, definition)
+		}
+		require.NoError(t, rows.Err())
+		return found
+	}
+	transactions := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `
+			SELECT charge_station_id || '/' || id || ' ' || COALESCE(stop_timestamp::text, 'open') FROM transactions
+			ORDER BY charge_station_id COLLATE "C", id COLLATE "C"`)
+		require.NoError(t, err)
+		defer rows.Close()
+		found := []string{}
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			found = append(found, line)
+		}
+		require.NoError(t, rows.Err())
+		return found
+	}
+	// plan returns the plan of the query of ListOpenTransactions when the planner may not
+	// read the whole table
+	plan := func() string {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, `SET LOCAL enable_seqscan = off`)
+		require.NoError(t, err)
+		rows, err := tx.Query(ctx, "EXPLAIN "+postgres.ListOpenTransactions, "k7f2.cs001", "tx-1", int32(500))
+		require.NoError(t, err)
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			lines = append(lines, line)
+		}
+		require.NoError(t, rows.Err())
+		return strings.Join(lines, "\n")
+	}
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, index())
+	_, err := pool.Exec(ctx, `
+		INSERT INTO transactions (id, charge_station_id, token_uid, token_type, meter_start, start_timestamp, stop_timestamp, org_id)
+		VALUES ('tx-1', 'k7f2.cs001', 'TAG1', 'ISO14443', 0, '2026-12-04 09:00:00', NULL, '00000000-0000-0000-0000-000000000000'),
+		       ('tx-2', 'k7f2.cs001', 'TAG1', 'ISO14443', 0, '2026-12-04 08:00:00', '2026-12-04 08:30:00', '00000000-0000-0000-0000-000000000000')`)
+	require.NoError(t, err)
+	wantTransactions := []string{"k7f2.cs001/tx-1 open", "k7f2.cs001/tx-2 2026-12-04 08:30:00"}
+	require.Equal(t, wantTransactions, transactions())
+
+	wantIndex := []string{`CREATE INDEX idx_transactions_open ON public.transactions USING btree (charge_station_id COLLATE "C", id COLLATE "C") WHERE (stop_timestamp IS NULL)`}
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantIndex, index())
+	assert.Equal(t, wantTransactions, transactions())
+	assert.Contains(t, plan(), "idx_transactions_open", "the query reads the index")
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Empty(t, index())
+	assert.Equal(t, wantTransactions, transactions())
+
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, wantIndex, index())
+	assert.Equal(t, wantTransactions, transactions())
+
+	// the up file once more, as when the index was created by hand first
+	up, err := os.ReadFile("migrations/000054_add_transactions_open_index.up.sql")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	assert.Equal(t, wantIndex, index())
 }

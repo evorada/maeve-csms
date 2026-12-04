@@ -171,6 +171,30 @@ func TestAnalyseReadingsAndIdleNow(t *testing.T) {
 		require.ErrorIs(t, err, errDown)
 	})
 
+	t.Run("the idle seconds of a stored transaction", func(t *testing.T) {
+		idleS, err := f.analyzer.IdleSeconds(ctx, analysisStation, "tx-1", minute(105).Add(30*time.Second))
+		require.NoError(t, err)
+		assert.Equal(t, int64(45*60+30), idleS, "with the meter values that the charge station sent")
+
+		// one that charged when it was last heard of
+		f.start(t, analysisStation, "tx-3", 1, 0)
+		require.NoError(t, f.engine.StoreMeterValues(ctx, analysisStation, 1, "tx-3", []store.MeterValue{
+			registerMeterValue(reading(30, 5.5), "Sample.Periodic"),
+		}))
+		idleS, err = f.analyzer.IdleSeconds(ctx, analysisStation, "tx-3", minute(31))
+		require.NoError(t, err)
+		assert.Zero(t, idleS)
+
+		_, err = f.analyzer.IdleSeconds(ctx, analysisStation, "tx-404", minute(105))
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		errDown := errors.New("the store is down")
+		broken := *f.analyzer
+		broken.MeterValues = failingMeterValues{err: errDown}
+		_, err = broken.IdleSeconds(ctx, analysisStation, "tx-1", minute(105))
+		require.ErrorIs(t, err, errDown)
+	})
+
 	t.Run("the analysis of the readings that are given", func(t *testing.T) {
 		// the in-memory store hands out the transaction that it keeps: this is how it
 		// was while it ran
