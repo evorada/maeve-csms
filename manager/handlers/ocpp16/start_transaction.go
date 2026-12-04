@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -51,6 +52,13 @@ const refusedTransactionId = -1
 // which links it to the remote start that asked for it; nothing the tracker does changes
 // the answer.
 //
+// A token that the token store accepts is refused when a session rule of the org of the
+// charge station says so; the transaction is recorded all the same. The token group that
+// the idTag belongs to when the transaction starts is recorded with it after it is stored
+// (Transaction.TokenGroupId), whatever the status: the energy of the transaction counts
+// for that group, also when the token moves to another group later. A group that cannot
+// be recorded is logged.
+//
 // The tariff of the transaction is chosen once, here, whatever the status of the idTag (a
 // station may charge on with an idTag that was refused): the version that the
 // TariffSelector selects is stored with the transaction and stays, also when the tariff
@@ -73,6 +81,12 @@ type StartTransactionHandler struct {
 	CommandTracker   CommandTracker // nil: commands are not followed
 	// TariffSelector selects the tariff of the transaction. Nil: transactions get no tariff.
 	TariffSelector *tariffs.Selector
+	// SessionRules applies the session rules of the orgs: a token that the token store
+	// accepts is refused when a rule says so. Nil: no rules apply.
+	SessionRules SessionRuleChecker
+	// TokenGroups finds the token group that the idTag belongs to, which is recorded with
+	// the transaction, whether rules apply or not. Nil: no group is recorded.
+	TokenGroups sessionrules.TokenGroupFinder
 }
 
 func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -97,6 +111,8 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 	if err != nil {
 		return nil, err
 	}
+	connectorId := req.ConnectorId
+	checkSessionRules(ctx, t.SessionRules, t.Clock, chargeStationId, &auth, sessionrules.StageStartTransaction, &connectorId)
 
 	startedAt, err := time.Parse(time.RFC3339, req.Timestamp)
 	if err != nil {
@@ -111,6 +127,7 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 
 	var transactionId int
 	var transactionUuid string
+	var stored *store.Transaction
 	err = t.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		var err error
 		transactionId, transactionUuid, err = t.createTransaction(ctx, chargeStationId, req, startedAt)
@@ -118,7 +135,6 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 			return err
 		}
 
-		connectorId := req.ConnectorId
 		meterStart := int64(req.MeterStart)
 		details := &store.TransactionDetails{
 			// OCPP 1.6 has no EVSEs: the connector id is used for both
@@ -146,7 +162,7 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 		// the event belongs to the org that the store gave the transaction: read here,
 		// in the transaction that created it, so that the two cannot differ when the
 		// charge station moves to another org at the same time
-		stored, err := t.TransactionStore.FindTransaction(ctx, chargeStationId, transactionUuid)
+		stored, err = t.TransactionStore.FindTransaction(ctx, chargeStationId, transactionUuid)
 		if err != nil {
 			return err
 		}
@@ -159,6 +175,7 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 		return nil, err
 	}
 	t.pinTariffOfOtherOrg(ctx, selection, chargeStationId, transactionUuid, req)
+	t.recordTokenGroup(ctx, chargeStationId, transactionUuid, req.IdTag, stored, auth.OrgId)
 
 	if auth.Status == string(types.StartTransactionResponseJsonIdTagInfoStatusAccepted) {
 		trackCommand(ctx, t.CommandTracker, chargeStationId, "StartTransaction", func(tracker CommandTracker) {
@@ -208,6 +225,26 @@ func (t StartTransactionHandler) createTransaction(ctx context.Context, chargeSt
 	}
 
 	return 0, "", fmt.Errorf("allocating a transaction id for %s: %w", chargeStationId, err)
+}
+
+// recordTokenGroup records with the transaction that was just stored the token group
+// that its idTag belongs to (sessionrules.RecordTokenGroup), in the org of the
+// transaction: stationOrgId, the org of the charge station, for a transaction of the
+// legacy org. Nothing here fails the start of the transaction.
+func (t StartTransactionHandler) recordTokenGroup(ctx context.Context, chargeStationId, transactionUuid, idTag string,
+	stored *store.Transaction, stationOrgId string) {
+	if t.TokenGroups == nil {
+		return
+	}
+	orgId := sessionOrgId(stored)
+	if orgId == "" {
+		orgId = stationOrgId
+	}
+	if _, err := sessionrules.RecordTokenGroup(ctx, t.TokenGroups, t.TransactionStore, orgId, chargeStationId, transactionUuid, idTag); err != nil {
+		slog.Error("failed to record the token group of a transaction, its energy counts for no group",
+			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionUuid), "err", err)
+		trace.SpanFromContext(ctx).RecordError(err)
+	}
 }
 
 // tariffSelection is the tariff that was selected for a transaction before the

@@ -384,8 +384,10 @@ func (c connectedStations) IsConnected(_ context.Context, stationKey string) (bo
 
 // setupHandlerWithCommands is setupHandler with a command queue: the server queues its
 // commands, which the queue sends through queued; direct are the calls that the server
-// sends itself.
-func setupHandlerWithCommands(t *testing.T, connected connectedStations) (handler http.Handler, engine store.Engine, queued, direct *recordedCalls) {
+// sends itself. Each of options gives the server one more option, made with the store,
+// the command queue and the clock of the server.
+func setupHandlerWithCommands(t *testing.T, connected connectedStations,
+	options ...func(mem *inmemory.Store, service *commands.Service, clk clock.PassiveClock) ocpi.ServerOption) (handler http.Handler, engine store.Engine, queued, direct *recordedCalls) {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -428,8 +430,11 @@ func setupHandlerWithCommands(t *testing.T, connected connectedStations) (handle
 	}
 
 	ocpiApi := ocpi.NewOCPI(mem, http.DefaultClient, "GB", "TWK", store.LegacyOrgId)
-	server, err := ocpi.NewServer(ocpiApi, clk, ocpp16.NewCallMaker(direct),
-		ocpi.WithCommands(service, &tenancy.Resolver{Stations: mem, DefaultOrgId: store.LegacyOrgId}))
+	serverOptions := []ocpi.ServerOption{ocpi.WithCommands(service, &tenancy.Resolver{Stations: mem, DefaultOrgId: store.LegacyOrgId})}
+	for _, option := range options {
+		serverOptions = append(serverOptions, option(mem, service, clk))
+	}
+	server, err := ocpi.NewServer(ocpiApi, clk, ocpp16.NewCallMaker(direct), serverOptions...)
 	require.NoError(t, err)
 	r := chi.NewRouter()
 	r.Mount("/", ocpi.Handler(server))

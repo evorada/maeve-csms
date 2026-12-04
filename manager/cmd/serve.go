@@ -75,6 +75,7 @@ the gateway and send appropriate responses.`,
 				Events:       settings.Events,
 				Commands:     settings.Commands,
 				Cdrs:         settings.CdrGenerator,
+				SessionRules: settings.SessionRules,
 			}))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, nil,
 			server.NewInternalHandler(server.InternalDeps{
@@ -142,7 +143,8 @@ the gateway and send appropriate responses.`,
 
 		if settings.OcpiApi != nil {
 			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiHandler(settings.Storage, clock.RealClock{}, settings.OcpiApi, settings.MsgEmitter,
-				ocpi.WithCommands(settings.Commands, settings.TenantResolver)))
+				ocpi.WithCommands(settings.Commands, settings.TenantResolver),
+				ocpi.WithSessionRules(settings.SessionRules, settings.TenantResolver)))
 			ocpiServer.Start(errCh)
 		}
 

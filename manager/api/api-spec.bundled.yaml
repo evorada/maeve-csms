@@ -1835,6 +1835,7 @@ paths:
         Remotely starts a charging transaction on the specified charge station.
         This is an async operation that returns immediately with 202 Accepted.
         For an OCPP 1.6 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command.
+        A token that has reached an energy limit of a session rule of the org that owns the charge station is refused before anything is queued (409 `session_rule_blocked`).
       operationId: remoteStartTransaction
       x-permission: cpms.connector.command
       parameters:
@@ -1896,8 +1897,11 @@ paths:
         '409':
           description: |
             The OCPP version of the charge station could not be found when the command
-            was queued (error `station_version_unknown`), or the charge station may not
-            charge because it is pending or decommissioned (error `station_not_active`)
+            was queued (error `station_version_unknown`), the charge station may not
+            charge because it is pending or decommissioned (error `station_not_active`),
+            or a session rule refuses the token because it has reached its energy limit
+            for the period (error `session_rule_blocked`, followed by the energy used and
+            the limit)
           content:
             application/json:
               schema:

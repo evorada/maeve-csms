@@ -4,6 +4,10 @@ package sessionrules
 
 import "time"
 
+// DefaultStopCommandTTL is how long the command that stops a session over its limit may
+// wait in the queue unless the config says otherwise.
+const DefaultStopCommandTTL = time.Hour
+
 // Config is how the session rules are applied ([session_rules] of the manager).
 type Config struct {
 	// Enabled says that the rules are applied at all. Without it the manager builds no

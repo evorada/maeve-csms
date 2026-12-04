@@ -44,6 +44,7 @@ const (
 	errorInvalidExpiry         = "invalid_expiry"
 	errorStationVersionUnknown = "station_version_unknown"
 	errorStationNotActive      = "station_not_active"
+	errorSessionRuleBlocked    = "session_rule_blocked"
 )
 
 // errCommandsNotAvailable answers a command operation of a manager whose storage engine

@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
@@ -34,6 +35,20 @@ type Server struct {
 	commands *commands.Service
 	// orgs gives the org that owns a charge station, which a command belongs to
 	orgs tenancy.StationOrgResolver
+	// sessionRules refuses a remote start of a token over its energy limit; nil refuses
+	// nothing
+	sessionRules RemoteStartChecker
+	// ruleOrgs gives the org that owns a charge station, whose session rules apply
+	ruleOrgs tenancy.StationOrgResolver
+}
+
+// RemoteStartChecker applies the session rules of an org to a remote start
+// (*sessionrules.Evaluator).
+type RemoteStartChecker interface {
+	// CheckRemoteStart says whether the session rules allow a remote start of the
+	// token at the charge station. When the rules cannot be evaluated it returns the
+	// error with the decision of its policy, and has logged the error already.
+	CheckRemoteStart(ctx context.Context, orgId, stationKey, tokenUid string, connectorId *int) (sessionrules.AuthDecision, error)
 }
 
 // ServerOption changes how NewServer sets up the OCPI server.
@@ -47,6 +62,20 @@ func WithCommands(service *commands.Service, orgs tenancy.StationOrgResolver) Se
 		if service != nil && orgs != nil {
 			s.commands = service
 			s.orgs = orgs
+		}
+	}
+}
+
+// WithSessionRules has a START_SESSION of a token that a session rule of the org that
+// owns the charge station refuses (orgs gives that org) answered REJECTED, before
+// anything is sent. Without it, or with a nil evaluator (the rules are disabled), no
+// start is refused by a rule.
+func WithSessionRules(evaluator *sessionrules.Evaluator, orgs tenancy.StationOrgResolver) ServerOption {
+	return func(s *Server) {
+		// a nil evaluator is no checker at all, not a checker that is nil
+		if evaluator != nil && orgs != nil {
+			s.sessionRules = evaluator
+			s.ruleOrgs = orgs
 		}
 	}
 }
@@ -316,7 +345,9 @@ func (s *Server) PostStartSession(w http.ResponseWriter, r *http.Request, params
 		IdTag:       startSession.Token.Uid,
 	}
 	commandResponse := CommandResponse{Result: CommandResponseResultACCEPTED}
-	if s.commands != nil {
+	if s.refusedBySessionRules(r.Context(), chargeStationId, startSession.Token.Uid, connectorId) {
+		commandResponse = CommandResponse{Result: CommandResponseResultREJECTED}
+	} else if s.commands != nil {
 		err = s.enqueueRemoteStart(r.Context(), chargeStationId, &remoteStartTransactionReq)
 		if err != nil {
 			slog.Error("error queueing remote start transaction", "chargeStationId", chargeStationId, "err", err)
@@ -335,6 +366,26 @@ func (s *Server) PostStartSession(w http.ResponseWriter, r *http.Request, params
 		Timestamp:     s.clock.Now().Format(time.RFC3339),
 		Data:          &commandResponse,
 	})
+}
+
+// refusedBySessionRules says whether a session rule of the org that owns the charge
+// station refuses a remote start of the token (an energy limit that the token has
+// reached; the evaluator logs why). When the rules cannot be evaluated the policy of the
+// evaluator decides, and the error is logged there. When the org of the charge station
+// cannot be found the start is not refused here: it is logged, and the start goes on as
+// it would without rules.
+func (s *Server) refusedBySessionRules(ctx context.Context, chargeStationId, uid string, connectorId int) bool {
+	if s.sessionRules == nil {
+		return false
+	}
+	orgId, err := s.ruleOrgs.OrgIdForStation(ctx, chargeStationId)
+	if err != nil {
+		slog.Error("failed to find the org of a charge station, the session rules of a remote start are not checked",
+			"chargeStationId", chargeStationId, "err", err)
+		return false
+	}
+	decision, _ := s.sessionRules.CheckRemoteStart(ctx, orgId, chargeStationId, uid, &connectorId)
+	return !decision.Allowed
 }
 
 // enqueueRemoteStart queues the RemoteStartTransaction for the charge station, in the

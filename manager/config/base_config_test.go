@@ -177,6 +177,11 @@ func TestParseConfig(t *testing.T) {
 			FinalizeDelay: "15m",
 			SweepInterval: "30s",
 		},
+		SessionRules: config.SessionRulesConfig{
+			Enabled:        false,
+			FailClosed:     true,
+			StopCommandTTL: "30m",
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

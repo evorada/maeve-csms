@@ -123,6 +123,9 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 		require.True(t, ok, name)
 		assert.True(t, router.Observer == nil, name)
 	}
+	// nor session rules, although they are enabled
+	assert.True(t, cfg.SessionRules.Enabled)
+	assert.Nil(t, settings.SessionRules)
 	// nor a tracker: the OCPP 1.6 handlers get a nil interface, not a nil pointer
 	router16 := settings.Ocpp16Handler.(*handlers.Router)
 	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {
