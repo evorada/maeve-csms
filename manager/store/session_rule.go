@@ -601,6 +601,11 @@ type SessionRuleStore interface {
 	// to the outbox together with the event: both are stored or neither. An event that
 	// CheckSessionRuleEvent refuses is not stored. It does not look the rule up.
 	RecordSessionRuleEvent(ctx context.Context, evt *SessionRuleEvent, outbox *OutboxEvent) (bool, error)
+	// SetSessionRuleEventCommand records the command that was sent for the event: the
+	// command that asks the charge station to stop the session. It replaces a command
+	// that the event has already. It returns ErrNotFound when there is no such event,
+	// and an error when the command id is not a UUID.
+	SetSessionRuleEventCommand(ctx context.Context, eventId, commandId string) error
 	// ListSessionRuleEvents returns a page of the events of the orgs, the newest first
 	// (then by id, the last first), and the cursor of the next page ("" after the last
 	// page). No org lists nothing.

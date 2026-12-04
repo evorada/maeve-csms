@@ -413,6 +413,29 @@ func (s *Store) RecordSessionRuleEvent(ctx context.Context, evt *store.SessionRu
 	return true, nil
 }
 
+func (s *Store) SetSessionRuleEventCommand(_ context.Context, eventId, commandId string) error {
+	command, err := optionalAssetKey(&commandId)
+	if err != nil {
+		return fmt.Errorf("set command of session rule event %s: invalid command id %q: %w", eventId, commandId, err)
+	}
+	id, ok := assetKey(eventId)
+	if !ok {
+		return fmt.Errorf("set command of session rule event %s: %w", eventId, store.ErrNotFound)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	evt, found := s.sessionRuleEvents[id]
+	if !found {
+		return fmt.Errorf("set command of session rule event %s: %w", eventId, store.ErrNotFound)
+	}
+	// the stored event is replaced, not changed: a copy that a reader holds stays as it was
+	updated := copySessionRuleEvent(evt)
+	updated.CommandId = command
+	s.sessionRuleEvents[id] = updated
+	return nil
+}
+
 // compareSessionRuleEvents orders events as a list has them: the newest first, then by
 // id, the last first.
 func compareSessionRuleEvents(createdAt time.Time, id string, otherCreatedAt time.Time, otherId string) int {

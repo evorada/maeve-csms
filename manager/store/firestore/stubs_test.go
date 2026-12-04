@@ -435,6 +435,9 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.RecordSessionRuleEvent(ctx, &store.SessionRuleEvent{}, nil)
 			return err
 		},
+		"SetSessionRuleEventCommand": func() error {
+			return s.SetSessionRuleEventCommand(ctx, "0193b2c4-0000-7000-8000-000000000001", "0193b2c4-0000-7000-8000-000000000002")
+		},
 		"ListSessionRuleEvents": func() error {
 			_, _, err := s.ListSessionRuleEvents(ctx, []string{"org001"}, store.SessionRuleEventFilter{})
 			return err

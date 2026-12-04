@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package sessionrules applies the session rules of the orgs (store.SessionRuleStore) to
+// the sessions at their charge stations. The energy limit of a token, or of the tokens of
+// a token group, refuses the authorization of a token that has used up the energy of the
+// current period (Evaluator.CheckAuthorization) and stops a session that crosses it while
+// it charges (Evaluator.OnSessionEnergy). Every trigger of a rule is recorded once and
+// published as session.rule_triggered.
+//
+// The org of a session is the org of its transaction, also when its charge station moves
+// to another org. The rules only ever refuse or stop what a rule of the org says: the
+// state of a tenant (a suspension, its billing) never blocks charging.
+package sessionrules

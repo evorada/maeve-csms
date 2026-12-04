@@ -378,6 +378,8 @@ type Querier interface {
 	SetRemoteStopTransactionRequest(ctx context.Context, arg SetRemoteStopTransactionRequestParams) (RemoteStopTransactionRequest, error)
 	// Reset Request
 	SetResetRequest(ctx context.Context, arg SetResetRequestParams) (ResetRequest, error)
+	// The command that was sent for an event; no row is affected when there is no such event.
+	SetSessionRuleEventCommand(ctx context.Context, arg SetSessionRuleEventCommandParams) (int64, error)
 	SetStationLocation(ctx context.Context, arg SetStationLocationParams) (int64, error)
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
 	// The tokens of the org with the UID, of every party, go into the group (NULL: into no

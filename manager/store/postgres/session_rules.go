@@ -329,6 +329,28 @@ func (s *Store) RecordSessionRuleEvent(ctx context.Context, evt *store.SessionRu
 	return true, nil
 }
 
+func (s *Store) SetSessionRuleEventCommand(ctx context.Context, eventId, commandId string) error {
+	command, err := pgUUID(commandId)
+	if err != nil {
+		return fmt.Errorf("set command of session rule event %s: invalid command id %q: %w", eventId, commandId, err)
+	}
+	id, ok := assetId(eventId)
+	if !ok {
+		return fmt.Errorf("set command of session rule event %s: %w", eventId, store.ErrNotFound)
+	}
+	updated, err := s.writeQueries(ctx).SetSessionRuleEventCommand(ctx, SetSessionRuleEventCommandParams{
+		CommandID: command,
+		ID:        id,
+	})
+	if err != nil {
+		return fmt.Errorf("set command of session rule event %s: %w", eventId, err)
+	}
+	if updated == 0 {
+		return fmt.Errorf("set command of session rule event %s: %w", eventId, store.ErrNotFound)
+	}
+	return nil
+}
+
 func (s *Store) ListSessionRuleEvents(ctx context.Context, orgIds []string, filter store.SessionRuleEventFilter) ([]*store.SessionRuleEvent, string, error) {
 	afterCreated, afterId, first, err := store.DecodeSessionRuleEventCursor(filter.Page.Cursor)
 	if err != nil {

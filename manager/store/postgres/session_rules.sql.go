@@ -386,6 +386,24 @@ func (q *Queries) ListSessionRules(ctx context.Context, arg ListSessionRulesPara
 	return items, nil
 }
 
+const SetSessionRuleEventCommand = `-- name: SetSessionRuleEventCommand :execrows
+UPDATE session_rule_events SET command_id = $1 WHERE id = $2
+`
+
+type SetSessionRuleEventCommandParams struct {
+	CommandID pgtype.UUID `db:"command_id" json:"command_id"`
+	ID        pgtype.UUID `db:"id" json:"id"`
+}
+
+// The command that was sent for an event; no row is affected when there is no such event.
+func (q *Queries) SetSessionRuleEventCommand(ctx context.Context, arg SetSessionRuleEventCommandParams) (int64, error) {
+	result, err := q.db.Exec(ctx, SetSessionRuleEventCommand, arg.CommandID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const SumTokenEnergy = `-- name: SumTokenEnergy :one
 SELECT COALESCE(SUM(CASE
            WHEN energy_wh >= 0 THEN energy_wh

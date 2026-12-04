@@ -724,6 +724,47 @@ func TestSessionRuleEvents(t *testing.T, newStore func(t *testing.T) store.Engin
 		assert.Equal(t, []string{insideOutbox.Id}, outboxIds(relayAll(t, s)))
 	})
 
+	t.Run("the command of an event is recorded", func(t *testing.T) {
+		s := newStore(t)
+		stop := recordRuleEvent(t, s, testRuleEvent(ruleId, "stop:tx-1:live", 0))
+		other := recordRuleEvent(t, s, testRuleEvent(ruleId, "stop:tx-2:live", 1))
+		require.Nil(t, stop.CommandId)
+
+		commandId := testCommandId(7)
+		require.NoError(t, s.SetSessionRuleEventCommand(ctx, strings.ToUpper(stop.Id), strings.ToUpper(commandId)))
+		want := *stop
+		want.CommandId = &commandId
+		events, _, err := s.ListSessionRuleEvents(ctx, []string{orgA}, store.SessionRuleEventFilter{})
+		require.NoError(t, err)
+		require.Len(t, events, 2)
+		assert.Equal(t, other, events[0], "another event keeps its command")
+		assert.Equal(t, &want, events[1], "the command in its canonical form, and nothing else changed")
+
+		// a command that the event has is replaced, also inside a transaction
+		replacement := testCommandId(8)
+		require.NoError(t, s.RunInTx(ctx, func(ctx context.Context) error {
+			return s.SetSessionRuleEventCommand(ctx, stop.Id, replacement)
+		}))
+		events, _, err = s.ListSessionRuleEvents(ctx, []string{orgA}, store.SessionRuleEventFilter{RuleId: &ruleId})
+		require.NoError(t, err)
+		require.Len(t, events, 2)
+		assert.Equal(t, &replacement, events[1].CommandId)
+		assert.Nil(t, events[0].CommandId)
+
+		// an event that does not exist, and an id that names none
+		err = s.SetSessionRuleEventCommand(ctx, testAssetId(99), commandId)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		err = s.SetSessionRuleEventCommand(ctx, "event-1", commandId)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		// a command that is not a UUID changes nothing
+		err = s.SetSessionRuleEventCommand(ctx, stop.Id, "command-1")
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, store.ErrNotFound)
+		events, _, err = s.ListSessionRuleEvents(ctx, []string{orgA}, store.SessionRuleEventFilter{RuleId: &ruleId})
+		require.NoError(t, err)
+		assert.Equal(t, &replacement, events[1].CommandId)
+	})
+
 	t.Run("an event that the store cannot hold is not stored", func(t *testing.T) {
 		s := newStore(t)
 		for name, change := range map[string]func(*store.SessionRuleEvent){

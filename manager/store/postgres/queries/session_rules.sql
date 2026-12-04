@@ -120,3 +120,7 @@ DELETE FROM session_rule_events WHERE id IN (
     WHERE e.created_at < sqlc.arg('before')
     ORDER BY e.created_at, e.id
     LIMIT sqlc.arg('row_limit'));
+
+-- The command that was sent for an event; no row is affected when there is no such event.
+-- name: SetSessionRuleEventCommand :execrows
+UPDATE session_rule_events SET command_id = sqlc.arg('command_id') WHERE id = sqlc.arg('id');

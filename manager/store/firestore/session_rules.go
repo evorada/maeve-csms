@@ -48,6 +48,10 @@ func (s *Store) RecordSessionRuleEvent(context.Context, *store.SessionRuleEvent,
 	return false, fmt.Errorf("RecordSessionRuleEvent: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) SetSessionRuleEventCommand(context.Context, string, string) error {
+	return fmt.Errorf("SetSessionRuleEventCommand: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) ListSessionRuleEvents(context.Context, []string, store.SessionRuleEventFilter) ([]*store.SessionRuleEvent, string, error) {
 	return nil, "", fmt.Errorf("ListSessionRuleEvents: %w", store.ErrNotImplemented)
 }
