@@ -258,6 +258,15 @@ daily job `status-history-prune` deletes the rows older than the retention with 
 `DELETE` that uses the index on `effective_at`; see
 [the configuration](../../config/README.md#the-status-history).
 
+The presence ledger, `connector_presence_days`, is not partitioned either: it has one row
+for each connector of an org and UTC day on which the connector was present, which a
+sighting of its charge station inserts or widens (`first_seen` the earliest time,
+`last_seen` the latest) with one upsert. Its checks keep the times of a row within the
+day of the row. The index on `(day, org_id)` serves the read of a day of an org and the
+hourly job `presence-prune`, which deletes the days older than the retention; the rows of
+one org are deleted through the primary key. See
+[the configuration](../../config/README.md#the-presence-ledger).
+
 For large deployments, consider partitioning the `transactions` table by date as well:
 
 ```sql

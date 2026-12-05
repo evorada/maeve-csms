@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -39,6 +40,10 @@ const jobsStopTimeout = 10 * time.Second
 // messageLogCloseTimeout bounds the wait for the frames that are still buffered to be
 // written to the message log when the manager stops.
 const messageLogCloseTimeout = 5 * time.Second
+
+// presenceCloseTimeout bounds the wait for the sightings that are still buffered to be
+// written to the presence ledger when the manager stops.
+const presenceCloseTimeout = 5 * time.Second
 
 // serveCmd represents the serve command
 var serveCmd = &cobra.Command{
@@ -113,6 +118,10 @@ the gateway and send appropriate responses.`,
 		// stopped
 		if settings.MessageLogRecorder != nil {
 			go settings.MessageLogRecorder.Run(context.Background())
+		}
+		// and so are the sightings of the stations to the presence ledger
+		if settings.Presence != nil {
+			go settings.Presence.Run(context.Background())
 		}
 
 		jobList := backgroundJobs(settings)
@@ -189,8 +198,15 @@ the gateway and send appropriate responses.`,
 		// after the listeners: what their handlers published is still sent
 		stopJobsAndDrainNats(cancel, jobsDone, settings.NatsConn, jobsStopTimeout, natsDrainTimeout)
 		// after the listeners and the jobs: the frames that they handled and sent are
-		// written
+		// written, and the stations that they sighted are in the presence ledger. The two
+		// are closed at the same time, so that the manager does not stop later for it
+		presenceClosed := make(chan struct{})
+		go func() {
+			defer close(presenceClosed)
+			closePresence(settings.Presence, presenceCloseTimeout)
+		}()
 		closeMessageLog(settings.MessageLogRecorder, messageLogCloseTimeout)
+		<-presenceClosed
 
 		return err
 	},
@@ -206,6 +222,19 @@ func closeMessageLog(recorder *msglog.Recorder, timeout time.Duration) {
 	defer cancel()
 	if err := recorder.Close(ctx); err != nil {
 		slog.Warn("the message log did not write its last frames in time", "timeout", timeout, "err", err)
+	}
+}
+
+// closePresence has the tracker of the presence ledger (when there is one) write the
+// sightings that it still holds, and waits for it at most timeout.
+func closePresence(tracker *presence.Tracker, timeout time.Duration) {
+	if tracker == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := tracker.Close(ctx); err != nil {
+		slog.Warn("the presence ledger did not write its last sightings in time", "timeout", timeout, "err", err)
 	}
 }
 
@@ -225,8 +254,9 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 
 // backgroundJobs returns the periodic jobs of the manager. The connectivity sweep, the
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
-// of the CDRs, the time limits and purge of the session rules and the maintenance of the
-// message log are left out when the storage or the configuration has no use for them.
+// of the CDRs, the time limits and purge of the session rules, the maintenance of the
+// message log, the prune of the status history and the rollover and prune of the presence
+// ledger are left out when the storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -263,6 +293,14 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// the entries of the status history that are older than its retention
 	if settings.StatusHistory != nil {
 		jobList = append(jobList, settings.StatusHistory.Job())
+	}
+	// the rows of a new day for the stations that are connected, and the days of the
+	// presence ledger that are older than its retention
+	if settings.PresenceRollover != nil {
+		jobList = append(jobList, settings.PresenceRollover.Job())
+	}
+	if settings.PresenceRetention != nil {
+		jobList = append(jobList, settings.PresenceRetention.Job())
 	}
 	return jobList
 }

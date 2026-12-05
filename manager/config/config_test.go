@@ -138,6 +138,10 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 	assert.Same(t, settings.Storage, settings.StatusRecorder.Status)
 	assert.Nil(t, settings.StatusRecorder.History)
 	assert.Nil(t, settings.StatusRecorder.Orgs)
+	// nor a presence ledger to keep, to roll over or to prune
+	assert.Nil(t, settings.Presence)
+	assert.Nil(t, settings.PresenceRollover)
+	assert.Nil(t, settings.PresenceRetention)
 	// nor a tracker: the OCPP 1.6 handlers get a nil interface, not a nil pointer
 	router16 := settings.Ocpp16Handler.(*handlers.Router)
 	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {

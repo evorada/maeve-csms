@@ -475,3 +475,54 @@ func TestTheObserverIsToldAboutEachRecordedConnection(t *testing.T) {
 		assert.Empty(t, observer.stations)
 	})
 }
+
+// sightings records the stations that were reported connected.
+type sightings struct {
+	stations []string
+}
+
+func (s *sightings) Sight(stationKey string) {
+	s.stations = append(s.stations, stationKey)
+}
+
+func TestTheSightingsAreToldAboutEachStationThatAGatewayReportsConnected(t *testing.T) {
+	f := newFixture()
+	seen := &sightings{}
+	history := &recordingObserver{engine: f.engine}
+	f.tracker.Sightings = seen
+	f.tracker.OnConnected = history
+
+	f.event(transport.ConnectionEventConnected, "conn-a", t0)
+	assert.Equal(t, []string{stationKey}, seen.stations)
+	assert.Equal(t, []string{stationKey}, history.stations, "the other observer is told as before")
+
+	f.event(transport.ConnectionEventAlive, "conn-a", t0.Add(2*time.Minute))
+	f.event(transport.ConnectionEventAlive, "conn-a", t0.Add(4*time.Minute))
+	assert.Len(t, seen.stations, 3, "every alive event")
+
+	// a station that disconnects is not connected, and a connection that does not apply
+	// is not the connection of now
+	f.disconnected("conn-a", t0.Add(5*time.Minute))
+	f.event(transport.ConnectionEventConnected, "conn-old", t0.Add(-time.Minute))
+	assert.Len(t, seen.stations, 3)
+	assert.Len(t, history.stations, 1)
+
+	t.Run("an alive event counts when the store fails, a connection does not", func(t *testing.T) {
+		f := newFixture()
+		seen := &sightings{}
+		f.tracker.Sightings = seen
+		f.store.err = errors.New("database down")
+
+		f.event(transport.ConnectionEventConnected, "conn-a", t0)
+		assert.Empty(t, seen.stations)
+		f.event(transport.ConnectionEventAlive, "conn-a", t0.Add(time.Minute))
+		assert.Equal(t, []string{stationKey}, seen.stations)
+	})
+
+	t.Run("without sightings the events are handled as before", func(t *testing.T) {
+		f := newFixture()
+		f.event(transport.ConnectionEventConnected, "conn-a", t0)
+		f.event(transport.ConnectionEventAlive, "conn-a", t0.Add(time.Minute))
+		assert.True(t, f.status(t).Connected)
+	})
+}

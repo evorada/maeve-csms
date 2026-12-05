@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/status"
@@ -45,6 +46,7 @@ type BaseConfig struct {
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
 	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
 	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
+	Presence                  PresenceConfig                  `mapstructure:"presence" toml:"presence"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -193,6 +195,10 @@ var DefaultConfig = BaseConfig{
 	},
 	StatusHistory: StatusHistoryConfig{
 		RetentionDays: status.DefaultRetentionDays,
+	},
+	Presence: PresenceConfig{
+		Throttle:      presence.DefaultThrottle.String(),
+		RetentionDays: presence.DefaultRetentionDays,
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

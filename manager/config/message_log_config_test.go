@@ -88,9 +88,13 @@ func TestConfigureMessageLog(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newConfig(t, "[message_log]\nenabled = false\n"))
 		require.NoError(t, err)
 		assert.Nil(t, settings.MessageLogRecorder)
-		// nothing stands between the transport and the routers
-		assert.IsType(t, &handlers.Router{}, settings.Ocpp16Handler)
-		assert.IsType(t, &handlers.Router{}, settings.Ocpp201Handler)
+		// only the presence ledger stands between the transport and the routers: it sees
+		// the frames of the stations all the same, and nothing sees what the manager sends
+		require.NotNil(t, settings.Presence)
+		assert.IsType(t, &tap.Handler{}, settings.Ocpp16Handler)
+		assert.IsType(t, &tap.Handler{}, settings.Ocpp201Handler)
+		assert.IsType(t, &handlers.Router{}, tap.UnwrapHandler(settings.Ocpp16Handler))
+		assert.IsType(t, &handlers.Router{}, tap.UnwrapHandler(settings.Ocpp201Handler))
 		assert.IsType(t, &mqtt.Emitter{}, settings.MsgEmitter)
 		// the retention goes on
 		require.NotNil(t, settings.MessageLog)

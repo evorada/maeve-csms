@@ -93,6 +93,8 @@ Configuration is defined in TOML.
 | message_log   | precreate_days              | int    | How many days after today get their partition of the message log ahead of time, e.g. `3` (the default). At least 1 |
 | message_log   | memory_capacity             | int    | How many messages the in-memory storage keeps (the newest), e.g. `10000` (the default). At least 1 |
 | status_history | retention_days              | int    | How many days of the history of the statuses of the connectors and of the connections of the charge stations are kept, e.g. `400` (the default). At least 1. The daily job `status-history-prune` deletes the older entries. See [the status history](#the-status-history). Not with Firestore storage |
+| presence      | throttle                    | string | How often, at most, an instance of the manager writes the sightings of one charge station to the presence ledger within a day, e.g. `"15m"` (the default). A positive duration. The first sighting of a UTC day is always written. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
+| presence      | retention_days              | int    | How many days of the presence ledger are kept besides today, e.g. `400` (the default). At least 1. The hourly job `presence-prune` deletes the older days. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -381,9 +383,11 @@ and `sync-triggers` (send what is pending to the charge stations, every `sync_in
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
 (when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
 `cdr-sweep` (these four not with Firestore storage), `message-log-maintenance` (every
-hour, not with Firestore storage, see [the message log](#the-message-log)), and
+hour, not with Firestore storage, see [the message log](#the-message-log)),
 `status-history-prune` (every 24 hours, not with Firestore storage, see
-[the status history](#the-status-history)). A job runs
+[the status history](#the-status-history)), and `presence-rollover` (every minute; it has
+work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
+storage, see [the presence ledger](#the-presence-ledger). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -624,6 +628,103 @@ longer than the retention, its last entry is deleted and that time becomes unkno
 
 ```toml
 [status_history]
+retention_days = 400
+```
+
+#### The presence ledger
+
+The presence ledger says on which days a connector was present: for each org, charge
+station, connector and UTC day on which the connector was registered to the org while its
+charge station was connected to the manager or talked to it, it has one row, with the
+first and the last time of that day at which the station was sighted. The usage of an org
+is counted from the ledger, and from nothing else. It is not a log of what a station did.
+
+The ledger only records. It is kept for every active charge station, whatever the status
+of its tenant, and nothing reads it to decide about a station, a connection or a session.
+
+A charge station is sighted:
+
+* by every OCPP frame that it sends, of both OCPP versions, whether
+  [the message log](#the-message-log) records or not;
+* when a gateway reports that the station connected (a connection that was recorded), and
+  with every sign of life that the gateway sends for the connection, every 2 minutes by
+  default;
+* by the job `presence-rollover`, when the station is marked connected: see below.
+
+What a sighting writes:
+
+* The time of a sighting is the time of the clock of the manager when it sees the frame
+  or the event. A time that the station reports (the meter values or the transaction that
+  it sends hours later, for example) and the time that a gateway gives to its event are
+  not used: nothing that a station sends puts it in another day.
+* Only an active charge station counts. One that is pending, decommissioned or not
+  registered writes nothing. Its connectors are the ones in the inventory of its org: the
+  connectors of its EVSEs in the asset model that are not `REMOVED`, each under its
+  subject key (`{station}#{evse}`, or `{station}#{evse}.{connector}` when the EVSE has
+  more than one connector). For a station that the asset model has no EVSE of, they are
+  the connectors that reported a status, each as an EVSE with one connector. A station
+  without a connector writes nothing.
+* The rows are written under the org that owns the charge station when it is sighted, and
+  stay with that org. The station and its connectors are read each time that a sighting
+  is written, in the transaction of the write; nothing is kept in between. A station that
+  moves to another org during a day has rows of that day with both orgs.
+* The first sighting of a UTC day writes the rows of that day at once. After it an
+  instance writes the sightings of a station at most once every `throttle`, which moves
+  `last_seen`. Each instance throttles on its own, and writing a row again only widens it
+  (`first_seen` is the earliest time, `last_seen` the latest): several instances and
+  repeated sightings do no harm.
+
+Sighting a station never waits and never fails: the station is put in a buffer of 10000
+sightings, which one writer empties. A sighting that finds the buffer full, or that waited
+more than 5 minutes to be written, is dropped and counted; one whose rows could not be
+written is counted too. In each case the next sighting of the station is written, without
+waiting for the throttle. A station that does not count is looked up again when its next
+sighting is due, one `throttle` later: a station that is approved, or gets its first
+connector, is in the ledger within that time. When the manager stops, the writer has 5
+seconds to write what the buffer holds.
+
+The job `presence-rollover` gives the stations that are connected their rows of a new
+day, so that a station that stays connected over midnight and says nothing is in the
+ledger of the new day without waiting for the next sign of life of its gateway. It runs
+every minute, on one instance of the manager, and has work to do on its first run (the
+instance may not have been running at midnight) and on the first run of each UTC day. The
+rows of a new day therefore exist about a minute after midnight UTC, plus the time to
+write them: one small transaction for each connected station. Their time is the time at
+which they are written, not midnight. A rollover that could not write every station is
+repeated on the next run. The stations are the ones that are marked connected at that
+moment: a station whose gateway vanished shortly before midnight stays marked until the
+sweep finds it stale (`connectivity.stale_after`), and gets its rows of the new day when
+the rollover runs before that.
+
+The rows of a day can change for a short time after the day has ended: a sighting of its
+last moment is written at most 5 minutes after midnight, by a write that takes at most 10
+seconds. Whoever reads a day as final waits that long.
+
+The job `presence-prune` deletes the rows of the days before today minus
+`retention_days`, every hour on one instance: today and the `retention_days` days before
+it are kept.
+
+The metrics of the tracker:
+
+| Metric                              | Type    | Counts                                                                                       |
+|-------------------------------------|---------|----------------------------------------------------------------------------------------------|
+| `maeve_presence_writes_total`       | counter | Sightings that wrote the rows of the connectors of their charge station                      |
+| `maeve_presence_dropped_total`      | counter | Sightings that were not written: the buffer was full, they waited more than 5 minutes, or the manager was stopping |
+| `maeve_presence_write_errors_total` | counter | Sightings that were not written because the charge station or its connectors could not be looked up, or the rows could not be written |
+
+A loss is also logged, at most once a minute for each cause.
+
+The ledger starts with the first sighting after the manager was upgraded: the days before
+have no rows, and on the day of the upgrade `first_seen` is not earlier than the upgrade.
+
+With PostgreSQL storage it is the table `connector_presence_days`, which has a row for
+each connector and day, and is not partitioned. With in-memory storage the ledger is kept
+in memory. Firestore storage has no presence ledger: nothing is recorded, and the two
+jobs do not run.
+
+```toml
+[presence]
+throttle = "15m"
 retention_days = 400
 ```
 

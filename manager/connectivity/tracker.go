@@ -45,6 +45,15 @@ type ConnectionObserver interface {
 	OnStationConnected(ctx context.Context, stationKey string)
 }
 
+// SightingObserver is told about each charge station that a gateway reports connected: it
+// keeps the presence ledger (*presence.Tracker).
+type SightingObserver interface {
+	// Sight says that the station is connected now. It must return at once and cannot
+	// fail: the connection events of the stations wait for it. It gets no time: the time
+	// of a sighting is the time of the clock of the manager, not the one of the event.
+	Sight(stationKey string)
+}
+
 // HistoryRecorder keeps the history of the connections of the charge stations
 // (*status.Recorder).
 type HistoryRecorder interface {
@@ -84,6 +93,10 @@ type Tracker struct {
 	// OnConnected, when set, is told about each connection that was recorded, after
 	// its transaction.
 	OnConnected ConnectionObserver
+	// Sightings, when set, is told about each station that a gateway reports connected:
+	// for a connection that was recorded, after its transaction, and for every alive
+	// event, whether the store could record it or not.
+	Sightings SightingObserver
 
 	mu sync.Mutex
 	// lastWrite is when this replica last wrote the LastSeenAt of a station.
@@ -116,10 +129,13 @@ func (t *Tracker) HandleConnectionEvent(ctx context.Context, ev *transport.Conne
 		}
 		t.wrote(ev.StationKey)
 		log.Info("station connected", "at", ev.At, "remote_addr", ev.RemoteAddr)
+		t.sight(ev.StationKey)
 		if t.OnConnected != nil {
 			t.OnConnected.OnStationConnected(ctx, ev.StationKey)
 		}
 	case transport.ConnectionEventAlive:
+		// the gateway holds the connection of the station, whatever the store says
+		t.sight(ev.StationKey)
 		err := t.Store.TouchStationLastSeen(ctx, ev.StationKey, ev.At)
 		if err != nil {
 			t.storeFailed(log, "recording station alive", err)
@@ -164,6 +180,14 @@ func (t *Tracker) changeAndEmit(ctx context.Context, change func(ctx context.Con
 		return false, err
 	}
 	return applied, nil
+}
+
+// sight tells the Sightings, when there is one, that a gateway reports the station
+// connected.
+func (t *Tracker) sight(stationKey string) {
+	if t.Sightings != nil {
+		t.Sightings.Sight(stationKey)
+	}
 }
 
 // recordHistory gives a change of the connectivity of a station to the History, when

@@ -11,7 +11,6 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/store"
-	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 )
 
 // MessageLogConfig configures the log of the OCPP messages.
@@ -84,16 +83,6 @@ func getMessageLogRecorder(settings msglog.RecorderConfig, storageType string, e
 		return nil
 	}
 	return msglog.NewRecorder(settings, engine, orgs, clock.RealClock{})
-}
-
-// frameObservers returns what sees every OCPP frame that the manager receives or sends:
-// the recorder of the message log, when there is one.
-func frameObservers(recorder *msglog.Recorder) []tap.Observer {
-	var observers []tap.Observer
-	if recorder != nil {
-		observers = append(observers, recorder)
-	}
-	return observers
 }
 
 // getMessageLogMaintenance creates what keeps the message log: the partitions ahead and

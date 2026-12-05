@@ -25,6 +25,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/services"
@@ -165,6 +166,18 @@ type Config struct {
 	// StatusHistory removes the entries of the status history that are older than its
 	// retention. It is nil with Firestore storage, which has no status history.
 	StatusHistory *status.Retention
+	// Presence keeps the presence ledger, which the usage of an org is counted from: it
+	// sees every frame that Ocpp16Handler and Ocpp201Handler handle, whether the message
+	// log records or not, and Connectivity tells it about the stations that the gateways
+	// report connected. Whoever starts the manager runs it and closes it. It is nil with
+	// Firestore storage, which has no presence ledger.
+	Presence *presence.Tracker
+	// PresenceRollover gives the charge stations that are connected their rows of a new
+	// day. It is nil when Presence is.
+	PresenceRollover *presence.Rollover
+	// PresenceRetention removes the days of the presence ledger that are older than its
+	// retention. It is nil with Firestore storage.
+	PresenceRetention *presence.Retention
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -392,6 +405,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	presenceThrottle, err := parsePresenceConfig(&cfg.Presence)
+	if err != nil {
+		return nil, err
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -532,8 +550,16 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// (the routers for their answers, the call makers, the sync jobs, OCPI, the command
 	// queue), and what is received through the routers, which are wrapped below
 	c.MessageLogRecorder = getMessageLogRecorder(recorderSettings, cfg.Storage.Type, c.Storage, stationOrgs)
-	observers := frameObservers(c.MessageLogRecorder)
-	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, observers...)
+	// the presence ledger is kept from the frames that the stations send, whether the
+	// message log records or not, and from the stations that the gateways report connected
+	c.Presence = getPresenceTracker(presenceThrottle, cfg.Storage.Type, c.Storage)
+	if c.Presence != nil && c.Connectivity != nil {
+		c.Connectivity.Sightings = c.Presence
+	}
+	c.PresenceRollover = getPresenceRollover(c.Presence, c.Storage)
+	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
+	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
+	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
 
 	c.Commands, c.CommandDispatcher, c.CommandTracker = getCommandService(commandSettings, cfg.Storage.Type, c.Storage, c.Events, c.MsgEmitter)
 	if c.CommandDispatcher != nil && c.Connectivity != nil {
@@ -597,7 +623,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.Sessions,
 			c.SessionRules,
 			c.StatusRecorder)
-		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, observers...)
+		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, receivedObservers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
 		c.Ocpp201Handler = ocpp201.NewRouter(c.MsgEmitter,
@@ -614,7 +640,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			tariffSelector,
 			analyzer,
 			c.Sessions)
-		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, observers...)
+		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 
 	if cfg.Ocpi != nil {

@@ -197,6 +197,10 @@ func TestParseConfig(t *testing.T) {
 		StatusHistory: config.StatusHistoryConfig{
 			RetentionDays: 120,
 		},
+		Presence: config.PresenceConfig{
+			Throttle:      "5m",
+			RetentionDays: 500,
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},
