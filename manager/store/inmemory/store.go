@@ -106,6 +106,10 @@ type Store struct {
 	// the newest entries of the message log, and the id of the last entry
 	messageLog    messageLogRing
 	messageLogSeq int64
+	// the status history by station key, in the order in which the entries were appended,
+	// and the id of the last entry
+	statusHistory    map[string][]*store.StatusHistoryEntry
+	statusHistorySeq int64
 }
 
 // Option configures a Store.
@@ -187,6 +191,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		sessionRuleEvents:                make(map[string]*store.SessionRuleEvent),
 		sessionRuleDedupeKeys:            make(map[string]string),
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
+		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
 	}
 	for _, opt := range opts {
 		opt(s)

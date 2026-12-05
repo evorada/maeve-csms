@@ -5,12 +5,10 @@ package store
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -136,7 +134,7 @@ func MessageLogTimestamp(t time.Time) time.Time {
 // them (EncodeCdrCursor). The time keeps every digit, so the cursor of an entry that was
 // read back is the position of exactly that entry.
 func EncodeMessageLogCursor(c MessageLogCursor) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(c.Timestamp.UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(c.Id, 10)))
+	return encodeTimeIdCursor(c.Timestamp, c.Id)
 }
 
 // DecodeMessageLogCursor returns the position after which a page of the message log
@@ -146,26 +144,11 @@ func DecodeMessageLogCursor(cursor string) (*MessageLogCursor, error) {
 	if cursor == "" {
 		return nil, nil
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	timestamp, id, err := decodeTimeIdCursor(cursor)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+		return nil, err
 	}
-	at, rest, found := strings.Cut(string(raw), "|")
-	if !found {
-		return nil, fmt.Errorf("%w: not a time and an id", ErrInvalidCursor)
-	}
-	timestamp, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-	}
-	id, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
-	}
-	if id < 0 {
-		return nil, fmt.Errorf("%w: the id %d is negative", ErrInvalidCursor, id)
-	}
-	return &MessageLogCursor{Timestamp: timestamp.UTC(), Id: id}, nil
+	return &MessageLogCursor{Timestamp: timestamp, Id: id}, nil
 }
 
 // MessageLogDay is the start (midnight UTC) of the UTC day of t: the day of the partition

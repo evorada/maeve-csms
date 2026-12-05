@@ -331,6 +331,23 @@ type ConnectorStatus struct {
 	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type ConnectorStatusHistory struct {
+	ID               int64              `db:"id" json:"id"`
+	OrgID            pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey       string             `db:"station_key" json:"station_key"`
+	EvseID           int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID      int32              `db:"connector_id" json:"connector_id"`
+	Kind             string             `db:"kind" json:"kind"`
+	Status           string             `db:"status" json:"status"`
+	ErrorCode        pgtype.Text        `db:"error_code" json:"error_code"`
+	Info             pgtype.Text        `db:"info" json:"info"`
+	VendorID         pgtype.Text        `db:"vendor_id" json:"vendor_id"`
+	VendorErrorCode  pgtype.Text        `db:"vendor_error_code" json:"vendor_error_code"`
+	StationTimestamp pgtype.Timestamptz `db:"station_timestamp" json:"station_timestamp"`
+	EffectiveAt      pgtype.Timestamptz `db:"effective_at" json:"effective_at"`
+	RecordedAt       pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
+}
+
 type DeviceReport struct {
 	ID              int32              `db:"id" json:"id"`
 	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`

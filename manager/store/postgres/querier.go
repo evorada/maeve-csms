@@ -111,6 +111,7 @@ type Querier interface {
 	// The oldest events of every org first. The subquery has an alias only for sqlc, which
 	// would find the columns ambiguous without it.
 	DeleteSessionRuleEventsBefore(ctx context.Context, arg DeleteSessionRuleEventsBeforeParams) (int64, error)
+	DeleteStatusHistoryForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteTenantHostnames(ctx context.Context, orgID pgtype.UUID) error
 	DeleteToken(ctx context.Context, arg DeleteTokenParams) error
 	DeleteTokenForOrg(ctx context.Context, arg DeleteTokenForOrgParams) error
@@ -218,8 +219,11 @@ type Querier interface {
 	// The insert stores nothing, and returns no row, when the rule has an event with the
 	// dedupe key already. Without a time the event gets the time of the database.
 	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
+	InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (InsertStatusHistoryRow, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
+	// The last change of one timeline before a time.
+	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
@@ -293,6 +297,11 @@ type Querier interface {
 	// after_created and after_id, or the first page.
 	ListSessionRuleEvents(ctx context.Context, arg ListSessionRuleEventsParams) ([]SessionRuleEvent, error)
 	ListSessionRules(ctx context.Context, arg ListSessionRulesParams) ([]SessionRule, error)
+	// The changes of a station in a period, the newest first, after the cursor when there is
+	// one.
+	ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]ConnectorStatusHistory, error)
+	// The changes of one timeline in a period, the oldest first.
+	ListStatusHistoryRange(ctx context.Context, arg ListStatusHistoryRangeParams) ([]ConnectorStatusHistory, error)
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
 	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
@@ -338,6 +347,7 @@ type Querier interface {
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
+	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.

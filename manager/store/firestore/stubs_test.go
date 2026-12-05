@@ -472,6 +472,29 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.DeleteMessageLogForOrg(ctx, "org001")
 			return err
 		},
+		"AppendStatusHistory": func() error {
+			return s.AppendStatusHistory(ctx, &store.StatusHistoryEntry{})
+		},
+		"ListStatusHistory": func() error {
+			_, err := s.ListStatusHistory(ctx, store.StatusHistoryQuery{OrgId: "org001", StationKey: "cs001", Limit: 10})
+			return err
+		},
+		"LastStatusBefore": func() error {
+			_, err := s.LastStatusBefore(ctx, "org001", "cs001", store.StatusHistoryKindConnector, 0, 1, time.Now())
+			return err
+		},
+		"ListStatusHistoryRange": func() error {
+			_, err := s.ListStatusHistoryRange(ctx, "org001", "cs001", store.StatusHistoryKindConnector, 0, 1, time.Now().Add(-time.Hour), time.Now())
+			return err
+		},
+		"PruneStatusHistory": func() error {
+			_, err := s.PruneStatusHistory(ctx, time.Now())
+			return err
+		},
+		"DeleteStatusHistoryForOrg": func() error {
+			_, err := s.DeleteStatusHistoryForOrg(ctx, "org001")
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

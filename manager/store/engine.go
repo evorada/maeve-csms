@@ -47,4 +47,5 @@ type Engine interface {
 	CdrStore
 	SessionRuleStore
 	MessageLogStore
+	StatusHistoryStore
 }
