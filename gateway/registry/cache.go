@@ -27,11 +27,19 @@ const (
 //
 // The answers are kept by normalized host and client id, so an answer for one host is
 // never used for another host. A TTL that is not positive turns that kind of caching off.
+//
+// The trust of an org is kept for TrustTTL by its org id, in the same way: also the answer
+// that the manager keeps no trust per org, never a lookup that failed, and never beyond
+// its time. A change of the trust anchors or of the revoked certificates of an org is
+// therefore seen by new connections within TrustTTL.
+//
 // A CachingRegistry must not be copied after first use.
 type CachingRegistry struct {
 	Inner       DeviceRegistry
 	TTL         time.Duration
 	NegativeTTL time.Duration
+	// TrustTTL is how long the trust of an org is kept.
+	TrustTTL time.Duration
 	// Clock returns the current time; nil is time.Now.
 	Clock func() time.Time
 
@@ -40,6 +48,12 @@ type CachingRegistry struct {
 	nextSweep time.Time
 	// maxEntries is the most entries that are kept; 0 is maxCacheEntries.
 	maxEntries int
+
+	// trust holds the trust of the orgs by org id. The org ids come from the manager, so
+	// there are at most as many entries as orgs whose charge stations connected within
+	// TrustTTL.
+	trust          map[string]trustEntry
+	nextTrustSweep time.Time
 }
 
 type cacheKey struct {
@@ -49,6 +63,11 @@ type cacheKey struct {
 
 type cacheEntry struct {
 	cs      *ChargeStation // nil: not known
+	expires time.Time
+}
+
+type trustEntry struct {
+	trust   *TenantTrust // nil: the manager keeps no trust per org
 	expires time.Time
 }
 
@@ -83,6 +102,27 @@ func (c *CachingRegistry) LookupChargeStation(ctx context.Context, host, clientI
 
 func (c *CachingRegistry) LookupCertificate(ctx context.Context, certHash string) (*x509.Certificate, error) {
 	return c.Inner.LookupCertificate(ctx, certHash)
+}
+
+// LookupTrust returns the trust of the org, from the inner registry when none is kept or
+// the time of the kept one is over. The trust that is kept is handed out as it is: a
+// TenantTrust cannot be changed, so every connection of the org shares it.
+func (c *CachingRegistry) LookupTrust(ctx context.Context, orgId string) (*TenantTrust, error) {
+	now := c.now()
+	if trust, ok := c.getTrust(orgId, now); ok {
+		return trust, nil
+	}
+
+	trust, err := c.Inner.LookupTrust(ctx, orgId)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.TrustTTL > 0 {
+		// the answer is not newer than the time at which the lookup started
+		c.putTrust(orgId, trustEntry{trust: trust, expires: now.Add(c.TrustTTL)})
+	}
+	return trust, nil
 }
 
 // RecordOnboardingConnection is never kept: it passes through to the inner registry.
@@ -137,6 +177,42 @@ func (c *CachingRegistry) put(key cacheKey, entry cacheEntry) {
 		}
 	}
 	c.entries[key] = entry
+}
+
+// getTrust returns the trust that is kept for the org; ok is false when there is none or
+// its time is over. It drops the entries whose time is over, at most once per TrustTTL.
+func (c *CachingRegistry) getTrust(orgId string, now time.Time) (trust *TenantTrust, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !now.Before(c.nextTrustSweep) {
+		for id, entry := range c.trust {
+			if !now.Before(entry.expires) {
+				delete(c.trust, id)
+			}
+		}
+		c.nextTrustSweep = now.Add(c.TrustTTL)
+	}
+
+	entry, found := c.trust[orgId]
+	if !found {
+		return nil, false
+	}
+	if !now.Before(entry.expires) {
+		delete(c.trust, orgId)
+		return nil, false
+	}
+	return entry.trust, true
+}
+
+func (c *CachingRegistry) putTrust(orgId string, entry trustEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.trust == nil {
+		c.trust = make(map[string]trustEntry)
+	}
+	c.trust[orgId] = entry
 }
 
 // sweep drops the entries whose time is over. It goes through all entries, so it does

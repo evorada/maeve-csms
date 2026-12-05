@@ -6,10 +6,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -82,6 +85,72 @@ func (s socketSettings) options() []server.WebsocketOpt {
 	}
 }
 
+// trustSettings are the flags that say whose client certificates and whose proxy headers
+// the gateway trusts.
+type trustSettings struct {
+	// tlsTrustCert are the files with the CA certificates of single-tenant mode.
+	tlsTrustCert []string
+	// trustProxy turns the TLS offload headers on, for the networks of trustedProxyCidrs.
+	trustProxy        bool
+	trustedProxyCidrs []string
+	// trustCacheTTL is how long the trust of an org is kept.
+	trustCacheTTL time.Duration
+}
+
+// trustedProxies returns the networks of the proxies whose TLS offload headers the
+// gateway honours: none without --trust-proxy. With --trust-proxy the networks must be
+// named: the headers say that a charge station connected with TLS and which client
+// certificate it presented, so they must never be taken from whoever connects.
+func (s trustSettings) trustedProxies() ([]netip.Prefix, error) {
+	networks := make([]netip.Prefix, 0, len(s.trustedProxyCidrs))
+	for _, cidr := range s.trustedProxyCidrs {
+		network, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err != nil {
+			return nil, fmt.Errorf("--trusted-proxy-cidrs: %q is not a network in CIDR notation (e.g. 10.0.0.0/8 or fd00::/8; one address is 10.0.0.5/32): %v", cidr, err)
+		}
+		networks = append(networks, network.Masked())
+	}
+	if !s.trustProxy {
+		if len(networks) > 0 {
+			slog.Warn("--trusted-proxy-cidrs is not used without --trust-proxy: the gateway reads no proxy headers")
+		}
+		return nil, nil
+	}
+	if len(networks) == 0 {
+		return nil, errors.New("--trust-proxy needs --trusted-proxy-cidrs: the networks of the proxies whose headers " +
+			"(X-Forwarded-Proto, X-Forwarded-For, X-Client-Cert*) are honoured, e.g. --trusted-proxy-cidrs 10.0.0.0/8; " +
+			"without them every client could claim a TLS connection and a client certificate")
+	}
+	for _, network := range networks {
+		if network.Bits() == 0 {
+			slog.Warn("--trusted-proxy-cidrs names every address: whoever reaches the gateway can claim a TLS connection and a client certificate",
+				"network", network.String())
+		}
+	}
+	return networks, nil
+}
+
+// fallbackTrustRoots reads the CA certificates of --tls-trust-cert: what the client
+// certificate of a charge station may chain to in single-tenant mode, when its org has no
+// trust anchors in the manager. It returns nil when no file is given.
+func (s trustSettings) fallbackTrustRoots() (*x509.CertPool, error) {
+	if len(s.tlsTrustCert) == 0 {
+		return nil, nil
+	}
+	trustedCerts := x509.NewCertPool()
+	for _, tc := range s.tlsTrustCert {
+		//#nosec G304 - only files specified by the person running the application will be loaded
+		tcb, err := os.ReadFile(tc)
+		if err != nil {
+			return nil, fmt.Errorf("reading trusted certs from %s: %v", tc, err)
+		}
+		if ok := trustedCerts.AppendCertsFromPEM(tcb); !ok {
+			return nil, fmt.Errorf("processing trusted certs from %s: no certificate found", tc)
+		}
+	}
+	return trustedCerts, nil
+}
+
 var (
 	transportFlags           transportSettings
 	socketFlags              socketSettings
@@ -90,12 +159,11 @@ var (
 	statusAddr               string
 	tlsServerCert            string
 	tlsServerKey             string
-	tlsTrustCert             []string
+	trustFlags               trustSettings
 	orgNames                 []string
 	managerApiAddr           string
 	registryCacheTTL         time.Duration
 	registryNegativeCacheTTL time.Duration
-	trustProxyHeaders        bool
 	otelCollectorAddr        string
 	logFormat                string
 )
@@ -252,7 +320,18 @@ var serveCmd = &cobra.Command{
 		if registryCacheTTL < 0 || registryNegativeCacheTTL < 0 {
 			return fmt.Errorf("the registry cache TTLs must not be negative")
 		}
+		if trustFlags.trustCacheTTL < 0 {
+			return errors.New("--trust-cache-ttl must not be negative")
+		}
 		if err := socketFlags.validate(); err != nil {
+			return err
+		}
+		trustedProxies, err := trustFlags.trustedProxies()
+		if err != nil {
+			return err
+		}
+		fallbackTrustRoots, err := trustFlags.fallbackTrustRoots()
+		if err != nil {
 			return err
 		}
 
@@ -276,13 +355,15 @@ var serveCmd = &cobra.Command{
 			},
 			TTL:         registryCacheTTL,
 			NegativeTTL: registryNegativeCacheTTL,
+			TrustTTL:    trustFlags.trustCacheTTL,
 		}
 		statusServer := server.New("status", statusAddr, nil, server.NewStatusHandler())
 		websocketHandler, shutdownSockets := server.NewWebsocketHandlerWithShutdown(append(socketFlags.options(),
 			server.WithTransport(csmsTransport),
 			server.WithDeviceRegistry(deviceRegistry),
 			server.WithOrgNames(orgNames),
-			server.WithTrustProxyHeaders(trustProxyHeaders),
+			server.WithFallbackTrustRoots(fallbackTrustRoots),
+			server.WithTrustedProxies(trustedProxies),
 			server.WithOtelTracer(tracer))...)
 		wsServer := server.New("ws", wsAddr, nil, websocketHandler)
 		wsServers := []*server.Server{wsServer}
@@ -309,25 +390,8 @@ var serveCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("processing tls key pair: %v", err)
 			}
-			trustedCerts := x509.NewCertPool()
-			for _, tc := range tlsTrustCert {
-				//#nosec G304 - only files specified by the person running the application will be loaded
-				tcb, err := os.ReadFile(tc)
-				if err != nil {
-					return fmt.Errorf("reading trusted certs from %s: %v", tc, err)
-				}
-				if ok := trustedCerts.AppendCertsFromPEM(tcb); !ok {
-					return fmt.Errorf("processing trusted certs from %s: no certificate found", tc)
-				}
-			}
-			tlsConfig := &tls.Config{
-				Certificates: []tls.Certificate{tlsCert},
-				ClientCAs:    trustedCerts,
-				ClientAuth:   tls.VerifyClientCertIfGiven,
-				MinVersion:   tls.VersionTLS12,
-			}
 
-			wsServers = append(wsServers, server.New("wss", wssAddr, tlsConfig, websocketHandler))
+			wsServers = append(wsServers, server.New("wss", wssAddr, server.StationTLSConfig(tlsCert), websocketHandler))
 		}
 
 		// room for an error of every server: none of them waits to report one
@@ -370,8 +434,9 @@ func init() {
 		"A file that contains a PEM encoded certificate to use as the TLS server cert")
 	serveCmd.Flags().StringVarP(&tlsServerKey, "tls-server-key", "k", "",
 		"A file that contains a PEM encoded private key to use as the TLS server key")
-	serveCmd.Flags().StringArrayVarP(&tlsTrustCert, "tls-trust-cert", "t", []string{},
-		"A file that contains a PEM encoded certificate to add to the TLS trust store")
+	serveCmd.Flags().StringArrayVarP(&trustFlags.tlsTrustCert, "tls-trust-cert", "t", []string{},
+		"A file that contains PEM encoded CA certificates that the client certificate of a charge station may chain to. "+
+			"Single-tenant mode only, and only while the org has no trust anchors in the manager: the charge station of a tenant is checked against the trust anchors of its tenant")
 	serveCmd.Flags().StringSliceVarP(&orgNames, "org-name", "o", []string{"Thoughtworks"},
 		"A comma-separated list of organisation names that are valid in client certificates. "+
 			"Deprecated: single-tenant mode only. It is only used for a charge station whose tenant has no list of its own (accepted_cert_org_names of the tenant config)")
@@ -381,8 +446,15 @@ func init() {
 		"How long the auth details of a charge station that the manager returned are kept, 0 to always ask the manager")
 	serveCmd.Flags().DurationVar(&registryNegativeCacheTTL, "registry-negative-cache-ttl", 2*time.Second,
 		"How long it is kept that the manager does not know a host or a charge station, 0 to always ask the manager")
-	serveCmd.Flags().BoolVar(&trustProxyHeaders, "trust-proxy", false,
-		"Trust proxy headers when determining the client's TLS status")
+	serveCmd.Flags().BoolVar(&trustFlags.trustProxy, "trust-proxy", false,
+		"Take the TLS status, the client certificate and the address of a charge station from the headers of a proxy that terminates TLS "+
+			"(X-Forwarded-Proto, X-Client-Cert*, X-Forwarded-For); needs --trusted-proxy-cidrs")
+	serveCmd.Flags().StringSliceVar(&trustFlags.trustedProxyCidrs, "trusted-proxy-cidrs", []string{},
+		"A comma-separated list of the networks of the proxies whose headers are honoured with --trust-proxy, e.g. 10.0.0.0/8,fd00::/8; "+
+			"the headers of every other client are removed")
+	serveCmd.Flags().DurationVar(&trustFlags.trustCacheTTL, "trust-cache-ttl", 60*time.Second,
+		"How long the trust anchors and the revoked certificates of an org that the manager returned are kept, 0 to always ask the manager; "+
+			"a revocation takes effect for new connections within this time")
 	serveCmd.Flags().StringVar(&otelCollectorAddr, "otel-collector-addr", "",
 		"The address of the open telemetry collector that will receive traces, e.g. localhost:4317")
 	serveCmd.Flags().StringVar(&logFormat, "log-format", "text",

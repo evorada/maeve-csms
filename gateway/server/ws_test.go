@@ -467,15 +467,15 @@ func TestTlsConnectionWithCertificateAuth(t *testing.T) {
 	mockRegistry := registry.NewMockRegistry()
 	mockRegistry.Add(testHost, cs)
 
-	srv := httptest.NewUnstartedServer(server.NewWebsocketHandler(
-		server.WithDeviceRegistry(mockRegistry),
-		server.WithOrgName("Thoughtworks")))
+	// single-tenant mode: the certificate chains to the trusted certificates of the
+	// gateway (--tls-trust-cert)
 	clientCAPool := x509.NewCertPool()
 	clientCAPool.AddCert(caCert)
-	srv.TLS = &tls.Config{
-		ClientCAs:  clientCAPool,
-		ClientAuth: tls.VerifyClientCertIfGiven,
-	}
+	srv := httptest.NewUnstartedServer(server.NewWebsocketHandler(
+		server.WithDeviceRegistry(mockRegistry),
+		server.WithFallbackTrustRoots(clientCAPool),
+		server.WithOrgName("Thoughtworks")))
+	srv.TLS = server.StationTLSConfig()
 	srv.StartTLS()
 	defer srv.Close()
 
@@ -531,12 +531,16 @@ func TestTlsConnectionWithCertificateAuthUntrustedRoot(t *testing.T) {
 	mockRegistry := registry.NewMockRegistry()
 	mockRegistry.Add(testHost, cs)
 
+	// the gateway trusts another CA: the TLS handshake still succeeds, as the chain is
+	// verified by the websocket handler, which answers that the station is not authorized
+	otherCaCert, _, _, _ := createTestKeyPairs(t, cs.ClientId)
+	trusted := x509.NewCertPool()
+	trusted.AddCert(otherCaCert)
 	srv := httptest.NewUnstartedServer(server.NewWebsocketHandler(
 		server.WithDeviceRegistry(mockRegistry),
+		server.WithFallbackTrustRoots(trusted),
 		server.WithOrgName("Thoughtworks")))
-	srv.TLS = &tls.Config{
-		ClientAuth: tls.VerifyClientCertIfGiven,
-	}
+	srv.TLS = server.StationTLSConfig()
 	srv.StartTLS()
 	defer srv.Close()
 
@@ -561,10 +565,16 @@ func TestTlsConnectionWithCertificateAuthUntrustedRoot(t *testing.T) {
 		Subprotocols: []string{"ocpp1.6", "ocpp2.0.1"},
 	}
 
-	conn, _, err := websocket.Dial(ctx, fmt.Sprintf("%s/ws/%s", srv.URL, cs.ClientId), dialOptions)
+	conn, resp, err := websocket.Dial(ctx, fmt.Sprintf("%s/ws/%s", srv.URL, cs.ClientId), dialOptions)
 	if err == nil {
 		_ = conn.Close(websocket.StatusGoingAway, "Shutdown")
 		t.Fatalf("expected error dialing CSMS")
+	}
+	if resp == nil {
+		t.Fatalf("no answer from the gateway: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status code: want %d, got %d", http.StatusUnauthorized, resp.StatusCode)
 	}
 }
 
@@ -579,37 +589,33 @@ func TestTlsConnectionWithCertificateAuthExpired(t *testing.T) {
 		SecurityProfile: registry.TLSWithClientSideCertificates,
 	}
 
-	caCert, _, clientCert, clientKeyPair := createTestKeyPairs(t, cs.ClientId)
+	ca := server.NewRootCA(t, server.CertSpec{CommonName: "Test CA"})
+	clientCert, clientKeyPair := ca.NewLeaf(t, server.CertSpec{
+		CommonName:   cs.ClientId,
+		Organization: []string{"Thoughtworks"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(-time.Minute),
+	})
 
 	mockRegistry := registry.NewMockRegistry()
 	mockRegistry.Add(testHost, cs)
 
 	srv := httptest.NewUnstartedServer(server.NewWebsocketHandler(
 		server.WithDeviceRegistry(mockRegistry),
+		server.WithFallbackTrustRoots(server.CertPoolOf(ca.Cert)),
 		server.WithOrgName("Thoughtworks")))
-	clientCAPool := x509.NewCertPool()
-	clientCAPool.AddCert(caCert)
-	srv.TLS = &tls.Config{
-		Time:       func() time.Time { return time.Now().Add(10 * time.Minute) },
-		ClientCAs:  clientCAPool,
-		ClientAuth: tls.VerifyClientCertIfGiven,
-	}
+	srv.TLS = server.StationTLSConfig()
 	srv.StartTLS()
 	defer srv.Close()
 
 	rootCAPool := x509.NewCertPool()
 	rootCAPool.AddCert(srv.Certificate())
 
-	clientTlsCert := tls.Certificate{
-		Certificate: [][]byte{clientCert.Raw, caCert.Raw},
-		PrivateKey:  clientKeyPair,
-	}
-
 	httpClient := &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
 				RootCAs:      rootCAPool,
-				Certificates: []tls.Certificate{clientTlsCert},
+				Certificates: []tls.Certificate{server.TLSCertificate(clientCert, clientKeyPair, ca.Cert)},
 			},
 		},
 	}
@@ -618,9 +624,16 @@ func TestTlsConnectionWithCertificateAuthExpired(t *testing.T) {
 		Subprotocols: []string{"ocpp1.6", "ocpp2.0.1"},
 	}
 
-	_, _, err := websocket.Dial(ctx, fmt.Sprintf("%s/ws/%s", srv.URL, cs.ClientId), dialOptions)
+	conn, resp, err := websocket.Dial(ctx, fmt.Sprintf("%s/ws/%s", srv.URL, cs.ClientId), dialOptions)
 	if err == nil {
+		_ = conn.Close(websocket.StatusGoingAway, "Shutdown")
 		t.Fatalf("expected error dialing CSMS")
+	}
+	if resp == nil {
+		t.Fatalf("no answer from the gateway: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status code: want %d, got %d", http.StatusUnauthorized, resp.StatusCode)
 	}
 }
 
@@ -701,11 +714,12 @@ func startGateway(t *testing.T, opts ...server.WebsocketOpt) *httptest.Server {
 	return serveGateway(t, nil, opts...)
 }
 
-// startGatewayTLS is startGateway with TLS. A charge station may connect without a
-// client certificate; one that it sends must be signed by one of clientCAs.
-func startGatewayTLS(t *testing.T, clientCAs *x509.CertPool, opts ...server.WebsocketOpt) *httptest.Server {
+// startGatewayTLS is startGateway with TLS, as the gateway serves it: a charge station may
+// connect without a client certificate, and the chain of one that it sends is verified by
+// the websocket handler, not by the TLS handshake.
+func startGatewayTLS(t *testing.T, opts ...server.WebsocketOpt) *httptest.Server {
 	t.Helper()
-	return serveGateway(t, &tls.Config{ClientCAs: clientCAs, ClientAuth: tls.VerifyClientCertIfGiven}, opts...)
+	return serveGateway(t, server.StationTLSConfig(), opts...)
 }
 
 func serveGateway(t *testing.T, tlsConfig *tls.Config, opts ...server.WebsocketOpt) *httptest.Server {
@@ -1256,6 +1270,7 @@ func TestCertificateOrganizationOfTheTenant(t *testing.T) {
 		return &registry.ChargeStation{
 			ClientId:             clientId,
 			StationKey:           "aaaa." + clientId,
+			OrgId:                "org-a",
 			OrgKey:               "aaaa",
 			SecurityProfile:      registry.TLSWithClientSideCertificates,
 			HasTenantOrgNames:    true,
@@ -1347,10 +1362,14 @@ func TestCertificateOrganizationOfTheTenant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := registry.NewMockRegistry()
 			reg.Add(testHost, tc.station)
-			srv := startGatewayTLS(t, clientCAs,
+			// the CA is an anchor of the tenant; the station of the manager in
+			// single-tenant mode chains to the trusted certificates of the gateway
+			reg.Trust["org-a"] = registry.NewTenantTrust("org-a", []*x509.Certificate{caCert}, nil)
+			srv := startGatewayTLS(t,
 				server.WithMqttBrokerUrl(addr),
 				server.WithMqttTopicPrefix("cs"),
 				server.WithDeviceRegistry(reg),
+				server.WithFallbackTrustRoots(clientCAs),
 				server.WithOrgNames(tc.gatewayOrgNames))
 
 			rootCAs := x509.NewCertPool()

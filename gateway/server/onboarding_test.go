@@ -55,8 +55,6 @@ type onboardingGateway struct {
 func newOnboardingGateway(t *testing.T) *onboardingGateway {
 	t.Helper()
 	caCert, _, clientCert, clientKey := createTestKeyPairsForOrg(t, "CP001", "Charge Co")
-	clientCAs := x509.NewCertPool()
-	clientCAs.AddCert(caCert)
 
 	g := &onboardingGateway{
 		reg:       registry.NewMockRegistry(),
@@ -66,7 +64,7 @@ func newOnboardingGateway(t *testing.T) *onboardingGateway {
 	}
 	opts := []server.WebsocketOpt{server.WithTransport(g.transport), server.WithDeviceRegistry(g.reg)}
 	g.plain = startGateway(t, opts...)
-	g.secure = startGatewayTLS(t, clientCAs, opts...)
+	g.secure = startGatewayTLS(t, opts...)
 	return g
 }
 

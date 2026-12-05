@@ -18,6 +18,25 @@ type Server struct {
 	addr string
 }
 
+// StationTLSConfig returns the TLS configuration of a listener that charge stations
+// connect to, with the certificates of the server.
+//
+// The listener asks every charge station for a client certificate and accepts any, or
+// none, without verifying its chain: which CAs a certificate may chain to depends on the
+// org of the charge station, which is only known once its request is read. The websocket
+// handler verifies the chain, for a charge station with security profile 3, against the
+// trust of its org; nothing else may rely on the client certificate of a connection. What
+// the TLS handshake still proves is that the charge station has the key of the
+// certificate that it sends. A charge station with another security profile is not
+// affected by a certificate that it sends.
+func StationTLSConfig(certificates ...tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates: certificates,
+		ClientAuth:   tls.RequestClientCert,
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
 func New(name, addr string, tlsConfig *tls.Config, handler http.Handler) *Server {
 	s := &Server{name: name}
 	s.srv = &http.Server{Addr: addr, Handler: handler, TLSConfig: tlsConfig, ReadHeaderTimeout: 2 * time.Second}
