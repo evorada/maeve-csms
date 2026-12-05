@@ -491,6 +491,17 @@ A payload of one of these messages that cannot be read is kept as
 that is kept as `{"_truncated":true,"bytes":<size>,"sha256":"<hash>"}` and its entry is
 marked as truncated. The tokens of the drivers (`idTag`, `idToken`) are stored as they are.
 
+The log of a charge station is read with `GET /api/v0/cs/{csId}/messages` (a list with
+filters, one page at a time, with `pair=true` each call with its answer) and
+`GET /api/v0/cs/{csId}/messages/{messageId}` (the messages of one exchange), both with the
+permission `cpms.station.read`. The identifiers of the tokens in the payloads (`idTag`,
+`parentIdTag`, `idToken`, `additionalIdToken`, `customerIdentifier`) are shown with only
+their last 4 characters, unless the caller also has the permission
+`cpms.message_log.read_sensitive`, which no other permission includes. A contract
+certificate and free text are shown as they are. `enabled = false` does not change what
+the API answers: it reads what the log holds. With Firestore storage both operations
+answer 501.
+
 The metrics of the recorder:
 
 | Metric                                  | Type      | Counts                                                                                   |

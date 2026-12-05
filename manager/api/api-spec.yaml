@@ -189,6 +189,10 @@ paths:
     $ref: 'paths/session_rules.yaml#/paths/~1session-rules~1{ruleId}'
   /session-rule-events:
     $ref: 'paths/session_rules.yaml#/paths/~1session-rule-events'
+  /cs/{csId}/messages:
+    $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages'
+  /cs/{csId}/messages/{messageId}:
+    $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages~1{messageId}'
 components:
   securitySchemes:
     bearerAuth:
@@ -522,3 +526,15 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/TokenUsage'
     TokenGroupUsage:
       $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroupUsage'
+    MessageLogDirection:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogDirection'
+    MessageLogType:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogType'
+    MessageLogOcppVersion:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogOcppVersion'
+    MessageLogEntry:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogEntry'
+    MessageLogPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogPage'
+    MessageExchange:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MessageExchange'

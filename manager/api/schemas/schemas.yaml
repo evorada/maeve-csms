@@ -4568,6 +4568,146 @@ components:
           type: string
           nullable: true
           description: The cursor of the next page; null after the last page
+    MessageLogDirection:
+      type: string
+      description: Who sent an OCPP message - the charge station (`in`) or the manager (`out`)
+      enum:
+      - in
+      - out
+      x-enum-varnames:
+      - MessageLogDirectionIn
+      - MessageLogDirectionOut
+    MessageLogType:
+      type: string
+      description: |
+        The type of an OCPP message: a request (`call`), the answer to a request
+        (`call_result`), or the error that a request was answered with (`call_error`)
+      enum:
+      - call
+      - call_result
+      - call_error
+      x-enum-varnames:
+      - MessageLogTypeCall
+      - MessageLogTypeCallResult
+      - MessageLogTypeCallError
+    MessageLogOcppVersion:
+      type: string
+      description: The OCPP version of a message
+      enum:
+      - "1.6"
+      - "2.0.1"
+      x-enum-varnames:
+      - MessageLogOcppVersion16
+      - MessageLogOcppVersion201
+    MessageLogEntry:
+      type: object
+      description: An OCPP message that a charge station sent or that was sent to it
+      required:
+      - id
+      - timestamp
+      - direction
+      - ocppVersion
+      - messageType
+      - action
+      - messageId
+      - payloadBytes
+      - truncated
+      - masked
+      properties:
+        id:
+          type: string
+          description: The identifier of the message in the log, a whole number
+        timestamp:
+          type: string
+          format: date-time
+          description: When the manager saw the message
+        direction:
+          $ref: '#/components/schemas/MessageLogDirection'
+        ocppVersion:
+          $ref: '#/components/schemas/MessageLogOcppVersion'
+        messageType:
+          $ref: '#/components/schemas/MessageLogType'
+        action:
+          type: string
+          description: The OCPP action; a result and an error have the action of their call
+        messageId:
+          type: string
+          description: The OCPP message id, which a call shares with its answer
+        payload:
+          type: object
+          additionalProperties: true
+          nullable: true
+          x-omitempty: true
+          x-go-type: json.RawMessage
+          description: |
+            The payload of a call or of a result; left out for an error. Secrets (passwords,
+            keys, certificates of ISO 15118) are replaced by `***`. Of a payload that was too
+            large to keep only `_truncated`, its size (`bytes`) and its hash (`sha256`) are
+            given
+        errorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The OCPP error code of an error; left out otherwise
+        errorDescription:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The description of an error, when the sender gave one
+        payloadBytes:
+          type: integer
+          description: The size of the payload as it was sent, in bytes
+        truncated:
+          type: boolean
+          description: The payload was too large to keep
+        masked:
+          type: boolean
+          description: |
+            The identifiers of the tokens in the payload are masked to their last 4
+            characters, because the caller does not have the permission
+            `cpms.message_log.read_sensitive`
+        traceId:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The trace that handled or sent the message, when there was one
+        latencyMs:
+          type: integer
+          format: int64
+          nullable: true
+          x-omitempty: true
+          description: The time from a call to its answer in milliseconds; only with `pair=true` and an answer
+        reply:
+          allOf:
+          - $ref: '#/components/schemas/MessageLogEntry'
+          nullable: true
+          x-omitempty: true
+          description: The result or the error that answered a call; only with `pair=true` and an answer
+    MessageLogPage:
+      type: object
+      description: A page of the OCPP messages of a charge station, the newest first
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageLogEntry'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    MessageExchange:
+      type: object
+      description: The OCPP messages that share a message id - a call and its answer, the oldest first
+      required:
+      - messages
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageLogEntry'
     TokenUsage:
       type: object
       description: |

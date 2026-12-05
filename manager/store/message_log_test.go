@@ -156,3 +156,45 @@ func TestMessageLogTimes(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), store.MessageLogDay(at), "the UTC day")
 	assert.Equal(t, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), store.MessageLogDay(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)))
 }
+
+func TestMessageLogCursor(t *testing.T) {
+	// a time as the log stores it, in another zone than UTC
+	at := store.MessageLogTimestamp(time.Date(2026, 12, 5, 11, 30, 15, 123456789, time.FixedZone("CET", 3600)))
+	require.Equal(t, time.Date(2026, 12, 5, 10, 30, 15, 123456000, time.UTC), at)
+
+	for _, c := range []store.MessageLogCursor{
+		{Timestamp: at, Id: 42},
+		{Timestamp: at.Truncate(time.Second), Id: 1},
+		{Timestamp: at.In(time.FixedZone("CET", 3600)), Id: 9223372036854775807},
+		{Timestamp: at, Id: 0},
+	} {
+		cursor := store.EncodeMessageLogCursor(c)
+		got, err := store.DecodeMessageLogCursor(cursor)
+		require.NoError(t, err, cursor)
+		require.NotNil(t, got)
+		assert.True(t, got.Timestamp.Equal(c.Timestamp), cursor)
+		assert.Equal(t, time.UTC, got.Timestamp.Location())
+		assert.Equal(t, c.Id, got.Id)
+		assert.NotContains(t, cursor, "=", "no padding: the cursor goes in a URL")
+	}
+
+	first, err := store.DecodeMessageLogCursor("")
+	require.NoError(t, err)
+	assert.Nil(t, first)
+
+	for _, cursor := range []string{
+		"not a cursor",
+		store.EncodeKeyCursor("2026-12-05T10:30:15.123456Z"),
+		store.EncodeKeyCursor("2026-12-05T10:30:15.123456Z|"),
+		store.EncodeKeyCursor("2026-12-05T10:30:15.123456Z|forty-two"),
+		store.EncodeKeyCursor("2026-12-05T10:30:15.123456Z|-1"),
+		store.EncodeKeyCursor("2026-12-05T10:30:15.123456Z|9223372036854775808"),
+		store.EncodeKeyCursor("2026-12-05 10:30:15|42"),
+		store.EncodeKeyCursor("|42"),
+		store.EncodeCdrCursor(at, "0193b2c4-0000-7000-8000-0000000000a1"),
+	} {
+		got, err := store.DecodeMessageLogCursor(cursor)
+		assert.ErrorIs(t, err, store.ErrInvalidCursor, cursor)
+		assert.Nil(t, got, cursor)
+	}
+}

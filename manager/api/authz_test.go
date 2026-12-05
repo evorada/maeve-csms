@@ -201,6 +201,8 @@ var wantPermissions = map[string]string{
 	"GET /cs/{csId}/charging-profile":                   tenancy.PermStationRead,
 	"GET /cs/{csId}/commands":                           tenancy.PermStationRead,
 	"POST /cs/{csId}/commands":                          tenancy.PermConnectorCommand,
+	"GET /cs/{csId}/messages":                           tenancy.PermStationRead,
+	"GET /cs/{csId}/messages/{messageId}":               tenancy.PermStationRead,
 	"POST /cs/{csId}/charging-profile":                  tenancy.PermConnectorCommand,
 	"DELETE /cs/{csId}/charging-profile/{profileId}":    tenancy.PermConnectorCommand,
 	"GET /cs/{csId}/composite-schedule":                 tenancy.PermStationRead,

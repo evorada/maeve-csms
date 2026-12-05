@@ -1,0 +1,225 @@
+paths:
+  /cs/{csId}/messages:
+    get:
+      summary: List the OCPP messages of a charge station
+      description: |
+        Lists the OCPP messages that the charge station sent and that were sent to it, the
+        newest first, one page at a time. `nextCursor` is the `cursor` of the next page, and
+        `null` after the last page.
+
+        Without `from` and `to` the messages of the last 24 hours are listed; `from` alone
+        starts the period there and ends it now, `to` alone ends a period of 24 hours. A
+        period is at most 31 days.
+
+        With `pair=true` only the calls are listed, each with the result or the error that
+        answered it within an hour (`reply`) and the time between the two (`latencyMs`).
+        A `type` filter that leaves the calls out then lists nothing.
+
+        The identifiers of the tokens of the drivers in the payloads (`idTag`, `idToken`)
+        are masked to their last 4 characters unless the caller has the permission
+        `cpms.message_log.read_sensitive`; `masked` says which.
+
+        The log is kept for a limited time and is best effort: a message can be missing.
+      operationId: listChargeStationMessages
+      x-permission: cpms.station.read
+      parameters:
+      - name: csId
+        in: path
+        description: The charge station identifier
+        required: true
+        schema:
+          type: string
+          maxLength: 80
+      - name: action
+        in: query
+        description: Only messages of one of these OCPP actions; a result and an error have the action of their call
+        required: false
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            maxLength: 64
+      - name: type
+        in: query
+        description: Only messages of one of these types
+        required: false
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '../schemas/schemas.yaml#/components/schemas/MessageLogType'
+      - name: direction
+        in: query
+        description: Only messages that the charge station sent (`in`) or that were sent to it (`out`)
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/MessageLogDirection'
+      - name: messageId
+        in: query
+        description: Only messages with this OCPP message id
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+      - name: from
+        in: query
+        description: Only messages at this time or later
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: Only messages before this time
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: pair
+        in: query
+        description: Lists the calls only, each with its answer
+        required: false
+        schema:
+          type: boolean
+          default: false
+      - name: limit
+        in: query
+        description: Maximum number of messages to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of the OCPP messages of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/MessageLogPage'
+        '400':
+          description: A parameter has a value that it cannot have, the period is longer than 31 days, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a message log
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /cs/{csId}/messages/{messageId}:
+    get:
+      summary: Read an OCPP message exchange of a charge station
+      description: |
+        Returns the OCPP messages of the charge station that have the message id, the oldest
+        first: a call and the result or the error that answered it. Charge stations use a
+        message id again over time, so only the messages within an hour before and after
+        `at` are returned.
+
+        The identifiers of the tokens of the drivers in the payloads are masked as in the
+        list of the messages.
+      operationId: getChargeStationMessageExchange
+      x-permission: cpms.station.read
+      parameters:
+      - name: csId
+        in: path
+        description: The charge station identifier
+        required: true
+        schema:
+          type: string
+          maxLength: 80
+      - name: messageId
+        in: path
+        description: The OCPP message id of the exchange
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+      - name: at
+        in: query
+        description: About when the messages were exchanged; now without it
+        required: false
+        schema:
+          type: string
+          format: date-time
+      responses:
+        '200':
+          description: The messages of the exchange
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/MessageExchange'
+        '400':
+          description: A parameter has a value that it cannot have
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, or no message with the message id around that time
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a message log
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
