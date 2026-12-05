@@ -30,6 +30,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
+	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 )
 
 // newTestConfig returns the default configuration with API authentication in dev mode,
@@ -119,6 +120,7 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 	assert.Nil(t, settings.CommandDispatcher)
 	assert.Nil(t, settings.CommandTracker)
 	for name, handler := range map[string]transport.MessageHandler{"1.6": settings.Ocpp16Handler, "2.0.1": settings.Ocpp201Handler} {
+		// nothing observes the frames either: the routers are the handlers
 		router, ok := handler.(*handlers.Router)
 		require.True(t, ok, name)
 		assert.True(t, router.Observer == nil, name)
@@ -126,13 +128,23 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 	// nor session rules, although they are enabled
 	assert.True(t, cfg.SessionRules.Enabled)
 	assert.Nil(t, settings.SessionRules)
-	// nor a message log to keep
+	// nor a message log to keep or to record in
 	assert.Nil(t, settings.MessageLog)
+	assert.Nil(t, settings.MessageLogRecorder)
 	// nor a tracker: the OCPP 1.6 handlers get a nil interface, not a nil pointer
 	router16 := settings.Ocpp16Handler.(*handlers.Router)
 	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {
 		assert.True(t, trackerOf(t, router16.CallRoutes[action].Handler) == nil, action)
 	}
+}
+
+// routerOf returns the router of an OCPP version: the handler of its frames, behind the
+// observers of the frames when there are some.
+func routerOf(t *testing.T, handler transport.MessageHandler) *handlers.Router {
+	t.Helper()
+	router, ok := tap.UnwrapHandler(handler).(*handlers.Router)
+	require.True(t, ok)
+	return router
 }
 
 // trackerOf returns the command tracker of the OCPP 1.6 handler of a message that
@@ -1408,9 +1420,7 @@ func TestConfigureCommands(t *testing.T) {
 
 		// the dispatcher sees the answers of the stations and learns about their connections
 		for name, handler := range map[string]transport.MessageHandler{"1.6": settings.Ocpp16Handler, "2.0.1": settings.Ocpp201Handler} {
-			router, ok := handler.(*handlers.Router)
-			require.True(t, ok, name)
-			assert.Same(t, settings.CommandDispatcher, router.Observer, name)
+			assert.Same(t, settings.CommandDispatcher, routerOf(t, handler).Observer, name)
 		}
 		require.NotNil(t, settings.Connectivity)
 		assert.Same(t, settings.CommandDispatcher, settings.Connectivity.OnConnected)
@@ -1433,7 +1443,7 @@ func TestConfigureCommands(t *testing.T) {
 		assert.Same(t, settings.Storage, approvals.Tx)
 		assert.Same(t, settings.Events, approvals.Events)
 		assert.Same(t, settings.Commands, approvals.Commands)
-		router16 := settings.Ocpp16Handler.(*handlers.Router)
+		router16 := routerOf(t, settings.Ocpp16Handler)
 		for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {
 			assert.Same(t, settings.CommandTracker, trackerOf(t, router16.CallRoutes[action].Handler), action)
 		}
@@ -1544,7 +1554,7 @@ func TestConfigureNatsTransport(t *testing.T) {
 		settings := configure(t, cfg)
 		require.NotNil(t, settings.NatsConn)
 		assert.Equal(t, "maeve-manager", settings.NatsConn.Opts.Name)
-		assert.IsType(t, &natstransport.Emitter{}, settings.MsgEmitter)
+		assert.IsType(t, &natstransport.Emitter{}, tap.UnwrapEmitter(settings.MsgEmitter))
 		assert.IsType(t, &natstransport.Listener{}, settings.MsgListener)
 
 		assertHeartbeatRoundTrip(t, settings, url, "ocpp")
@@ -1558,7 +1568,7 @@ func TestConfigureNatsTransport(t *testing.T) {
 
 		settings := configure(t, cfg)
 		assert.Nil(t, settings.NatsConn)
-		assert.IsType(t, &mqtt.Emitter{}, settings.MsgEmitter)
+		assert.IsType(t, &mqtt.Emitter{}, tap.UnwrapEmitter(settings.MsgEmitter))
 		assert.IsType(t, &mqtt.Listener{}, settings.MsgListener)
 	})
 
@@ -1581,7 +1591,7 @@ func TestConfigureNatsTransport(t *testing.T) {
 		assert.Equal(t, 5*time.Second, settings.NatsConn.Opts.Timeout)
 		assert.Equal(t, 2*time.Second, settings.NatsConn.Opts.ReconnectWait)
 		assert.Equal(t, -1, settings.NatsConn.Opts.MaxReconnect)
-		assert.IsType(t, &natstransport.Emitter{}, settings.MsgEmitter)
+		assert.IsType(t, &natstransport.Emitter{}, tap.UnwrapEmitter(settings.MsgEmitter))
 		assert.IsType(t, &natstransport.Listener{}, settings.MsgListener)
 
 		assertHeartbeatRoundTrip(t, settings, url, "ocpp")

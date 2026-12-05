@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package msglog keeps the OCPP message log: it creates the partitions of the days ahead
-// and drops the data older than the retention.
+// Package msglog keeps the OCPP message log: it records the frames between the charge
+// stations and the manager (Recorder), creates the partitions of the days ahead and drops
+// the data older than the retention (Maintenance).
 package msglog
 
 import (

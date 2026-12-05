@@ -84,6 +84,11 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
+| message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
+| message_log   | buffer_size                 | int    | How many frames can wait to be written, e.g. `10000` (the default). A frame that finds the buffer full is dropped and counted. At least 1 |
+| message_log   | batch_size                  | int    | How many frames are written together at most, e.g. `500` (the default). At least 1 |
+| message_log   | flush_interval              | string | The longest time that a frame waits for its batch to fill, e.g. "250ms" (the default). Positive |
 | message_log   | retention_days              | int    | How many days of the OCPP message log are kept besides today, e.g. `90` (the default). At least 1. The hourly job `message-log-maintenance` drops the older days. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | precreate_days              | int    | How many days after today get their partition of the message log ahead of time, e.g. `3` (the default). At least 1 |
 | message_log   | memory_capacity             | int    | How many messages the in-memory storage keeps (the newest), e.g. `10000` (the default). At least 1 |
@@ -446,8 +451,57 @@ There is no additional configuration for in-memory storage.
 #### The message log
 
 The message log is where the OCPP frames between the charge stations and the manager are
-kept, by org and station. This version prepares its storage and its upkeep; the frames are
-not recorded yet.
+kept, by org and station: every call, result and error that a charge station sends and
+that the manager sends to it, with either transport and both OCPP versions.
+
+Recording never holds up the handling of a frame: a frame is put in a buffer of
+`buffer_size` frames, and written in the background, at most `batch_size` together and at
+the latest `flush_interval` after it was seen. The log is best effort; nothing is written
+a second time:
+
+* a frame that finds the buffer full is dropped;
+* a batch that cannot be written (the database is down) is dropped;
+* when the manager stops, it writes what is buffered for at most 5 seconds.
+
+Each entry has the time at which the manager saw the frame (when it handed the frame to
+the transport, for a frame that it sent), the direction, the OCPP version, the action, the
+message id and the payload. The org is the one that owns the charge station when the frame
+is written; it is looked up once and then kept for 5 minutes for each station, so the
+frames of a station that moves to another org stay with its former org for that long. The
+frames of a station that is not registered yet (it waits to be approved, or it is not
+known at all) are kept under the org that it would belong to: the only org in single mode,
+the org whose key its station key starts with in multi mode. Without such an org the
+frames are not kept.
+
+Secrets are replaced by `"***"` before a frame is buffered, so they are never stored:
+
+| OCPP  | Message                         | What is replaced                                                      |
+|-------|---------------------------------|-----------------------------------------------------------------------|
+| 1.6   | `ChangeConfiguration` call      | `value` when `key` is `AuthorizationKey`                              |
+| 1.6   | `GetConfiguration` result       | `value` of every configuration key                                    |
+| 1.6   | `DataTransfer` result           | every `exiResponse` inside `data` (ISO 15118 certificates)            |
+| 2.0.1 | `SetVariables` call             | `attributeValue` of the variable `BasicAuthPassword`                  |
+| 2.0.1 | `GetVariables` result           | `attributeValue` of the variable `BasicAuthPassword`                  |
+| 2.0.1 | `NotifyReport` call             | `value` of every variable attribute                                   |
+| 2.0.1 | `SetNetworkProfile` call        | `apnPassword` of the APN, `password` and `key` of the VPN             |
+| 2.0.1 | `Get15118EVCertificate` result  | `exiResponse`                                                         |
+
+A payload of one of these messages that cannot be read is kept as
+`{"_redaction_failed":true}`. A payload that is larger than `max_payload_bytes` after
+that is kept as `{"_truncated":true,"bytes":<size>,"sha256":"<hash>"}` and its entry is
+marked as truncated. The tokens of the drivers (`idTag`, `idToken`) are stored as they are.
+
+The metrics of the recorder:
+
+| Metric                                  | Type      | Counts                                                                                   |
+|-----------------------------------------|-----------|------------------------------------------------------------------------------------------|
+| `maeve_message_log_dropped_total`       | counter   | Frames that were not written: the buffer was full, their batch could not be written, or the manager was stopping |
+| `maeve_message_log_unresolved_total`    | counter   | Frames that were not written because no org owns their charge station, or the org could not be looked up |
+| `maeve_message_log_invalid_total`       | counter   | Frames that were not written because the log cannot hold them (a payload that is not JSON, a station key over 80 characters) |
+| `maeve_message_log_write_errors_total`  | counter   | Batches that could not be written; their frames are also counted as dropped              |
+| `maeve_message_log_batch_seconds`       | histogram | The time to look up the orgs of a batch and to write it                                  |
+
+A loss is also logged, at most once a minute for each cause.
 
 With PostgreSQL storage it is the table `ocpp_message_log`, partitioned by the UTC day of
 a frame: each day is a table of its own, `ocpp_message_log_pYYYYMMDD`. PostgreSQL 14 or
@@ -467,10 +521,16 @@ no partition (one that was detached by hand) stops the creation of the partition
 day with an error: drop that table, or attach it again.
 
 With in-memory storage the log keeps the newest `memory_capacity` frames, and the job
-drops those of the days before the retention. Firestore storage has no message log.
+drops those of the days before the retention. Firestore storage has no message log:
+nothing is recorded.
 
 ```toml
 [message_log]
+enabled = true
+max_payload_bytes = 131072
+buffer_size = 10000
+batch_size = 500
+flush_interval = "250ms"
 retention_days = 90
 precreate_days = 3
 memory_capacity = 10000

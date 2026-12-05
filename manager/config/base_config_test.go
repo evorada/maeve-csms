@@ -185,9 +185,14 @@ func TestParseConfig(t *testing.T) {
 			EventRetention:    "720h",
 		},
 		MessageLog: config.MessageLogConfig{
-			RetentionDays:  30,
-			PrecreateDays:  5,
-			MemoryCapacity: 2000,
+			Enabled:         false,
+			MaxPayloadBytes: 65536,
+			BufferSize:      5000,
+			BatchSize:       200,
+			FlushInterval:   "500ms",
+			RetentionDays:   30,
+			PrecreateDays:   5,
+			MemoryCapacity:  2000,
 		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{

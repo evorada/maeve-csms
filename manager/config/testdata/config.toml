@@ -63,6 +63,11 @@ time_limit_interval = "2m"
 event_retention = "720h"
 
 [message_log]
+enabled = false
+max_payload_bytes = 65536
+buffer_size = 5000
+batch_size = 200
+flush_interval = "500ms"
 retention_days = 30
 precreate_days = 5
 memory_capacity = 2000

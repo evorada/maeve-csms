@@ -20,9 +20,11 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
+	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 	"go.opentelemetry.io/otel/trace/noop"
 	"k8s.io/utils/clock"
 )
@@ -185,4 +187,46 @@ func TestWaitForStopReturnsNilWhenTheManagerIsAskedToStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("waitForStop did not return after the stop signal")
 	}
+}
+
+type oneOrg string
+
+func (o oneOrg) OrgIdForStationKey(context.Context, string) (string, error) {
+	return string(o), nil
+}
+
+func TestCloseMessageLogWritesTheFramesThatAreStillBuffered(t *testing.T) {
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	engine := inmemory.NewStore(clock.RealClock{})
+	// a batch that never fills and an interval that never ends: only closing writes
+	recorder := msglog.NewRecorder(msglog.RecorderConfig{
+		Enabled: true, MaxPayloadBytes: 1024, BufferSize: 10, BatchSize: 10, FlushInterval: time.Hour,
+	}, engine, oneOrg(orgId), clock.RealClock{})
+	go recorder.Run(context.Background())
+
+	recorder.ObserveFrame(context.Background(), tap.Frame{
+		At:          at,
+		Direction:   tap.DirectionIn,
+		OcppVersion: transport.OcppVersion16,
+		StationKey:  "cs001",
+		Message: &transport.Message{
+			MessageType:    transport.MessageTypeCall,
+			Action:         "Heartbeat",
+			MessageId:      "hb-1",
+			RequestPayload: []byte(`{}`),
+		},
+	})
+	closeMessageLog(recorder, 5*time.Second)
+
+	page, err := engine.QueryMessageLog(context.Background(), store.MessageLogQuery{
+		OrgId: orgId, StationKey: "cs001", From: at.Add(-time.Minute), To: at.Add(time.Minute), Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
+	assert.Equal(t, "hb-1", page.Entries[0].MessageId)
+}
+
+func TestCloseMessageLogWithoutARecorder(t *testing.T) {
+	assert.NotPanics(t, func() { closeMessageLog(nil, time.Second) })
 }

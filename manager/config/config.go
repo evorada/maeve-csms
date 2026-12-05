@@ -39,6 +39,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	mqtt2 "github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
+	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 	"go.opentelemetry.io/contrib/detectors/gcp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -151,6 +152,11 @@ type Config struct {
 	// MessageLog keeps the log of the OCPP messages: the partitions of the days ahead and
 	// the retention. It is nil with Firestore storage, which has no message log.
 	MessageLog *msglog.Maintenance
+	// MessageLogRecorder records the OCPP frames in the message log: it sees every frame
+	// that MsgEmitter sends and that Ocpp16Handler and Ocpp201Handler handle. Whoever
+	// starts the manager runs it and closes it. It is nil when the recording is disabled
+	// and with Firestore storage.
+	MessageLogRecorder *msglog.Recorder
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -368,7 +374,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
-	err = checkMessageLogConfig(&cfg.MessageLog)
+	recorderSettings, err := parseMessageLogConfig(&cfg.MessageLog)
 	if err != nil {
 		return nil, err
 	}
@@ -498,6 +504,14 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// every OCPP frame is shown to the observers of the tap, whatever the transport: what
+	// is sent goes through the one emitter, which is wrapped here before anything gets it
+	// (the routers for their answers, the call makers, the sync jobs, OCPI, the command
+	// queue), and what is received through the routers, which are wrapped below
+	c.MessageLogRecorder = getMessageLogRecorder(recorderSettings, cfg.Storage.Type, c.Storage, c.TenantScoper)
+	observers := frameObservers(c.MessageLogRecorder)
+	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, observers...)
+
 	c.Commands, c.CommandDispatcher, c.CommandTracker = getCommandService(commandSettings, cfg.Storage.Type, c.Storage, c.Events, c.MsgEmitter)
 	if c.CommandDispatcher != nil && c.Connectivity != nil {
 		// a station that connects gets its queued commands
@@ -559,6 +573,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			analyzer,
 			c.Sessions,
 			c.SessionRules)
+		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, observers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
 		c.Ocpp201Handler = ocpp201.NewRouter(c.MsgEmitter,
@@ -575,6 +590,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			tariffSelector,
 			analyzer,
 			c.Sessions)
+		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, observers...)
 	}
 
 	if cfg.Ocpi != nil {

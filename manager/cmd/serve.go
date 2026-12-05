@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
@@ -34,6 +35,10 @@ const natsDrainTimeout = 10 * time.Second
 // jobsStopTimeout bounds the wait for the background jobs to return when the manager
 // stops.
 const jobsStopTimeout = 10 * time.Second
+
+// messageLogCloseTimeout bounds the wait for the frames that are still buffered to be
+// written to the message log when the manager stops.
+const messageLogCloseTimeout = 5 * time.Second
 
 // serveCmd represents the serve command
 var serveCmd = &cobra.Command{
@@ -101,6 +106,13 @@ the gateway and send appropriate responses.`,
 			if ocpp201Handler != nil {
 				ocpp201Handler = settings.Connectivity.WrapHandler(ocpp201Handler)
 			}
+		}
+
+		// the frames that are observed from now on are written to the message log, in the
+		// background; it is closed after everything that sends or handles frames has
+		// stopped
+		if settings.MessageLogRecorder != nil {
+			go settings.MessageLogRecorder.Run(context.Background())
 		}
 
 		jobList := backgroundJobs(settings)
@@ -176,9 +188,25 @@ the gateway and send appropriate responses.`,
 
 		// after the listeners: what their handlers published is still sent
 		stopJobsAndDrainNats(cancel, jobsDone, settings.NatsConn, jobsStopTimeout, natsDrainTimeout)
+		// after the listeners and the jobs: the frames that they handled and sent are
+		// written
+		closeMessageLog(settings.MessageLogRecorder, messageLogCloseTimeout)
 
 		return err
 	},
+}
+
+// closeMessageLog has the recorder of the message log (when there is one) write the
+// frames that it still holds, and waits for it at most timeout.
+func closeMessageLog(recorder *msglog.Recorder, timeout time.Duration) {
+	if recorder == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := recorder.Close(ctx); err != nil {
+		slog.Warn("the message log did not write its last frames in time", "timeout", timeout, "err", err)
+	}
 }
 
 // waitForStop waits until a server fails (its error is returned) or until signals is

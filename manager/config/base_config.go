@@ -180,9 +180,14 @@ var DefaultConfig = BaseConfig{
 		EventRetention:    sessionrules.DefaultEventRetention.String(),
 	},
 	MessageLog: MessageLogConfig{
-		RetentionDays:  msglog.DefaultRetentionDays,
-		PrecreateDays:  msglog.DefaultPrecreateDays,
-		MemoryCapacity: inmemory.DefaultMessageLogCapacity,
+		Enabled:         true,
+		MaxPayloadBytes: msglog.DefaultMaxPayloadBytes,
+		BufferSize:      msglog.DefaultBufferSize,
+		BatchSize:       msglog.DefaultBatchSize,
+		FlushInterval:   msglog.DefaultFlushInterval.String(),
+		RetentionDays:   msglog.DefaultRetentionDays,
+		PrecreateDays:   msglog.DefaultPrecreateDays,
+		MemoryCapacity:  inmemory.DefaultMessageLogCapacity,
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},
