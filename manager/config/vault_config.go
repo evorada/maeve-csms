@@ -39,9 +39,10 @@ type VaultConfig struct {
 	RequestTimeout string `mapstructure:"request_timeout" toml:"request_timeout"`
 }
 
-// devEnvironment reports whether the manager runs for development: only then it accepts
-// the settings that are not safe elsewhere.
-func devEnvironment() bool {
+// DevEnvironment reports whether the manager runs for development (the ENVIRONMENT
+// environment variable is "dev"): only then it accepts the settings, and runs the
+// commands, that are not safe elsewhere.
+func DevEnvironment() bool {
 	return os.Getenv("ENVIRONMENT") == "dev"
 }
 
@@ -54,7 +55,7 @@ func getVaultClient(cfg *VaultConfig) (*pki.VaultClient, error) {
 	switch cfg.AuthMethod {
 	case pki.VaultAuthKubernetes:
 	case pki.VaultAuthToken:
-		if !devEnvironment() {
+		if !DevEnvironment() {
 			return nil, errors.New(`vault auth_method "token" needs the ENVIRONMENT environment variable to be "dev"`)
 		}
 	default:

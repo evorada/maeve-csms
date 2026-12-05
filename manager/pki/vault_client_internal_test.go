@@ -310,7 +310,14 @@ func TestVaultClientGivesUpATokenThatVaultRefuses(t *testing.T) {
 		vault := pkitest.NewVault(t)
 		tv := newTestVault(t, vault).quick()
 		tv.run(t)
-		require.Eventually(t, func() bool { return vault.Logins() == 1 }, 5*time.Second, 5*time.Millisecond)
+		// until the client has its session, and not only until Vault answered the login:
+		// the age of the session counts from the moment at which the client got it, which
+		// must be before the clock is moved
+		require.Eventually(t, func() bool {
+			session, _ := tv.state()
+			return session != nil
+		}, 5*time.Second, 5*time.Millisecond)
+		require.Equal(t, 1, vault.Logins())
 
 		vault.RevokeTokens()
 		tv.later(vaultMinSessionAge)

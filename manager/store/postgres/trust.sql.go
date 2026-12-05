@@ -335,9 +335,10 @@ type InsertPlatformIssuingCAParams struct {
 
 // The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
 // register of the issued charge station certificates. Every query of the anchors and of
-// the issued certificates of a tenant names the org; the two that do not
-// (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore) are for the
-// platform, which rotates and revokes the intermediates of every org.
+// the issued certificates of a tenant names the org; the three that do not
+// (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore,
+// ListOrgsWithoutSigningIntermediate) are for the platform, which rotates and revokes the
+// intermediates of every org.
 func (q *Queries) InsertPlatformIssuingCA(ctx context.Context, arg InsertPlatformIssuingCAParams) (PlatformIssuingCa, error) {
 	row := q.db.QueryRow(ctx, InsertPlatformIssuingCA,
 		arg.ID,
@@ -491,6 +492,44 @@ func (q *Queries) ListIssuedCertificates(ctx context.Context, arg ListIssuedCert
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListOrgsWithoutSigningIntermediate = `-- name: ListOrgsWithoutSigningIntermediate :many
+SELECT DISTINCT a.org_id FROM tenant_trust_anchors a
+WHERE a.kind = 'platform_intermediate'
+  AND ($1::boolean OR a.org_id > $2::uuid)
+  AND NOT EXISTS (SELECT 1 FROM tenant_trust_anchors s WHERE s.org_id = a.org_id AND s.signing)
+ORDER BY a.org_id
+LIMIT $3
+`
+
+type ListOrgsWithoutSigningIntermediateParams struct {
+	FirstPage  bool        `db:"first_page" json:"first_page"`
+	AfterOrgID pgtype.UUID `db:"after_org_id" json:"after_org_id"`
+	RowLimit   int32       `db:"row_limit" json:"row_limit"`
+}
+
+// The orgs that have platform intermediates and none that signs: the signing one was
+// revoked and has not been replaced. The first page is told apart because the nil UUID is
+// the id of an org.
+func (q *Queries) ListOrgsWithoutSigningIntermediate(ctx context.Context, arg ListOrgsWithoutSigningIntermediateParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, ListOrgsWithoutSigningIntermediate, arg.FirstPage, arg.AfterOrgID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var org_id pgtype.UUID
+		if err := rows.Scan(&org_id); err != nil {
+			return nil, err
+		}
+		items = append(items, org_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

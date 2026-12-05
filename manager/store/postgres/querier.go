@@ -237,9 +237,10 @@ type Querier interface {
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
 	// The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
 	// register of the issued charge station certificates. Every query of the anchors and of
-	// the issued certificates of a tenant names the org; the two that do not
-	// (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore) are for the
-	// platform, which rotates and revokes the intermediates of every org.
+	// the issued certificates of a tenant names the org; the three that do not
+	// (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore,
+	// ListOrgsWithoutSigningIntermediate) are for the platform, which rotates and revokes the
+	// intermediates of every org.
 	InsertPlatformIssuingCA(ctx context.Context, arg InsertPlatformIssuingCAParams) (PlatformIssuingCa, error)
 	// The insert stores nothing, and returns no row, when the rule has an event with the
 	// dedupe key already. Without a time the event gets the time of the database.
@@ -322,6 +323,10 @@ type Querier interface {
 	// after the transaction with after_station and after_id. A station key is never empty, so
 	// two empty strings give the first page. idx_transactions_open holds these rows in this order.
 	ListOpenTransactions(ctx context.Context, arg ListOpenTransactionsParams) ([]Transaction, error)
+	// The orgs that have platform intermediates and none that signs: the signing one was
+	// revoked and has not been replaced. The first page is told apart because the nil UUID is
+	// the id of an org.
+	ListOrgsWithoutSigningIntermediate(ctx context.Context, arg ListOrgsWithoutSigningIntermediateParams) ([]pgtype.UUID, error)
 	ListOverdueSentCommands(ctx context.Context, arg ListOverdueSentCommandsParams) ([]Command, error)
 	ListPlatformIssuingCAs(ctx context.Context) ([]PlatformIssuingCa, error)
 	ListPublishedOutboxEvents(ctx context.Context, arg ListPublishedOutboxEventsParams) ([]OutboxEvent, error)

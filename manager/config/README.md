@@ -110,9 +110,10 @@ Configuration is defined in TOML.
 | pki           | transit_key_type            | string | The type of the Transit keys that the manager creates: "ecdsa-p256" (the default), "ecdsa-p384" or "ecdsa-p521" |
 | pki           | file_key_dir                | string | The directory of the key files of the "file" key backend. Required with it, not used otherwise |
 | pki           | tenant_key_prefix           | string | What the names of the keys of the tenant CAs start with, e.g. `"station-tenant-"` (the default): 1 to 64 letters, digits, `_`, `-` and `.`, the first not `-` or `.`. The policy of the manager in Vault allows it the keys of this prefix |
-| pki           | intermediate_validity       | string | How long the certificate of a tenant CA is valid, e.g. `"43800h"` (the default, 5 years). A positive duration |
+| pki           | intermediate_validity       | string | How long the certificate of a tenant CA is valid, e.g. `"43800h"` (the default, 5 years). A positive duration. It must be longer than the certificate of a charge station is valid (a year): with less no tenant CA is created |
 | pki           | rotate_before               | string | How long before the end of its certificate a tenant CA gets its next one, e.g. `"4380h"` (the default, half a year). A positive duration, shorter than `intermediate_validity` |
-| pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed |
+| pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed. See [the CAs of the tenants](#the-cas-of-the-tenants) |
+| pki           | ca_organization             | string | The organization (`O`) in the subject of the certificates of the tenant CAs, e.g. `"Example Charging"`: 64 characters at most. Empty (the default): the subject has no organization |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -403,9 +404,11 @@ and `sync-triggers` (send what is pending to the charge stations, every `sync_in
 `cdr-sweep` (these four not with Firestore storage), `message-log-maintenance` (every
 hour, not with Firestore storage, see [the message log](#the-message-log)),
 `status-history-prune` (every 24 hours, not with Firestore storage, see
-[the status history](#the-status-history)), and `presence-rollover` (every minute; it has
+[the status history](#the-status-history)), `presence-rollover` (every minute; it has
 work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
-storage, see [the presence ledger](#the-presence-ledger). A job runs
+storage, see [the presence ledger](#the-presence-ledger), and `pki-rotate` (every hour,
+only with a `[pki] key_backend` that creates keys, see
+[the CAs of the tenants](#the-cas-of-the-tenants)). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -959,6 +962,121 @@ file_key_dir = "/var/lib/manager/dev-keys"
 The manager never logs a token of Vault, the token of its service account, a key or a
 whole answer of Vault. Its log names the key, the mount and the path of a request that
 failed; the errors that it gives to its callers do not.
+
+#### The CAs of the tenants
+
+The certificates of the charge stations of a tenant are signed by a CA of that tenant.
+The station PKI has three levels: a root that is kept offline, an issuing CA of the
+platform that the root signed, and below it one CA for each tenant. The manager creates,
+renews and replaces the CAs of the tenants by itself; only the issuing CA is set up by
+hand, with the [pki commands](#the-pki-commands).
+
+A deployment that does not run a station PKI does not notice any of this: without a
+`[pki] key_backend` that creates keys, or without an active issuing CA, nothing is
+created, no job runs for it and nothing is logged above the debug level. With Firestore
+storage there is no station PKI.
+
+**What a tenant CA is.** A certificate that the active issuing CA signed, and a key of
+its own that the key backend created and keeps:
+
+| | |
+|---|---|
+| Subject | Common name `Station CA <slug of the tenant> G<generation>`, organizational unit the org id of the tenant, and the organization of `ca_organization` when that is set. In single-tenant mode the CA of the default org, which is no tenant, is `Station CA G<generation>` |
+| Validity | From now for `intermediate_validity`, and never longer than the issuing CA |
+| Constraints | A CA that signs certificates of charge stations only: no CA below it (path length 0), for TLS client and server authentication |
+| Key | Named `<tenant_key_prefix><org id without hyphens>-g<generation>`, one key for each generation |
+| Generation | 1 for the first CA of a tenant, then 2, 3, ... A number is never used again, also not after a revocation |
+
+A tenant has one CA that signs its new certificates. The earlier generations stay trust
+anchors of the tenant until their certificates end, so the certificates that they signed
+keep working. The state of a tenant (a suspension, its billing) is never looked at: its
+CA is created and renewed all the same, and its charge stations keep their certificates.
+
+**When it is created.** With `auto_provision = true` (the default) a tenant gets its CA
+in the background as soon as it needs one:
+
+* when the platform sends a tenant config whose `default_security_profile` is `SP3`
+  (`PUT /_control/v1/tenants/{org_id}`);
+* when a charge station of the tenant is registered with the certificate security
+  profile (`POST /api/v0/cs/{csId}` with `securityProfile` 2, or without one in a tenant
+  whose default is `SP3`).
+
+Neither request waits for the CA, and neither fails with it: the request is answered
+first. The manager creates two CAs at a time, each within 30 seconds, and keeps up to 64
+tenants waiting; a request beyond that is dropped with a warning and made again by the
+next request for the tenant. With `auto_provision = false` none of this happens, and a
+tenant gets its CA when it is asked for (`manager pki tenant-ca ensure`). The CAs that
+exist are renewed whatever `auto_provision` says.
+
+Several instances of the manager never create two CAs for a tenant: a generation is
+created under a lock of the tenant in the database, and the CA and its event are stored
+in one transaction. A creation that failed half way is finished by the next one with the
+same generation and the same key.
+
+**When it is renewed.** The job `pki-rotate` runs every hour (see
+[background jobs](#background-jobs)) and gives a tenant the next generation of its CA
+when:
+
+* the certificate of the signing CA ends within `rotate_before`;
+* the signing CA was signed by an issuing CA that is not the active one any more;
+* the signing CA was revoked and the tenant has none since.
+
+A run creates 500 CAs at most; the rest is done by the next runs. A tenant for which it
+fails is logged and tried again by the next run, and does not stop the others. A CA
+whose certificate ends with the issuing CA cannot get a longer one from that issuing CA:
+it is renewed when another issuing CA is active, and the job warns about it until then.
+No CA is created under an issuing CA that ends within a year, the validity of the
+certificate of a charge station: activate its successor before that. For the same reason
+none is created when `intermediate_validity` is a year or less.
+
+**Revocation** is an action of the platform, made with the
+[pki commands](#the-pki-commands). A revoked CA of a tenant is no trust anchor any more:
+the certificates that it signed are refused, and the charge stations need new ones. A
+tenant whose signing CA is revoked gets the next generation at once. Revoking an issuing
+CA revokes every tenant CA that it signed; the tenants get new CAs under the active
+issuing CA, by the command and, for what is left, by the job. While no issuing CA is
+active, no CA is created: the revocations are recorded all the same.
+
+**The event.** Every new signing CA of a tenant, the first one and each renewal, is
+stored with an event `pki.intermediate_rotated` in the same database transaction
+(subject `cpms.pki.intermediate_rotated.<org_id>`, resource
+`urn:cpms:<org_id>:trust_anchor/<anchor_id>`):
+
+| Field                | Description |
+|----------------------|-------------|
+| `org_id`             | The org of the tenant |
+| `anchor_id`          | The id of the new CA among the trust anchors of the tenant |
+| `generation`         | Its generation |
+| `fingerprint_sha256` | The SHA-256 fingerprint of its certificate, in lowercase hex |
+| `not_after`          | When its certificate ends |
+| `reason`             | Why the tenant got it: `created` (its first CA), `expiring`, `issuing_ca_changed`, `revoked` or `manual` (a command) |
+
+#### The pki commands
+
+`manager pki` manages the CAs of the station PKI from the command line. The commands
+read the config file of the manager (`--config-file`, as `manager serve`) and work on
+its PostgreSQL storage and its key management; they start nothing else of the manager
+and never run database migrations. No command prints the key of a CA: a key is created
+and used where the key backend keeps it, and a command prints its reference. The one key
+that a command writes to a file is the key of the root that `dev-bootstrap` makes for
+development. A command that refuses what it is asked ends with an error and a status
+that is not zero.
+
+| Command | What it does |
+|---------|--------------|
+| `pki issuing-ca create-csr --name <key> --subject <subject> --out <file>` | Creates the key of a new issuing CA in the key backend and writes a certificate request (PKCS #10, PEM) for the root to sign. The subject is a list like `"CN=Station Issuing CA G2,O=Example"` (`CN`, `O`, `OU`, `C`, `L`, `ST`). A file that exists is not overwritten |
+| `pki issuing-ca import --cert <file> --root <file> --key-ref <reference> [--activate]` | Checks and stores the certificate that the root signed. Refused unless the root signed it, both certificates are valid now, it is a CA that may sign certificates and allows a CA below it (path length 1 at least, or none; the root 2 at least, or none), and the key reference gives the key of the certificate, with which the manager can sign |
+| `pki issuing-ca list` | Lists the issuing CAs with their state: `active`, `not active`, `revoked` or `ended` |
+| `pki issuing-ca activate --id <id>` | Makes an issuing CA the one that signs the tenant CAs, after checking its key. The job then renews the tenant CAs of the other issuing CAs under it |
+| `pki issuing-ca revoke --id <id> [--yes]` | Revokes an issuing CA and every tenant CA that it signed. Without `--yes` it only says what it would revoke, and for how many orgs |
+| `pki tenant-ca ensure --org-id <org id>` | Creates the CA of a tenant that has none |
+| `pki tenant-ca rotate --org-id <org id>` | Gives a tenant the next generation of its CA; nothing is revoked |
+| `pki tenant-ca list --org-id <org id>` | Lists the CAs that the certificates of the charge stations of a tenant may chain to |
+| `pki tenant-ca revoke --org-id <org id> --anchor-id <id> --reason <text> [--yes]` | Revokes one CA of a tenant. Without `--yes` it only says what it would revoke |
+| `pki dev-bootstrap --dir <directory>` | For development: creates a root and an issuing CA, stores and activates the issuing CA, and writes `root.pem`, `root-key.pem` and `issuing-ca.pem` to the directory. Only with the `ENVIRONMENT` environment variable "dev" and `key_backend = "file"`, on a station PKI without an issuing CA |
+
+How an issuing CA is set up with these commands is described in
+[the manager overview](../../docs/manager.md#setting-up-an-issuing-ca).
 
 ### Contract certificate validator
 

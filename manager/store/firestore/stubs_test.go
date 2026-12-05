@@ -539,6 +539,9 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		"AddTrustAnchor": func() error {
 			return s.AddTrustAnchor(ctx, &store.TrustAnchor{})
 		},
+		"AddSigningIntermediate": func() error {
+			return s.AddSigningIntermediate(ctx, &store.TrustAnchor{})
+		},
 		"GetTrustAnchor": func() error {
 			_, err := s.GetTrustAnchor(ctx, "org001", "anchor001")
 			return err
@@ -567,6 +570,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		},
 		"ListSigningIntermediatesExpiringBefore": func() error {
 			_, _, err := s.ListSigningIntermediatesExpiringBefore(ctx, time.Now(), store.PageRequest{})
+			return err
+		},
+		"ListOrgsWithoutSigningIntermediate": func() error {
+			_, _, err := s.ListOrgsWithoutSigningIntermediate(ctx, store.PageRequest{})
 			return err
 		},
 		"WithTenantCALock": func() error {

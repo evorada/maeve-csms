@@ -46,6 +46,10 @@ type ApiDeps struct {
 	// SessionRules refuses a remote start of a token over its energy limit. Without it
 	// (the rules are disabled) no remote start is refused by a rule.
 	SessionRules *sessionrules.Evaluator
+	// TenantCAs creates the CA of an org in the background when one of its charge
+	// stations is registered with the certificate security profile. Without it none is
+	// created for that.
+	TenantCAs api.TenantCARequester
 }
 
 // apiBasePath is where the API is mounted.
@@ -69,7 +73,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 
 	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
 		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
-		api.WithSessionRules(d.SessionRules))
+		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs))
 	if err != nil {
 		panic(err)
 	}

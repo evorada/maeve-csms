@@ -555,6 +555,39 @@ func StorableTrustAnchor(anchor *TrustAnchor) (*TrustAnchor, error) {
 	return &c, nil
 }
 
+// StorableSigningIntermediate checks an intermediate that is to be added as the signing
+// one of its org (AddSigningIntermediate) and returns it as a store keeps it: what
+// StorableTrustAnchor returns, for a platform intermediate only. The reason of a refusal
+// is a *TrustError.
+func StorableSigningIntermediate(anchor *TrustAnchor) (*TrustAnchor, error) {
+	stored, err := StorableTrustAnchor(anchor)
+	if err != nil {
+		return nil, err
+	}
+	if stored.Kind != TrustAnchorPlatformIntermediate {
+		return nil, trustError("kind", "must be %s: an uploaded anchor signs nothing", TrustAnchorPlatformIntermediate)
+	}
+	return stored, nil
+}
+
+// EncodeOrgCursor returns the cursor of the page of ListOrgsWithoutSigningIntermediate
+// that follows the org.
+func EncodeOrgCursor(orgId string) string {
+	return EncodeCursor(orgId)
+}
+
+// DecodeOrgCursor returns the id of the org after which a page of
+// ListOrgsWithoutSigningIntermediate starts; first is true for "", the first page. The
+// first page is told apart because the nil UUID is the id of an org. A cursor that
+// EncodeOrgCursor did not make is an error wrapping ErrInvalidCursor.
+func DecodeOrgCursor(cursor string) (orgId string, first bool, err error) {
+	if cursor == "" {
+		return "", true, nil
+	}
+	orgId, err = DecodeCursor(cursor)
+	return orgId, false, err
+}
+
 // CheckTrustAnchorIssuer checks a platform intermediate against the issuing CA that it
 // names, both as a store keeps them: the issuing CA must not be revoked (ErrInvalidState)
 // and must have signed the certificate of the intermediate (a *TrustError for the field
@@ -713,10 +746,10 @@ func DecodeTrustAnchorExpiryCursor(cursor string) (notAfter time.Time, id string
 // tenants and the register of the charge station certificates that the manager issued.
 //
 // The anchors and the issued certificates of a tenant are read and written with their
-// org: a record of another org is not found, and never returned. The two lists that take
-// no org (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore) are for
-// the platform itself, which rotates and revokes the intermediates of every org; what
-// they return names its org.
+// org: a record of another org is not found, and never returned. The three lists that
+// take no org (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore,
+// ListOrgsWithoutSigningIntermediate) are for the platform itself, which rotates and
+// revokes the intermediates of every org; what they return names its org.
 //
 // No key is stored: an issuing CA and an intermediate carry the reference of their key
 // (ValidateKeyRef). What a record says about its certificate (fingerprint, subject,
@@ -762,6 +795,14 @@ type TrustStore interface {
 	// signed the certificate (CheckTrustAnchorIssuer). The same certificate can be
 	// uploaded by several orgs.
 	AddTrustAnchor(ctx context.Context, anchor *TrustAnchor) error
+	// AddSigningIntermediate stores a platform intermediate (StorableSigningIntermediate)
+	// as AddTrustAnchor does and makes it the one that signs the new certificates of its
+	// org, in one step: the one that was signing is not any more. Either all of it
+	// happens or nothing is stored, so an org is never left with a new intermediate that
+	// does not sign beside an old one that does. It writes what is stored back into
+	// anchor, which is signing. The errors are those of AddTrustAnchor; an uploaded
+	// anchor is refused with a *TrustError.
+	AddSigningIntermediate(ctx context.Context, anchor *TrustAnchor) error
 	GetTrustAnchor(ctx context.Context, orgId, id string) (*TrustAnchor, error)
 	// ListTrustAnchors returns every anchor of the org, also the revoked and the expired
 	// ones, in the order in which they were added (then by id).
@@ -792,6 +833,11 @@ type TrustStore interface {
 	// of every org whose validity ends before the time, the one that ends first first
 	// (then by id), and the cursor of the next page ("" after the last page).
 	ListSigningIntermediatesExpiringBefore(ctx context.Context, before time.Time, page PageRequest) ([]*TrustAnchor, string, error)
+	// ListOrgsWithoutSigningIntermediate returns a page of the ids of the orgs that have
+	// platform intermediates and none that signs (the signing one was revoked and has
+	// not been replaced), ordered by org id, and the cursor of the next page ("" after
+	// the last page). An org that never had an intermediate is not listed.
+	ListOrgsWithoutSigningIntermediate(ctx context.Context, page PageRequest) ([]string, string, error)
 	// WithTenantCALock runs fn while it holds the lock of the CA of the org: of the
 	// callers of an org, on every instance of the manager, one runs at a time; the
 	// callers of different orgs do not wait for each other. It is for the code that

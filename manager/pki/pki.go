@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package pki has what the code around the station PKI needs of a certificate: reading it
-// from PEM, its fingerprint and its serial number in the form in which the trust store
+// Package pki is the station PKI of the manager.
+//
+// This file has what the code around it needs of a certificate: reading it from PEM, its
+// fingerprint and its serial number in the form in which the trust store
 // (store.TrustStore) keeps and compares them, and the record of a CA certificate that a
-// tenant uploads. All of it is pure: no key is read and nothing is stored here.
+// tenant uploads. All of that is pure: no key is read and nothing is stored.
+//
+// The keys of the CAs are behind a KeyManager (keys.go): what is stored of a key is its
+// reference, and the key backend that the reference names signs with it.
+// TenantCAProvisioner (ca.go) creates, renews and revokes the CAs of the tenants with
+// them, and AutoProvisioner (auto.go) does the creating in the background for the
+// requests that must not wait for it.
 package pki
 
 import (

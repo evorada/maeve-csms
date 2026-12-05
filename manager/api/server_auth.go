@@ -53,6 +53,9 @@ func (s *Server) RegisterChargeStation(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
+	// the security profile that the charge station is stored with
+	var storedProfile store.SecurityProfile
+
 	// The lookup of the charge station, its registration and its event are one store
 	// transaction: station.registered is stored with the registration of a charge station
 	// that did not exist, and never for a registration that was refused or not stored.
@@ -108,6 +111,7 @@ func (s *Server) RegisterChargeStation(w http.ResponseWriter, r *http.Request, c
 		if err != nil {
 			return fmt.Errorf("store the charge station: %w", err)
 		}
+		storedProfile = securityProfile
 		if existing != nil {
 			return nil
 		}
@@ -141,6 +145,13 @@ func (s *Server) RegisterChargeStation(w http.ResponseWriter, r *http.Request, c
 	}
 
 	w.WriteHeader(http.StatusCreated)
+
+	// A charge station that connects with a certificate needs the CA of its org to sign
+	// one: the CA is created now, in the background, so that it is there when the station
+	// asks. The registration is stored and answered whatever becomes of that.
+	if storedProfile == store.TLSWithClientSideCertificates && s.tenantCAs != nil {
+		s.tenantCAs.RequestTenantCA(orgId)
+	}
 }
 
 func (s *Server) LookupChargeStationAuth(w http.ResponseWriter, r *http.Request, csId string) {

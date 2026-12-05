@@ -41,6 +41,10 @@ func (s *Store) AddTrustAnchor(context.Context, *store.TrustAnchor) error {
 	return fmt.Errorf("AddTrustAnchor: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) AddSigningIntermediate(context.Context, *store.TrustAnchor) error {
+	return fmt.Errorf("AddSigningIntermediate: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) GetTrustAnchor(context.Context, string, string) (*store.TrustAnchor, error) {
 	return nil, fmt.Errorf("GetTrustAnchor: %w", store.ErrNotImplemented)
 }
@@ -71,6 +75,10 @@ func (s *Store) ListTrustAnchorsByIssuingCA(context.Context, string, store.PageR
 
 func (s *Store) ListSigningIntermediatesExpiringBefore(context.Context, time.Time, store.PageRequest) ([]*store.TrustAnchor, string, error) {
 	return nil, "", fmt.Errorf("ListSigningIntermediatesExpiringBefore: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) ListOrgsWithoutSigningIntermediate(context.Context, store.PageRequest) ([]string, string, error) {
+	return nil, "", fmt.Errorf("ListOrgsWithoutSigningIntermediate: %w", store.ErrNotImplemented)
 }
 
 func (s *Store) WithTenantCALock(context.Context, string, func(ctx context.Context) error) error {

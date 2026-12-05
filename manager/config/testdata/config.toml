@@ -102,6 +102,7 @@ tenant_key_prefix = "eu-station-tenant-"
 intermediate_validity = "26280h"
 rotate_before = "2160h"
 auto_provision = false
+ca_organization = "Example Charging"
 
 [commands]
 response_timeout = "45s"

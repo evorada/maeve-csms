@@ -1,8 +1,9 @@
 -- The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
 -- register of the issued charge station certificates. Every query of the anchors and of
--- the issued certificates of a tenant names the org; the two that do not
--- (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore) are for the
--- platform, which rotates and revokes the intermediates of every org.
+-- the issued certificates of a tenant names the org; the three that do not
+-- (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore,
+-- ListOrgsWithoutSigningIntermediate) are for the platform, which rotates and revokes the
+-- intermediates of every org.
 
 -- name: InsertPlatformIssuingCA :one
 INSERT INTO platform_issuing_cas (
@@ -116,6 +117,17 @@ WHERE signing AND not_after < sqlc.arg('before')::timestamptz
   AND (sqlc.arg('first_page')::boolean
        OR (not_after, id) > (sqlc.arg('after_not_after')::timestamptz, sqlc.arg('after_id')::uuid))
 ORDER BY not_after, id
+LIMIT sqlc.arg('row_limit');
+
+-- The orgs that have platform intermediates and none that signs: the signing one was
+-- revoked and has not been replaced. The first page is told apart because the nil UUID is
+-- the id of an org.
+-- name: ListOrgsWithoutSigningIntermediate :many
+SELECT DISTINCT a.org_id FROM tenant_trust_anchors a
+WHERE a.kind = 'platform_intermediate'
+  AND (sqlc.arg('first_page')::boolean OR a.org_id > sqlc.arg('after_org_id')::uuid)
+  AND NOT EXISTS (SELECT 1 FROM tenant_trust_anchors s WHERE s.org_id = a.org_id AND s.signing)
+ORDER BY a.org_id
 LIMIT sqlc.arg('row_limit');
 
 -- name: InsertIssuedCertificate :one

@@ -185,47 +185,83 @@ func (s *Store) RevokePlatformIssuingCA(_ context.Context, id string, at time.Ti
 }
 
 func (s *Store) AddTrustAnchor(_ context.Context, anchor *store.TrustAnchor) error {
+	const what = "add trust anchor"
 	stored, err := store.StorableTrustAnchor(anchor)
 	if err != nil {
-		return fmt.Errorf("add trust anchor: %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	if stored.Id, err = newAssetKey(stored.Id); err != nil {
-		return fmt.Errorf("add trust anchor: %w", err)
-	}
-	intermediate := stored.Kind == store.TrustAnchorPlatformIntermediate
 
 	s.Lock()
 	defer s.Unlock()
+	if err := s.addTrustAnchor(what, stored); err != nil {
+		return err
+	}
+	*anchor = *copyTrustAnchor(stored)
+	return nil
+}
+
+// addTrustAnchor adds an anchor that StorableTrustAnchor returned, and gives it its id
+// and the time at which it was added. It must be called with the store locked.
+func (s *Store) addTrustAnchor(what string, stored *store.TrustAnchor) error {
+	id, err := newAssetKey(stored.Id)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	intermediate := stored.Kind == store.TrustAnchorPlatformIntermediate
 	if intermediate {
 		issuing := s.issuingCAs[*stored.IssuingCAId]
 		if issuing == nil {
-			return fmt.Errorf("add trust anchor: issuing CA %s: %w", *stored.IssuingCAId, store.ErrNotFound)
+			return fmt.Errorf("%s: issuing CA %s: %w", what, *stored.IssuingCAId, store.ErrNotFound)
 		}
 		if err := store.CheckTrustAnchorIssuer(stored, issuing); err != nil {
-			return fmt.Errorf("add trust anchor: %w", err)
+			return fmt.Errorf("%s: %w", what, err)
 		}
 	}
-	if _, found := s.trustAnchors[stored.Id]; found {
-		return fmt.Errorf("add trust anchor %s: %w", stored.Id, store.ErrAlreadyExists)
+	if _, found := s.trustAnchors[id]; found {
+		return fmt.Errorf("%s %s: %w", what, id, store.ErrAlreadyExists)
 	}
 	for _, other := range s.trustAnchors {
 		sameOrg := other.OrgId == stored.OrgId
 		bothIntermediates := intermediate && other.Kind == store.TrustAnchorPlatformIntermediate
 		switch {
 		case sameOrg && other.FingerprintSHA256 == stored.FingerprintSHA256:
-			return fmt.Errorf("add trust anchor: the org has the certificate as anchor %s: %w", other.Id, store.ErrAlreadyExists)
+			return fmt.Errorf("%s: the org has the certificate as anchor %s: %w", what, other.Id, store.ErrAlreadyExists)
 		case bothIntermediates && sameOrg && other.Generation == stored.Generation:
-			return fmt.Errorf("add trust anchor: the org has an intermediate of generation %d: %w", stored.Generation, store.ErrAlreadyExists)
+			return fmt.Errorf("%s: the org has an intermediate of generation %d: %w", what, stored.Generation, store.ErrAlreadyExists)
 		case bothIntermediates && other.FingerprintSHA256 == stored.FingerprintSHA256:
-			return fmt.Errorf("add trust anchor: the certificate is the one of an intermediate already: %w", store.ErrAlreadyExists)
+			return fmt.Errorf("%s: the certificate is the one of an intermediate already: %w", what, store.ErrAlreadyExists)
 		case bothIntermediates && *other.KeyRef == *stored.KeyRef:
-			return fmt.Errorf("add trust anchor: the key reference is the one of an intermediate already: %w", store.ErrAlreadyExists)
+			return fmt.Errorf("%s: the key reference is the one of an intermediate already: %w", what, store.ErrAlreadyExists)
 		}
 	}
+	stored.Id = id
 	if stored.CreatedAt.IsZero() {
 		stored.CreatedAt = s.trustNow()
 	}
-	s.trustAnchors[stored.Id] = stored
+	s.trustAnchors[id] = stored
+	return nil
+}
+
+// AddSigningIntermediate adds the intermediate and moves the signing mark to it while it
+// holds the store: nobody sees the one without the other.
+func (s *Store) AddSigningIntermediate(_ context.Context, anchor *store.TrustAnchor) error {
+	const what = "add signing intermediate"
+	stored, err := store.StorableSigningIntermediate(anchor)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	if err := s.addTrustAnchor(what, stored); err != nil {
+		return err
+	}
+	for _, other := range s.trustAnchors {
+		if other.OrgId == stored.OrgId {
+			other.Signing = false
+		}
+	}
+	stored.Signing = true
 	*anchor = *copyTrustAnchor(stored)
 	return nil
 }
@@ -453,6 +489,39 @@ func (s *Store) ListSigningIntermediatesExpiringBefore(_ context.Context, before
 		anchors[i] = copyTrustAnchor(anchor)
 	}
 	return anchors, nextCursor, nil
+}
+
+func (s *Store) ListOrgsWithoutSigningIntermediate(_ context.Context, page store.PageRequest) ([]string, string, error) {
+	afterOrgId, first, err := store.DecodeOrgCursor(page.Cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("list orgs without signing intermediate: %w", err)
+	}
+
+	s.Lock()
+	defer s.Unlock()
+	// whether the org has an intermediate that signs, for every org that has intermediates
+	signing := map[string]bool{}
+	for _, anchor := range s.trustAnchors {
+		if anchor.Kind == store.TrustAnchorPlatformIntermediate {
+			signing[anchor.OrgId] = signing[anchor.OrgId] || anchor.Signing
+		}
+	}
+	orgIds := []string{}
+	for orgId, signs := range signing {
+		// the canonical text of a UUID sorts like its bytes
+		if !signs && (first || orgId > afterOrgId) {
+			orgIds = append(orgIds, orgId)
+		}
+	}
+	slices.Sort(orgIds)
+
+	limit := page.EffectiveLimit()
+	nextCursor := ""
+	if len(orgIds) > limit {
+		orgIds = orgIds[:limit]
+		nextCursor = store.EncodeOrgCursor(orgIds[limit-1])
+	}
+	return orgIds, nextCursor, nil
 }
 
 // WithTenantCALock runs fn while it holds the lock of the CA of the org in this store:

@@ -333,6 +333,16 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"transaction_id":"0193b2c4-0000-7000-8000-00000000aaaa","location_id":"0193b2c4-0000-7000-8000-000000000001",` +
 				`"elapsed_s":7260,"limit_s":7200,"occurred_at":"2026-11-27T10:30:00Z"}`,
 		},
+		"pki.intermediate_rotated": {
+			payload: events.PkiIntermediateRotatedData{
+				OrgId: "0193b2c4-0000-7000-8000-0000000000a1", AnchorId: "0193b2c5-0000-7000-8000-000000000091", Generation: 2,
+				FingerprintSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				NotAfter:          time.Date(2031, 11, 27, 10, 30, 0, 0, time.UTC), Reason: "expiring",
+			},
+			want: `{"org_id":"0193b2c4-0000-7000-8000-0000000000a1","anchor_id":"0193b2c5-0000-7000-8000-000000000091",` +
+				`"generation":2,"fingerprint_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",` +
+				`"not_after":"2031-11-27T10:30:00Z","reason":"expiring"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -360,13 +370,13 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 20)
+	assert.Len(t, events.AllTypes, 21)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
-		"tariff.updated", "session.rule_triggered",
+		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

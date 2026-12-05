@@ -161,3 +161,96 @@ at the auth method that `[vault] kubernetes_mount` names (`kubernetes` by defaul
 manager renews the token of its login for as long as Vault allows and logs in again
 before it ends, so a short `token_ttl` costs nothing. Vault records every signature in
 its audit log when an audit device is enabled.
+
+## Setting up an issuing CA
+
+The manager creates and renews the CAs of the tenants by itself, as
+[the configuration](../manager/config/README.md#the-cas-of-the-tenants) describes. What
+it signs them with, the issuing CA of the platform, is set up by hand: a root that is
+kept offline signs its certificate. The key of the root never comes near the manager,
+and the key of the issuing CA never leaves the key backend. The commands are those of
+`manager pki` ([the pki commands](../manager/config/README.md#the-pki-commands)); they
+read the config file of the manager and need its database.
+
+1. **Create the key and the certificate request.** The key is created in the key backend
+   under the name that you give it, and the request is signed with it:
+
+   ```shell
+   manager pki issuing-ca create-csr --config-file /config/config.toml \
+       --name station-issuing-g2 \
+       --subject "CN=Station Issuing CA G2,O=Example" \
+       --out issuing-g2.csr
+   ```
+
+   The command prints the key reference of the new key, for example
+   `vault-transit://transit/station-issuing-g2?version=1`. With keys in Vault it has to
+   create a Transit key, which the policy of the manager above does not allow for the
+   keys of the issuing CAs. Run this one command with a config file whose
+   `[vault] kubernetes_role` names a role for the ceremony, with a policy like this one:
+
+   ```hcl
+   path "transit/keys/station-issuing-*" {
+     capabilities = ["create", "read", "update"]
+   }
+   path "transit/sign/station-issuing-*" {
+     capabilities = ["update"]
+   }
+   ```
+
+2. **Sign the request with the root**, wherever the root is kept. The certificate must
+   be the one of a CA that allows one CA below it: basic constraints `CA:true` with a
+   path length of 1 (or none), key usage `keyCertSign` and `cRLSign`. When it names
+   extended key usages, client authentication must be one of them. With OpenSSL, for
+   example:
+
+   ```shell
+   cat > issuing-ca.ext <<'END'
+   basicConstraints = critical, CA:true, pathlen:1
+   keyUsage = critical, keyCertSign, cRLSign
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid
+   END
+   openssl x509 -req -in issuing-g2.csr -CA root.pem -CAkey root-key.pem \
+       -CAcreateserial -days 3650 -sha256 -extfile issuing-ca.ext -out issuing-g2.pem
+   ```
+
+3. **Store the certificate**, with the certificate of the root and the key reference of
+   step 1. The command checks all of it before anything is stored: that the root signed
+   the certificate, that both are valid now, that it is a CA with these constraints, and
+   that the key reference gives the key of the certificate and the manager can sign
+   with it.
+
+   ```shell
+   manager pki issuing-ca import --config-file /config/config.toml \
+       --cert issuing-g2.pem --root root.pem \
+       --key-ref "vault-transit://transit/station-issuing-g2?version=1"
+   ```
+
+4. **Activate it**, now or later (`import --activate` does both):
+
+   ```shell
+   manager pki issuing-ca list --config-file /config/config.toml
+   manager pki issuing-ca activate --config-file /config/config.toml --id <id>
+   ```
+
+   From then on it signs the CAs of the tenants. When another issuing CA was active
+   before, the manager renews the CAs that it signed under the new one within the next
+   hours (job `pki-rotate`, up to 500 in a run); the CAs that they replace stay trusted
+   until they end, and no certificate of a charge station stops working.
+
+Plan the next issuing CA in time: no tenant CA is created under an issuing CA that ends
+within a year, and a tenant CA never outlives the issuing CA that signed it.
+
+**Revoking.** `manager pki issuing-ca revoke --id <id>` says what a revocation would
+touch, and does it with `--yes`: the issuing CA and every tenant CA that it signed are
+revoked, the certificates that these CAs signed for charge stations are refused from
+then on, and the tenants get new CAs under the active issuing CA. Activate the successor
+first: while no issuing CA is active no tenant gets a CA, and the command ends with an
+error that says so after it recorded the revocations.
+`manager pki tenant-ca revoke --org-id <org id> --anchor-id <id> --reason <text>` does
+the same for one CA of one tenant.
+
+**Development.** `manager pki dev-bootstrap --dir <directory>` does all of the above in
+one step with a root that it makes itself, for a manager with `ENVIRONMENT=dev` and
+`[pki] key_backend = "file"`. It writes `root.pem`, `root-key.pem` and `issuing-ca.pem`
+to the directory.

@@ -64,6 +64,16 @@ type Server struct {
 	// Usage answers the usage facts of the org of a tenant. Nil, with a storage that
 	// keeps none, answers a request for them with 501.
 	Usage *usage.Service
+	// TenantCAs is asked for the CA of a tenant whose config registers its charge
+	// stations with certificates by default. Nil asks for nothing.
+	TenantCAs TenantCARequester
+}
+
+// TenantCARequester has the CA of an org created in the background when the org has
+// none (*pki.AutoProvisioner). RequestTenantCA never blocks and never fails: whether the
+// CA is created says nothing about the request that asked for it.
+type TenantCARequester interface {
+	RequestTenantCA(orgId string)
 }
 
 var _ ServerInterface = (*Server)(nil)

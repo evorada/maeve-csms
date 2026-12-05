@@ -584,6 +584,62 @@ func TestTrustCursors(t *testing.T) {
 		_, _, _, err := store.DecodeTrustAnchorExpiryCursor(cursor)
 		require.ErrorIs(t, err, store.ErrInvalidCursor, name)
 	}
+
+	orgId, first, err := store.DecodeOrgCursor("")
+	require.NoError(t, err)
+	assert.True(t, first)
+	assert.Empty(t, orgId)
+
+	// the nil UUID is the id of an org: the page after it is not the first page
+	for _, of := range []string{trustOrg, store.LegacyOrgId} {
+		orgId, first, err = store.DecodeOrgCursor(store.EncodeOrgCursor(strings.ToUpper(of)))
+		require.NoError(t, err)
+		assert.False(t, first)
+		assert.Equal(t, of, orgId)
+	}
+
+	for name, cursor := range map[string]string{
+		"not base64":                  "not a cursor",
+		"no UUID":                     encode("org-a"),
+		"the cursor of a certificate": store.EncodeIssuedCertificateCursor(at, "1a2b3c"),
+	} {
+		_, _, err := store.DecodeOrgCursor(cursor)
+		require.ErrorIs(t, err, store.ErrInvalidCursor, name)
+	}
+}
+
+func TestStorableSigningIntermediate(t *testing.T) {
+	root := pkitest.NewRoot(t, "Station Root")
+	issuing := root.NewCA(t, "Station Issuing")
+	tenant := issuing.NewCA(t, "Tenant CA")
+	keyRef, issuingCAId := "vault-transit://transit/tenant-a1-g1?version=1", trustIssuingCA
+	intermediate := &store.TrustAnchor{
+		OrgId:          trustOrg,
+		Kind:           store.TrustAnchorPlatformIntermediate,
+		CertificatePem: tenant.Pem,
+		KeyRef:         &keyRef,
+		IssuingCAId:    &issuingCAId,
+		Generation:     1,
+	}
+
+	stored, err := store.StorableSigningIntermediate(intermediate)
+	require.NoError(t, err)
+	want, err := store.StorableTrustAnchor(intermediate)
+	require.NoError(t, err)
+	assert.Equal(t, want, stored)
+
+	_, err = store.StorableSigningIntermediate(&store.TrustAnchor{OrgId: trustOrg, Kind: store.TrustAnchorUploaded, CertificatePem: root.Pem})
+	require.Error(t, err)
+	assert.Equal(t, "kind", trustErrorField(t, err))
+
+	noKey := *intermediate
+	noKey.KeyRef = nil
+	_, err = store.StorableSigningIntermediate(&noKey)
+	require.Error(t, err)
+	assert.Equal(t, "keyRef", trustErrorField(t, err))
+
+	_, err = store.StorableSigningIntermediate(nil)
+	require.Error(t, err)
 }
 
 func TestTrustTimestamp(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
@@ -40,6 +41,11 @@ const jobsStopTimeout = 10 * time.Second
 // messageLogCloseTimeout bounds the wait for the frames that are still buffered to be
 // written to the message log when the manager stops.
 const messageLogCloseTimeout = 5 * time.Second
+
+// tenantCAStopTimeout bounds the wait for the tenant CAs that are being created in the
+// background when the manager stops. One that is not finished then is created by the
+// next request for it, with the same key.
+const tenantCAStopTimeout = 10 * time.Second
 
 // presenceCloseTimeout bounds the wait for the sightings that are still buffered to be
 // written to the presence ledger when the manager stops.
@@ -75,32 +81,40 @@ the gateway and send appropriate responses.`,
 			}
 		}()
 
-		apiServer := server.New("api", cfg.Api.Addr, nil,
-			server.NewApiHandler(server.ApiDeps{
-				Engine:       settings.Storage,
-				Ocpi:         settings.OcpiApi,
-				Verifier:     settings.AuthVerifier,
-				Scoper:       settings.TenantScoper,
-				Entitlements: settings.Entitlements,
-				Events:       settings.Events,
-				Commands:     settings.Commands,
-				Cdrs:         settings.CdrGenerator,
-				SessionRules: settings.SessionRules,
-			}))
-		internalServer := server.New("internal", cfg.Api.InternalAddr, nil,
-			server.NewInternalHandler(server.InternalDeps{
-				Resolver:       settings.TenantResolver,
-				Engine:         settings.Storage,
-				Verifier:       settings.AuthVerifier,
-				Scoper:         settings.TenantScoper,
-				Settings:       settings.Api,
-				CSCertProvider: settings.ChargeStationCertProviderService,
-				DefaultOrgId:   settings.DefaultOrgId,
-				Events:         settings.Events,
-				Entitlements:   settings.Entitlements,
-				Commands:       settings.Commands,
-				Usage:          settings.Usage,
-			}))
+		// what creates the CA of a tenant in the background as soon as the tenant needs
+		// one; nil, which asks for nothing, when the manager does not create them
+		tenantCAs := tenantCAProvisioner(settings)
+		apiDeps := server.ApiDeps{
+			Engine:       settings.Storage,
+			Ocpi:         settings.OcpiApi,
+			Verifier:     settings.AuthVerifier,
+			Scoper:       settings.TenantScoper,
+			Entitlements: settings.Entitlements,
+			Events:       settings.Events,
+			Commands:     settings.Commands,
+			Cdrs:         settings.CdrGenerator,
+			SessionRules: settings.SessionRules,
+		}
+		internalDeps := server.InternalDeps{
+			Resolver:       settings.TenantResolver,
+			Engine:         settings.Storage,
+			Verifier:       settings.AuthVerifier,
+			Scoper:         settings.TenantScoper,
+			Settings:       settings.Api,
+			CSCertProvider: settings.ChargeStationCertProviderService,
+			DefaultOrgId:   settings.DefaultOrgId,
+			Events:         settings.Events,
+			Entitlements:   settings.Entitlements,
+			Commands:       settings.Commands,
+			Usage:          settings.Usage,
+		}
+		if tenantCAs != nil {
+			apiDeps.TenantCAs = tenantCAs
+			internalDeps.TenantCAs = tenantCAs
+		}
+
+		apiServer := server.New("api", cfg.Api.Addr, nil, server.NewApiHandler(apiDeps))
+		internalServer := server.New("internal", cfg.Api.InternalAddr, nil, server.NewInternalHandler(internalDeps))
 
 		// every OCPP message is a sign of life of its station (Connectivity is nil when the
 		// storage does not track connectivity)
@@ -130,6 +144,14 @@ the gateway and send appropriate responses.`,
 		if settings.PKI != nil && settings.PKI.Vault != nil {
 			go settings.PKI.Vault.Run(ctx)
 		}
+
+		// the CAs of the tenants that are asked for are created in the background until
+		// the manager stops
+		tenantCAsDone := make(chan struct{})
+		go func() {
+			defer close(tenantCAsDone)
+			tenantCAs.Run(ctx)
+		}()
 
 		jobList := backgroundJobs(settings)
 		jobsDone := make(chan struct{})
@@ -204,6 +226,8 @@ the gateway and send appropriate responses.`,
 
 		// after the listeners: what their handlers published is still sent
 		stopJobsAndDrainNats(cancel, jobsDone, settings.NatsConn, jobsStopTimeout, natsDrainTimeout)
+		// stopped with the jobs: the tenant CA that was being created is stored or given up
+		waitForTenantCAs(tenantCAsDone, tenantCAStopTimeout)
 		// after the listeners and the jobs: the frames that they handled and sent are
 		// written, and the stations that they sighted are in the presence ledger. The two
 		// are closed at the same time, so that the manager does not stop later for it
@@ -245,6 +269,26 @@ func closePresence(tracker *presence.Tracker, timeout time.Duration) {
 	}
 }
 
+// tenantCAProvisioner returns what creates the CAs of the tenants in the background, or
+// nil for a manager that does not create them by itself (no station PKI, no key backend
+// that creates keys, or [pki] auto_provision turned off).
+func tenantCAProvisioner(settings *config.Config) *pki.AutoProvisioner {
+	if settings.PKI == nil {
+		return nil
+	}
+	return settings.PKI.AutoProvisioner
+}
+
+// waitForTenantCAs waits, at most timeout, until the creation of tenant CAs in the
+// background has stopped (done is closed). Whoever calls it has stopped it before.
+func waitForTenantCAs(done <-chan struct{}, timeout time.Duration) {
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		slog.Warn("the creation of tenant CAs in the background did not stop in time", "timeout", timeout)
+	}
+}
+
 // waitForStop waits until a server fails (its error is returned) or until signals is
 // done because the manager was asked to stop (nil is returned). Either way the caller
 // then disconnects the listeners, stops the background jobs, which releases their leases,
@@ -262,8 +306,9 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 // backgroundJobs returns the periodic jobs of the manager. The connectivity sweep, the
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
 // of the CDRs, the time limits and purge of the session rules, the maintenance of the
-// message log, the prune of the status history and the rollover and prune of the presence
-// ledger are left out when the storage or the configuration has no use for them.
+// message log, the prune of the status history, the rollover and prune of the presence
+// ledger and the renewal of the tenant CAs are left out when the storage or the
+// configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -308,6 +353,11 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	}
 	if settings.PresenceRetention != nil {
 		jobList = append(jobList, settings.PresenceRetention.Job())
+	}
+	// the CAs of the tenants that end soon, that hang below an issuing CA that was
+	// replaced or that were revoked; only where the manager can create their keys
+	if job, ok := settings.PKI.RotateJob(); ok {
+		jobList = append(jobList, job)
 	}
 	return jobList
 }

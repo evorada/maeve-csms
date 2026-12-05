@@ -48,6 +48,7 @@ var trustUniqueConstraints = map[string]string{
 	"idx_tenant_trust_anchors_generation":               "the org has an intermediate of the generation",
 	"idx_tenant_trust_anchors_intermediate_fingerprint": "the certificate is the one of an intermediate already",
 	"idx_tenant_trust_anchors_intermediate_key_ref":     "the key reference is the one of an intermediate already",
+	"idx_tenant_trust_anchors_signing":                  "the org has another signing intermediate",
 	"issued_station_certificates_pkey":                  "the org has a certificate of the serial number",
 }
 
@@ -293,53 +294,26 @@ func (s *Store) RevokePlatformIssuingCA(ctx context.Context, id string, at time.
 	return false, nil
 }
 
-// AddTrustAnchor reads the issuing CA of an intermediate with a lock that a revocation of
-// the CA waits for: the revocation is seen here, or it is stored after the intermediate,
-// and whoever revoked the CA then finds the intermediate under it.
-func (s *Store) AddTrustAnchor(ctx context.Context, anchor *store.TrustAnchor) error {
-	const what = "add trust anchor"
-	stored, err := store.StorableTrustAnchor(anchor)
-	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
-	}
+// trustAnchorInsertParams returns a trust anchor that is to be added as the insert takes
+// it.
+func trustAnchorInsertParams(what string, stored *store.TrustAnchor) (InsertTrustAnchorParams, error) {
 	id, err := newAssetId(stored.Id)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return InsertTrustAnchorParams{}, fmt.Errorf("%s: %w", what, err)
 	}
 	orgId, err := pgUUID(stored.OrgId)
 	if err != nil {
-		return fmt.Errorf("%s: invalid org id %q: %w", what, stored.OrgId, err)
+		return InsertTrustAnchorParams{}, fmt.Errorf("%s: invalid org id %q: %w", what, stored.OrgId, err)
 	}
 	issuingCAId, err := optionalUUID(stored.IssuingCAId)
 	if err != nil {
-		return fmt.Errorf("%s: invalid issuing CA id: %w", what, err)
+		return InsertTrustAnchorParams{}, fmt.Errorf("%s: invalid issuing CA id: %w", what, err)
 	}
 	generation, err := safeIntToInt32(stored.Generation)
 	if err != nil {
-		return fmt.Errorf("%s: generation: %w", what, err)
+		return InsertTrustAnchorParams{}, fmt.Errorf("%s: generation: %w", what, err)
 	}
-
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return fmt.Errorf("%s: begin transaction: %w", what, err)
-	}
-	defer rollback(ctx, tx)
-	q := New(tx)
-
-	if stored.Kind == store.TrustAnchorPlatformIntermediate {
-		issuing, err := q.GetPlatformIssuingCAForShare(ctx, issuingCAId)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%s: issuing CA %s: %w", what, *stored.IssuingCAId, store.ErrNotFound)
-		}
-		if err != nil {
-			return fmt.Errorf("%s: issuing CA %s: %w", what, *stored.IssuingCAId, err)
-		}
-		if err := store.CheckTrustAnchorIssuer(stored, issuingCAFromRow(issuing)); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-	}
-
-	row, err := q.InsertTrustAnchor(ctx, InsertTrustAnchorParams{
+	return InsertTrustAnchorParams{
 		ID:                id,
 		OrgID:             orgId,
 		Kind:              string(stored.Kind),
@@ -354,16 +328,114 @@ func (s *Store) AddTrustAnchor(ctx context.Context, anchor *store.TrustAnchor) e
 		ChainPem:          stored.ChainPem,
 		Generation:        generation,
 		CreatedAt:         toPgTimestamptz(stored.CreatedAt),
-	})
+	}, nil
+}
+
+// insertTrustAnchor adds a trust anchor in the transaction of q. It reads the issuing CA
+// of an intermediate with a lock that a revocation of the CA waits for: the revocation is
+// seen here, or it is stored after the intermediate, and whoever revoked the CA then
+// finds the intermediate under it.
+func insertTrustAnchor(ctx context.Context, q *Queries, what string, stored *store.TrustAnchor, params InsertTrustAnchorParams) (TenantTrustAnchor, error) {
+	if stored.Kind == store.TrustAnchorPlatformIntermediate {
+		issuing, err := q.GetPlatformIssuingCAForShare(ctx, params.IssuingCaID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TenantTrustAnchor{}, fmt.Errorf("%s: issuing CA %s: %w", what, *stored.IssuingCAId, store.ErrNotFound)
+		}
+		if err != nil {
+			return TenantTrustAnchor{}, fmt.Errorf("%s: issuing CA %s: %w", what, *stored.IssuingCAId, err)
+		}
+		if err := store.CheckTrustAnchorIssuer(stored, issuingCAFromRow(issuing)); err != nil {
+			return TenantTrustAnchor{}, fmt.Errorf("%s: %w", what, err)
+		}
+	}
+
+	row, err := q.InsertTrustAnchor(ctx, params)
 	if reason, ok := trustUniqueViolation(err); ok {
+		return TenantTrustAnchor{}, fmt.Errorf("%s: %s: %w", what, reason, store.ErrAlreadyExists)
+	}
+	if err != nil {
+		return TenantTrustAnchor{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return row, nil
+}
+
+func (s *Store) AddTrustAnchor(ctx context.Context, anchor *store.TrustAnchor) error {
+	const what = "add trust anchor"
+	stored, err := store.StorableTrustAnchor(anchor)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	params, err := trustAnchorInsertParams(what, stored)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin transaction: %w", what, err)
+	}
+	defer rollback(ctx, tx)
+
+	row, err := insertTrustAnchor(ctx, New(tx), what, stored, params)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("%s: commit: %w", what, err)
+	}
+	*anchor = *trustAnchorFromRow(row)
+	return nil
+}
+
+// AddSigningIntermediate adds the intermediate and moves the signing mark to it in one
+// transaction. Like SetSigningIntermediate it locks the intermediates of the org first,
+// so that two changes of the signing one run one after the other.
+func (s *Store) AddSigningIntermediate(ctx context.Context, anchor *store.TrustAnchor) error {
+	const what = "add signing intermediate"
+	stored, err := store.StorableSigningIntermediate(anchor)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	params, err := trustAnchorInsertParams(what, stored)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin transaction: %w", what, err)
+	}
+	defer rollback(ctx, tx)
+	q := New(tx)
+
+	if _, err := q.LockPlatformIntermediates(ctx, params.OrgID); err != nil {
+		return fmt.Errorf("%s: lock: %w", what, err)
+	}
+	row, err := insertTrustAnchor(ctx, q, what, stored, params)
+	if err != nil {
+		return err
+	}
+	// the one that was signing first: the index allows one signing intermediate of an
+	// org at any time
+	if err := q.ClearSigningIntermediate(ctx, ClearSigningIntermediateParams{OrgID: row.OrgID, ID: row.ID}); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	changed, err := q.SetSigningIntermediate(ctx, SetSigningIntermediateParams{OrgID: row.OrgID, ID: row.ID})
+	if reason, ok := trustUniqueViolation(err); ok {
+		// an intermediate that was added and made the signing one at the same time: it
+		// was not there to be locked
 		return fmt.Errorf("%s: %s: %w", what, reason, store.ErrAlreadyExists)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
+	if changed != 1 {
+		return fmt.Errorf("%s: the intermediate that was added cannot sign", what)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%s: commit: %w", what, err)
 	}
+	row.Signing = true
 	*anchor = *trustAnchorFromRow(row)
 	return nil
 }
@@ -616,6 +688,44 @@ func (s *Store) ListSigningIntermediatesExpiringBefore(ctx context.Context, befo
 		nextCursor = store.EncodeTrustAnchorExpiryCursor(fromPgTimestamptz(last.NotAfter), uuidString(last.ID))
 	}
 	return trustAnchorsFromRows(rows), nextCursor, nil
+}
+
+func (s *Store) ListOrgsWithoutSigningIntermediate(ctx context.Context, page store.PageRequest) ([]string, string, error) {
+	const what = "list orgs without signing intermediate"
+	afterOrgId, first, err := store.DecodeOrgCursor(page.Cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", what, err)
+	}
+	var pgAfterOrgId pgtype.UUID
+	if !first {
+		if pgAfterOrgId, err = pgUUID(afterOrgId); err != nil {
+			return nil, "", fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	limit := page.EffectiveLimit()
+	rowLimit, err := safeIntToInt32(limit + 1)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", what, err)
+	}
+
+	rows, err := s.writeQueries(ctx).ListOrgsWithoutSigningIntermediate(ctx, ListOrgsWithoutSigningIntermediateParams{
+		FirstPage:  first,
+		AfterOrgID: pgAfterOrgId,
+		RowLimit:   rowLimit,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", what, err)
+	}
+	nextCursor := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		nextCursor = store.EncodeOrgCursor(uuidString(rows[limit-1]))
+	}
+	orgIds := make([]string, len(rows))
+	for i, row := range rows {
+		orgIds[i] = uuidString(row)
+	}
+	return orgIds, nextCursor, nil
 }
 
 // tenantCALockKey is the key of the context value that names the org whose CA lock the

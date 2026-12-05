@@ -6,6 +6,7 @@
 package pkitest
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -61,6 +62,21 @@ func NewRoot(t testing.TB, commonName string, opts ...Option) *Certificate {
 func (c *Certificate) NewCA(t testing.TB, commonName string, opts ...Option) *Certificate {
 	t.Helper()
 	return sign(t, c, caTemplate(t, commonName), opts)
+}
+
+// NewCAFor returns a CA certificate that c signed for a key that is kept elsewhere, in a
+// key manager for one: the Key of the certificate is nil.
+func (c *Certificate) NewCAFor(t testing.TB, commonName string, public crypto.PublicKey, opts ...Option) *Certificate {
+	t.Helper()
+	template := caTemplate(t, commonName)
+	for _, opt := range opts {
+		opt(template)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, c.Cert, public, c.Key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &Certificate{Cert: cert, Pem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
 }
 
 // NewLeaf returns a certificate that c signed and that is no CA: the certificate of a

@@ -493,6 +493,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		CacheTTL:     tenantCacheTTL,
 	}
 	c.Events = getEventEmitter(&cfg.Events, cfg.Storage.Type, c.Storage, c.TenantResolver)
+	c.PKI.ConfigureTenantCAs(c.Storage, c.Events, tenantCADefaultOrg(c.Tenancy, c.DefaultOrgId))
 	c.OutboxPurge = getOutboxPurge(evSettings, cfg.Storage.Type)
 	c.Connectivity = getConnectivityTracker(connSettings, cfg.Storage.Type, c.Storage, c.Events)
 	c.TenantConfig = &tenancy.ConfigProvider{Resolver: c.TenantResolver}
@@ -672,6 +673,16 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	return
+}
+
+// tenantCADefaultOrg returns the org that gets a tenant CA without a tenant record: the
+// default org of a manager that runs for one tenant, and none where the tenants are
+// provisioned.
+func tenantCADefaultOrg(mode tenancy.Mode, defaultOrgId string) string {
+	if mode == tenancy.ModeMulti {
+		return ""
+	}
+	return defaultOrgId
 }
 
 // getEventEmitter creates what business code gives its domain events to: the outbox of

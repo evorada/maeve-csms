@@ -41,6 +41,16 @@ type Server struct {
 	// sessionRules refuses a remote start of a token over its energy limit; nil
 	// refuses nothing
 	sessionRules RemoteStartChecker
+	// tenantCAs is asked for the CA of an org when one of its charge stations is
+	// registered with the certificate security profile; nil asks for nothing
+	tenantCAs TenantCARequester
+}
+
+// TenantCARequester has the CA of an org created in the background when the org has
+// none (*pki.AutoProvisioner). RequestTenantCA never blocks and never fails: whether the
+// CA is created says nothing about the request that asked for it.
+type TenantCARequester interface {
+	RequestTenantCA(orgId string)
 }
 
 // RemoteStartChecker applies the session rules of an org to a remote start
@@ -99,6 +109,15 @@ func WithSessionRules(evaluator *sessionrules.Evaluator) ServerOption {
 		if evaluator != nil {
 			s.sessionRules = evaluator
 		}
+	}
+}
+
+// WithTenantCAs sets what creates the CA of an org in the background as soon as one of
+// its charge stations is registered with the certificate security profile. Without it,
+// or with nil (a manager that creates no tenant CAs by itself), nothing is asked for.
+func WithTenantCAs(requester TenantCARequester) ServerOption {
+	return func(s *Server) {
+		s.tenantCAs = requester
 	}
 }
 

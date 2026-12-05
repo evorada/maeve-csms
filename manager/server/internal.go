@@ -55,6 +55,10 @@ type InternalDeps struct {
 	// (a storage engine that keeps no presence ledger) a request for them is answered
 	// with 501.
 	Usage *usage.Service
+	// TenantCAs creates the CA of a tenant in the background when the config that the
+	// platform sends for it asks for certificates by default. Without it none is
+	// created for that.
+	TenantCAs controlplane.TenantCARequester
 }
 
 // NewInternalHandler creates the handler of the internal listener. It serves the
@@ -93,6 +97,7 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 		Commands:     d.Commands,
 		Inventory:    d.Engine,
 		Usage:        d.Usage,
+		TenantCAs:    d.TenantCAs,
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode

@@ -7,13 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/exp/slog"
+	"k8s.io/utils/clock"
 
+	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
+
+// maxCAOrganizationLength is the most characters of the organization in the subject of a
+// certificate (X.520).
+const maxCAOrganizationLength = 64
 
 // maxTenantKeyPrefixLength is the most characters of the prefix of the names of the
 // tenant keys: it leaves half of the name of a key (pki.MaxKeyNameLength) to what tells
@@ -44,6 +56,9 @@ type PKIConfig struct {
 	// AutoProvision says whether a tenant gets its CA as soon as it needs one, or only
 	// when its first certificate is signed.
 	AutoProvision bool `mapstructure:"auto_provision" toml:"auto_provision"`
+	// CAOrganization is the organization (O) in the subject of the certificates of the
+	// tenant CAs. Their subject has no organization when it is empty.
+	CAOrganization string `mapstructure:"ca_organization" toml:"ca_organization"`
 }
 
 // PKI is the key management of the station PKI with its settings.
@@ -65,6 +80,57 @@ type PKI struct {
 	RotateBefore time.Duration
 	// AutoProvision says whether a tenant gets its CA as soon as it needs one.
 	AutoProvision bool
+	// CAOrganization is the organization in the subject of the tenant CAs, or empty.
+	CAOrganization string
+
+	// Provisioner creates, renews and revokes the CAs of the tenants on the storage of
+	// the manager. ConfigurePKI leaves it nil: ConfigureTenantCAs creates it once there
+	// is a storage.
+	Provisioner *pki.TenantCAProvisioner
+	// AutoProvisioner creates the CA of a tenant in the background as soon as the
+	// tenant needs one. It is nil, and does nothing, when auto_provision is off or no
+	// key backend creates keys. Whoever starts the manager runs it (Run).
+	AutoProvisioner *pki.AutoProvisioner
+}
+
+// ConfigureTenantCAs creates what creates the CAs of the tenants (Provisioner and
+// AutoProvisioner) on a storage. defaultOrgId is the org of a manager that runs for one
+// tenant, which needs no tenant record to get its CA; it is empty when every org is a
+// tenant. Nothing is read or written here.
+func (p *PKI) ConfigureTenantCAs(engine store.Engine, emitter events.Emitter, defaultOrgId string) {
+	p.Provisioner = &pki.TenantCAProvisioner{
+		Trust:   engine,
+		Tenants: engine,
+		Keys:    p.Keys,
+		Tx:      engine,
+		Events:  emitter,
+		Clock:   clock.RealClock{},
+		Config: pki.CAConfig{
+			TenantKeyPrefix:      p.TenantKeyPrefix,
+			IntermediateValidity: p.IntermediateValidity,
+			RotateBefore:         p.RotateBefore,
+			CAOrganization:       p.CAOrganization,
+			DefaultOrgId:         defaultOrgId,
+		},
+	}
+	p.AutoProvisioner = nil
+	switch {
+	case !p.AutoProvision:
+	case !p.Keys.CanCreateSigningKeys():
+		slog.Debug("tenant CAs are not created automatically: no key backend that creates signing keys is configured")
+	default:
+		p.AutoProvisioner = pki.NewAutoProvisioner(p.Provisioner)
+	}
+}
+
+// RotateJob returns the job that renews the CAs of the tenants. There is none (false)
+// for a manager that cannot create the key of a tenant CA: the job would have nothing
+// that it could do.
+func (p *PKI) RotateJob() (jobs.Job, bool) {
+	if p == nil || p.Provisioner == nil || !p.Keys.CanCreateSigningKeys() {
+		return jobs.Job{}, false
+	}
+	return p.Provisioner.Job(), true
 }
 
 // ConfigurePKI checks [vault] and [pki] and creates the key management of the station
@@ -111,11 +177,16 @@ func parsePKIConfig(cfg *PKIConfig) (*PKI, error) {
 	if rotateBefore >= validity {
 		return nil, fmt.Errorf("pki rotate_before (%s) must be shorter than intermediate_validity (%s)", cfg.RotateBefore, cfg.IntermediateValidity)
 	}
+	if !utf8.ValidString(cfg.CAOrganization) || utf8.RuneCountInString(cfg.CAOrganization) > maxCAOrganizationLength ||
+		strings.ContainsFunc(cfg.CAOrganization, unicode.IsControl) || strings.TrimSpace(cfg.CAOrganization) != cfg.CAOrganization {
+		return nil, fmt.Errorf("pki ca_organization must be a text of %d characters at most, without control characters and without white space around it", maxCAOrganizationLength)
+	}
 	return &PKI{
 		TenantKeyPrefix:      cfg.TenantKeyPrefix,
 		IntermediateValidity: validity,
 		RotateBefore:         rotateBefore,
 		AutoProvision:        cfg.AutoProvision,
+		CAOrganization:       cfg.CAOrganization,
 	}, nil
 }
 
@@ -155,7 +226,7 @@ func getKeyManager(cfg *PKIConfig, vault *pki.VaultClient) (*pki.MultiKeyManager
 			keys.Create = transit
 		}
 	case pki.SchemeFile:
-		if !devEnvironment() {
+		if !DevEnvironment() {
 			return nil, errors.New(`pki key_backend "file" needs the ENVIRONMENT environment variable to be "dev"`)
 		}
 		if cfg.FileKeyDir == "" {
@@ -179,4 +250,66 @@ func getKeyManager(cfg *PKIConfig, vault *pki.VaultClient) (*pki.MultiKeyManager
 // default credentials of the manager.
 func googleSecret(ctx context.Context, name string) (string, error) {
 	return services.GoogleSecretSource{SecretName: name}.GetData(ctx)
+}
+
+// PKICommands is what the pki commands of the manager work with: the storage and the
+// station PKI on it.
+type PKICommands struct {
+	Storage store.Engine
+	PKI     *PKI
+}
+
+// Close gives the connections of the storage back.
+func (c *PKICommands) Close() {
+	if closer, ok := c.Storage.(interface{ Close() }); ok {
+		closer.Close()
+	}
+}
+
+// ConfigurePKICommands creates what the pki commands of the manager work with, from the
+// configuration of the manager: the storage, the key management and what creates the CAs
+// of the tenants. Nothing else of the manager is created: no listener, no connection to
+// MQTT or NATS, no job.
+//
+// The commands work on the database of the manager as it is: the migrations are never
+// run here, whatever the configuration says. Only the postgres storage keeps a station
+// PKI: the others are refused. The events of the commands are stored in the outbox like
+// those of the manager, which publishes them.
+func ConfigurePKICommands(ctx context.Context, cfg *BaseConfig) (*PKICommands, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.Storage.Type != "postgres" {
+		return nil, fmt.Errorf("the pki commands need the postgres storage: the %s storage keeps no station PKI between two commands", cfg.Storage.Type)
+	}
+	settings, err := ConfigurePKI(cfg)
+	if err != nil {
+		return nil, err
+	}
+	tenantCacheTTL, err := time.ParseDuration(cfg.Tenancy.CacheTTL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse tenancy cache ttl: %s", err)
+	}
+
+	storage := cfg.Storage
+	postgresStorage := *cfg.Storage.PostgresStorage
+	postgresStorage.RunMigrations = false
+	storage.PostgresStorage = &postgresStorage
+	engine, err := getStorage(ctx, &storage, &cfg.MessageLog)
+	if err != nil {
+		return nil, err
+	}
+
+	mode := tenancy.Mode(cfg.Tenancy.Mode)
+	resolver := &tenancy.Resolver{
+		Mode:         mode,
+		Tenants:      engine,
+		Stations:     engine,
+		DefaultOrgId: cfg.Tenancy.DefaultOrgId,
+		Clock:        clock.RealClock{},
+		CacheTTL:     tenantCacheTTL,
+	}
+	settings.ConfigureTenantCAs(engine, getEventEmitter(&cfg.Events, cfg.Storage.Type, engine, resolver),
+		tenantCADefaultOrg(mode, cfg.Tenancy.DefaultOrgId))
+	return &PKICommands{Storage: engine, PKI: settings}, nil
 }

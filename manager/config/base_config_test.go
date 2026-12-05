@@ -224,6 +224,7 @@ func TestParseConfig(t *testing.T) {
 			IntermediateValidity: "26280h",
 			RotateBefore:         "2160h",
 			AutoProvision:        false,
+			CAOrganization:       "Example Charging",
 		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{

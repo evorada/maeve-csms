@@ -83,6 +83,7 @@ func TestPKIDefaults(t *testing.T) {
 		IntermediateValidity: "43800h",
 		RotateBefore:         "4380h",
 		AutoProvision:        true,
+		CAOrganization:       "",
 	}, config.DefaultConfig.PKI)
 }
 
@@ -114,6 +115,7 @@ func TestConfigurePKIWithoutVault(t *testing.T) {
 		assert.Equal(t, 5*365*24*time.Hour, settings.IntermediateValidity)
 		assert.Equal(t, 4380*time.Hour, settings.RotateBefore)
 		assert.True(t, settings.AutoProvision)
+		assert.Empty(t, settings.CAOrganization)
 	}
 
 	t.Run("the key management alone", func(t *testing.T) {
@@ -620,4 +622,128 @@ func TestConfigurePKISettings(t *testing.T) {
 		// what is left of the name of a key holds the id of a tenant and a generation
 		assert.NoError(t, pki.ValidateKeyName(prefix+"0190c1f4-7c2e-7d3a-9f55-3b1c8e5a2d10-g4294967295"))
 	})
+}
+
+func TestConfigurePKICAOrganization(t *testing.T) {
+	settings, err := config.ConfigurePKI(newPKIConfig(t, "[pki]\nca_organization = \"Example Charging GmbH & Co. KG\"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "Example Charging GmbH & Co. KG", settings.CAOrganization)
+
+	for name, organization := range map[string]string{
+		"too long":             strings.Repeat("x", 65),
+		"a control character":  "Example\tCharging",
+		"white space around":   " Example Charging",
+		"a line break":         "Example\nCharging",
+		"white space only":     " ",
+		"trailing white space": "Example Charging ",
+	} {
+		settings, err := config.ConfigurePKI(newPKIConfig(t, "[pki]\nca_organization = "+strconv.Quote(organization)+"\n"))
+		require.Error(t, err, name)
+		assert.ErrorContains(t, err, "pki ca_organization must be a text of 64 characters at most", name)
+		assert.Nil(t, settings, name)
+	}
+}
+
+// The manager has what creates the CAs of the tenants. Without a key backend that creates
+// keys nothing of it runs: no creation in the background and no job.
+func TestConfigureTenantCAs(t *testing.T) {
+	fileSection := func(t *testing.T) string {
+		return "[pki]\nkey_backend = \"file\"\nfile_key_dir = " + strconv.Quote(t.TempDir()) + "\n"
+	}
+	configure := func(t *testing.T, toml string) *config.Config {
+		t.Helper()
+		cfg := newTestConfig(t)
+		cfg.ContractCertValidator.Ocsp.RootCertProvider.File.FileNames = []string{"testdata/root_ca.pem"}
+		require.NoError(t, cfg.Load(strings.NewReader(toml)))
+		settings, err := config.Configure(context.TODO(), cfg)
+		require.NoError(t, err)
+		return settings
+	}
+
+	t.Run("without a key backend", func(t *testing.T) {
+		settings := configure(t, "")
+		require.NotNil(t, settings.PKI.Provisioner)
+		assert.Equal(t, pki.CAConfig{
+			TenantKeyPrefix:      "station-tenant-",
+			IntermediateValidity: 43800 * time.Hour,
+			RotateBefore:         4380 * time.Hour,
+			DefaultOrgId:         settings.DefaultOrgId,
+		}, settings.PKI.Provisioner.Config)
+		assert.NotEmpty(t, settings.DefaultOrgId)
+		assert.Nil(t, settings.PKI.AutoProvisioner)
+		_, ok := settings.PKI.RotateJob()
+		assert.False(t, ok)
+
+		// asked all the same, the provisioner says what is missing
+		created, err := settings.PKI.Provisioner.RotateDue(context.Background())
+		require.NoError(t, err)
+		assert.Zero(t, created)
+		_, err = settings.PKI.Provisioner.EnsureTenantIntermediate(context.Background(), settings.DefaultOrgId)
+		require.ErrorIs(t, err, pki.ErrNoIssuingCA)
+	})
+
+	t.Run("with a key backend", func(t *testing.T) {
+		settings := configure(t, fileSection(t)+"ca_organization = \"Example Charging\"\nintermediate_validity = \"17520h\"\nrotate_before = \"720h\"\n")
+		assert.Equal(t, pki.CAConfig{
+			TenantKeyPrefix:      "station-tenant-",
+			IntermediateValidity: 17520 * time.Hour,
+			RotateBefore:         720 * time.Hour,
+			CAOrganization:       "Example Charging",
+			DefaultOrgId:         settings.DefaultOrgId,
+		}, settings.PKI.Provisioner.Config)
+		assert.NotNil(t, settings.PKI.AutoProvisioner)
+		job, ok := settings.PKI.RotateJob()
+		require.True(t, ok)
+		assert.Equal(t, "pki-rotate", job.Name)
+		assert.Equal(t, time.Hour, job.Interval)
+		// there is no issuing CA yet: the job has nothing to do
+		require.NoError(t, job.Run(context.Background()))
+	})
+
+	t.Run("with a key backend and without automatic creation", func(t *testing.T) {
+		settings := configure(t, fileSection(t)+"auto_provision = false\n")
+		assert.Nil(t, settings.PKI.AutoProvisioner)
+		// a nil one is asked like every other, and does nothing
+		settings.PKI.AutoProvisioner.RequestTenantCA(settings.DefaultOrgId)
+		_, ok := settings.PKI.RotateJob()
+		assert.True(t, ok, "the CAs that exist are renewed all the same")
+	})
+
+	t.Run("where the tenants are provisioned every org must be a tenant", func(t *testing.T) {
+		settings := configure(t, multiTenantConfig)
+		assert.Empty(t, settings.PKI.Provisioner.Config.DefaultOrgId)
+	})
+
+	t.Run("no manager", func(t *testing.T) {
+		var none *config.PKI
+		_, ok := none.RotateJob()
+		assert.False(t, ok)
+		keysOnly, err := config.ConfigurePKI(newPKIConfig(t, ""))
+		require.NoError(t, err)
+		_, ok = keysOnly.RotateJob()
+		assert.False(t, ok)
+	})
+}
+
+// The pki commands work on a database: what they would write to another storage is gone
+// when the command ends, or cannot be written at all.
+func TestConfigurePKICommandsNeedsPostgres(t *testing.T) {
+	cfg := newTestConfig(t)
+	commands, err := config.ConfigurePKICommands(context.Background(), cfg)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the pki commands need the postgres storage: the in_memory storage")
+	assert.Nil(t, commands)
+
+	cfg.Storage.Type = "firestore"
+	cfg.Storage.FirestoreStorage = &config.FirestoreStorageConfig{ProjectId: "test-project-id"}
+	commands, err = config.ConfigurePKICommands(context.Background(), cfg)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the firestore storage")
+	assert.Nil(t, commands)
+
+	// a configuration that the manager refuses is refused here too
+	cfg = newTestConfig(t)
+	cfg.Storage.Type = "postgres"
+	_, err = config.ConfigurePKICommands(context.Background(), cfg)
+	require.Error(t, err)
 }

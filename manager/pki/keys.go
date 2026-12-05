@@ -139,6 +139,13 @@ func (m *MultiKeyManager) CreateSigningKey(ctx context.Context, name string) (st
 	return keyRef, nil
 }
 
+// CanCreateSigningKeys reports whether a key backend that creates keys is configured:
+// CreateSigningKey fails with ErrKeyBackendUnavailable without one. What needs new keys
+// (the CAs of the tenants) asks first, and does nothing where there is none.
+func (m *MultiKeyManager) CanCreateSigningKeys() bool {
+	return m != nil && m.Create != nil
+}
+
 // schemePattern is the scheme of a URI.
 var schemePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 

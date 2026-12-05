@@ -444,3 +444,26 @@ type SessionRuleTriggeredData struct {
 	LimitS        *int64     `json:"limit_s,omitempty"`        // time limits
 	OccurredAt    time.Time  `json:"occurred_at"`
 }
+
+// PkiIntermediateRotatedData is the payload of pki.intermediate_rotated: an org got a new
+// signing intermediate of its station CA, which signs the certificates of its charge
+// stations from now on. It is the first one of the org or the next generation, after a
+// rotation or a revocation. It is emitted in the org of the CA, in the database
+// transaction that stores the intermediate.
+//
+// AnchorId is the id of the intermediate as a trust anchor of the org, Generation counts
+// the intermediates of the org (1, 2, ...), FingerprintSHA256 is the SHA-256 of the
+// certificate in lowercase hex and NotAfter the end of its validity. Reason says why:
+// "created" (the first one), "expiring" (the one before expires soon), "issuing_ca_changed"
+// (the platform has a new issuing CA), "revoked" (the one before was revoked), "manual",
+// or the text that an operator gave. The certificate is not in the event: the trust
+// anchors of the org have it. The intermediate that signed before stays a trust anchor
+// until it expires, unless it was revoked.
+type PkiIntermediateRotatedData struct {
+	OrgId             string    `json:"org_id"`
+	AnchorId          string    `json:"anchor_id"`
+	Generation        int       `json:"generation"`
+	FingerprintSHA256 string    `json:"fingerprint_sha256"`
+	NotAfter          time.Time `json:"not_after"`
+	Reason            string    `json:"reason"`
+}

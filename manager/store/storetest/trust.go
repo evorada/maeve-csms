@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -555,6 +556,7 @@ func TestTrustStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		revokedAt := trustDay
 		reason := "compromised"
 		keyRef := "vault-transit://transit/key?version=1"
+		//#nosec G101 - no key: a few bytes between the markers of one, which a store must refuse
 		key := "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----\n"
 
 		for name, tc := range map[string]struct {
@@ -684,6 +686,172 @@ func TestTrustStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 
 		// each org has its own
 		assert.Equal(t, other.Id, signingId(t, s, orgB))
+	})
+
+	t.Run("a new intermediate becomes the signing one of its org in one step", func(t *testing.T) {
+		s := newStore(t)
+		p := newTrustPKI(t, s)
+		other := p.addIntermediate(t, s, orgB, 1)
+		require.NoError(t, s.SetSigningIntermediate(ctx, orgB, other.Id))
+
+		cert, first := p.newIntermediate(t, orgA, 1)
+		require.NoError(t, s.AddSigningIntermediate(ctx, first))
+		assertUUIDv7(t, first.Id)
+		assert.True(t, first.Signing)
+		assert.Equal(t, store.CertificateFingerprint(cert.Cert), first.FingerprintSHA256)
+		assert.False(t, first.CreatedAt.IsZero())
+		assert.Equal(t, first, getAnchor(t, s, orgA, first.Id))
+		assert.Equal(t, first.Id, signingId(t, s, orgA))
+
+		// the next generation takes over: the one that was signing stays an anchor
+		_, second := p.newIntermediate(t, orgA, 2)
+		second.Id = testAssetId(2)
+		require.NoError(t, s.AddSigningIntermediate(ctx, second))
+		assert.Equal(t, testAssetId(2), signingId(t, s, orgA))
+		assert.False(t, getAnchor(t, s, orgA, first.Id).Signing, "the one that was signing is not any more")
+		assert.Nil(t, getAnchor(t, s, orgA, first.Id).RevokedAt)
+		assert.Len(t, listAnchors(t, s, orgA), 2)
+
+		// what is refused stores nothing and leaves the signing one as it is
+		_, sameGeneration := p.newIntermediate(t, orgA, 2)
+		*sameGeneration.KeyRef += "0"
+		require.ErrorIs(t, s.AddSigningIntermediate(ctx, sameGeneration), store.ErrAlreadyExists)
+
+		_, sameKey := p.newIntermediate(t, orgA, 3)
+		sameKey.KeyRef = second.KeyRef
+		require.ErrorIs(t, s.AddSigningIntermediate(ctx, sameKey), store.ErrAlreadyExists)
+
+		_, unknownIssuer := p.newIntermediate(t, orgA, 3)
+		unknownId := testAssetId(404)
+		unknownIssuer.IssuingCAId = &unknownId
+		require.ErrorIs(t, s.AddSigningIntermediate(ctx, unknownIssuer), store.ErrNotFound)
+
+		otherIssuing, otherCA := newIssuingCA(t, pkitest.NewRoot(t, "Another Root"), "other")
+		require.NoError(t, s.AddPlatformIssuingCA(ctx, otherCA))
+		_, wrongIssuer := p.newIntermediate(t, orgA, 3)
+		wrongIssuer.IssuingCAId = &otherCA.Id
+		err := s.AddSigningIntermediate(ctx, wrongIssuer)
+		require.Error(t, err)
+		requireTrustError(t, err, "issuingCaId")
+
+		err = s.AddSigningIntermediate(ctx, uploadedAnchor(orgA, "Site", pkitest.NewRoot(t, "Site CA")))
+		require.Error(t, err)
+		requireTrustError(t, err, "kind")
+
+		_, noKey := p.newIntermediate(t, orgA, 3)
+		noKey.KeyRef = nil
+		err = s.AddSigningIntermediate(ctx, noKey)
+		require.Error(t, err)
+		requireTrustError(t, err, "keyRef")
+
+		// under an issuing CA that was revoked
+		revokedCert := otherIssuing.NewCA(t, "Tenant CA a1 G3")
+		revokedKeyRef := "vault-transit://transit/tenant-" + orgA + "-g3?version=1"
+		underRevoked := &store.TrustAnchor{
+			OrgId: orgA, Kind: store.TrustAnchorPlatformIntermediate, CertificatePem: revokedCert.Pem,
+			KeyRef: &revokedKeyRef, IssuingCAId: &otherCA.Id, Generation: 3,
+		}
+		_, err = s.RevokePlatformIssuingCA(ctx, otherCA.Id, trustDay)
+		require.NoError(t, err)
+		require.ErrorIs(t, s.AddSigningIntermediate(ctx, underRevoked), store.ErrInvalidState)
+
+		assert.Equal(t, testAssetId(2), signingId(t, s, orgA))
+		assert.Len(t, listAnchors(t, s, orgA), 2)
+
+		// after a revocation the org has none that signs until the next one is added
+		done, err := s.RevokeTrustAnchor(ctx, orgA, testAssetId(2), "compromised", trustDay)
+		require.NoError(t, err)
+		require.True(t, done)
+		assert.Empty(t, signingId(t, s, orgA))
+		_, third := p.newIntermediate(t, orgA, 3)
+		require.NoError(t, s.AddSigningIntermediate(ctx, third))
+		assert.Equal(t, third.Id, signingId(t, s, orgA))
+
+		// each org has its own
+		assert.Equal(t, other.Id, signingId(t, s, orgB))
+	})
+
+	t.Run("the orgs whose intermediates do not sign are listed by org id", func(t *testing.T) {
+		s := newStore(t)
+		p := newTrustPKI(t, s)
+
+		page := func(limit int, cursor string) ([]string, string) {
+			t.Helper()
+			orgIds, next, err := s.ListOrgsWithoutSigningIntermediate(ctx, store.PageRequest{Limit: limit, Cursor: cursor})
+			require.NoError(t, err)
+			require.NotNil(t, orgIds, "the orgs are a list, also when there are none")
+			return orgIds, next
+		}
+		orgIds, next := page(0, "")
+		assert.Empty(t, orgIds)
+		assert.Empty(t, next)
+
+		signing := func(orgId string, generation int) *store.TrustAnchor {
+			_, anchor := p.newIntermediate(t, orgId, generation)
+			require.NoError(t, s.AddSigningIntermediate(ctx, anchor))
+			return anchor
+		}
+		revoke := func(anchor *store.TrustAnchor) {
+			done, err := s.RevokeTrustAnchor(ctx, anchor.OrgId, anchor.Id, "compromised", trustDay)
+			require.NoError(t, err)
+			require.True(t, done)
+		}
+		// an org with a signing intermediate
+		signing(orgA, 1)
+		// the signing one was revoked and not replaced; an anchor that the org uploaded
+		// does not sign
+		revoke(signing(orgB, 1))
+		require.NoError(t, s.AddTrustAnchor(ctx, uploadedAnchor(orgB, "Site", pkitest.NewRoot(t, "Site CA"))))
+		// an intermediate that was never made the signing one
+		p.addIntermediate(t, s, orgC, 1)
+		// the org of the rows without a tenant, whose id is the nil UUID
+		revoke(signing(store.LegacyOrgId, 1))
+		// uploaded anchors only: the org never had an intermediate
+		require.NoError(t, s.AddTrustAnchor(ctx, uploadedAnchor(testAssetId(900), "Site", pkitest.NewRoot(t, "Other Site CA"))))
+		// a revoked generation that was replaced
+		revoke(signing(testAssetId(901), 1))
+		signing(testAssetId(901), 2)
+		// two revoked generations and none that signs: the org is listed once
+		revoke(signing(testAssetId(902), 1))
+		revoke(signing(testAssetId(902), 2))
+
+		want := []string{store.LegacyOrgId, testAssetId(902), orgB, orgC}
+		slices.Sort(want)
+		require.Equal(t, store.LegacyOrgId, want[0])
+		orgIds, next = page(0, "")
+		assert.Equal(t, want, orgIds)
+		assert.Empty(t, next)
+
+		// in pages
+		var all []string
+		cursor := ""
+		for range 4 {
+			orgIds, next = page(2, cursor)
+			assert.LessOrEqual(t, len(orgIds), 2)
+			all = append(all, orgIds...)
+			if cursor = next; cursor == "" {
+				break
+			}
+		}
+		assert.Equal(t, want, all)
+		orgIds, next = page(1, "")
+		assert.Equal(t, want[:1], orgIds)
+		require.NotEmpty(t, next)
+		orgIds, _ = page(1, next)
+		assert.Equal(t, want[1:2], orgIds)
+		// a page that ends with the last one has no next page
+		orgIds, next = page(4, "")
+		assert.Len(t, orgIds, 4)
+		assert.Empty(t, next)
+
+		// an org leaves the list when it gets an intermediate that signs
+		signing(orgB, 2)
+		orgIds, _ = page(0, "")
+		assert.NotContains(t, orgIds, orgB)
+		assert.Len(t, orgIds, 3)
+
+		_, _, err := s.ListOrgsWithoutSigningIntermediate(ctx, store.PageRequest{Cursor: "not a cursor"})
+		require.ErrorIs(t, err, store.ErrInvalidCursor)
 	})
 
 	t.Run("an anchor is revoked once", func(t *testing.T) {
