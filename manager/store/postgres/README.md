@@ -252,6 +252,12 @@ does not block the writes and the reads of the log), and the prune detaches the 
 partitions by hand: a table of a day that is not a partition stops the creation of that
 day with an error until it is dropped or attached again.
 
+The status history, `connector_status_history`, is not partitioned: it gets a row for each
+change of a status or of a connection, far fewer than the message log gets frames. The
+daily job `status-history-prune` deletes the rows older than the retention with a plain
+`DELETE` that uses the index on `effective_at`; see
+[the configuration](../../config/README.md#the-status-history).
+
 For large deployments, consider partitioning the `transactions` table by date as well:
 
 ```sql

@@ -260,6 +260,10 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	if settings.MessageLog != nil {
 		jobList = append(jobList, settings.MessageLog.Job())
 	}
+	// the entries of the status history that are older than its retention
+	if settings.StatusHistory != nil {
+		jobList = append(jobList, settings.StatusHistory.Job())
+	}
 	return jobList
 }
 

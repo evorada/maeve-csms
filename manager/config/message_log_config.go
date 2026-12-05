@@ -11,7 +11,6 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/store"
-	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 )
 
@@ -72,11 +71,10 @@ func parseMessageLogConfig(cfg *MessageLogConfig) (msglog.RecorderConfig, error)
 }
 
 // getMessageLogRecorder creates what records the OCPP frames in the message log, under
-// the org that owns the charge station of a frame when it is seen: the org that the API
-// reads the log of the station under (the scoper), kept for a few minutes for each
-// station. It is nil when the recording is disabled, and with Firestore storage, which
-// has no message log.
-func getMessageLogRecorder(settings msglog.RecorderConfig, storageType string, engine store.Engine, scoper *tenancy.Scoper) *msglog.Recorder {
+// the org that owns the charge station of a frame when it is seen (orgs, see
+// getStationOrgs). It is nil when the recording is disabled, and with Firestore storage,
+// which has no message log.
+func getMessageLogRecorder(settings msglog.RecorderConfig, storageType string, engine store.Engine, orgs msglog.OrgResolver) *msglog.Recorder {
 	if !settings.Enabled {
 		slog.Info("the message log is disabled: the OCPP frames are not recorded")
 		return nil
@@ -85,8 +83,6 @@ func getMessageLogRecorder(settings msglog.RecorderConfig, storageType string, e
 		slog.Warn("the OCPP frames are not recorded: the firestore storage does not implement the message log")
 		return nil
 	}
-	orgs := msglog.NewCachingOrgResolver(msglog.StationOrgResolver{Stations: scoper}, clock.RealClock{},
-		msglog.DefaultOrgCacheTTL, msglog.DefaultOrgCacheSize)
 	return msglog.NewRecorder(settings, engine, orgs, clock.RealClock{})
 }
 

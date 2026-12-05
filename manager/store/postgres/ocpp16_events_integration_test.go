@@ -15,6 +15,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	clockTest "k8s.io/utils/clock/testing"
@@ -39,8 +40,10 @@ func ocpp16EventsFixture() *eventstest.Fixture {
 }
 
 func ocpp16EventHandlers(fixture *eventstest.Fixture) (ocpp16.StatusNotificationHandler, ocpp16.StartTransactionHandler, ocpp16.MeterValuesHandler, ocpp16.StopTransactionHandler) {
-	status := ocpp16.StatusNotificationHandler{
-		Clock: clockTest.NewFakePassiveClock(ocpp16CsmsTime), StatusStore: testStore, Tx: fixture.Tx, Events: fixture.Events,
+	statusHandler := ocpp16.StatusNotificationHandler{
+		Recorder: &status.Recorder{
+			Status: testStore, Clock: clockTest.NewFakePassiveClock(ocpp16CsmsTime), Events: fixture.Events, Tx: fixture.Tx,
+		},
 	}
 	start := ocpp16StartHandler()
 	start.Tx, start.Events = fixture.Tx, fixture.Events
@@ -49,7 +52,7 @@ func ocpp16EventHandlers(fixture *eventstest.Fixture) (ocpp16.StatusNotification
 	}
 	stop := ocpp16StopHandler()
 	stop.Tx, stop.Events = fixture.Tx, fixture.Events
-	return status, start, meterValues, stop
+	return statusHandler, start, meterValues, stop
 }
 
 func TestOcpp16Events_Session(t *testing.T) {

@@ -193,6 +193,8 @@ paths:
     $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages'
   /cs/{csId}/messages/{messageId}:
     $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages~1{messageId}'
+  /cs/{csId}/status-history:
+    $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1status-history'
 components:
   securitySchemes:
     bearerAuth:
@@ -538,3 +540,13 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/MessageLogPage'
     MessageExchange:
       $ref: 'schemas/schemas.yaml#/components/schemas/MessageExchange'
+    StatusHistoryKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/StatusHistoryKind'
+    StatusHistoryEntry:
+      $ref: 'schemas/schemas.yaml#/components/schemas/StatusHistoryEntry'
+    StatusHistoryPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/StatusHistoryPage'
+    AvailabilityReport:
+      $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReport'
+    AvailabilityReports:
+      $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReports'

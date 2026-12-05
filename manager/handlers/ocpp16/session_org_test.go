@@ -13,6 +13,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	handlers "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -52,7 +53,9 @@ func newSessionOrgFixture(t *testing.T) *sessionOrgFixture {
 	return &sessionOrgFixture{
 		engine: engine,
 		events: domainEvents,
-		status: handlers.StatusNotificationHandler{Clock: clk, StatusStore: engine, Tx: domainEvents.Tx, Events: domainEvents.Events},
+		status: handlers.StatusNotificationHandler{
+			Recorder: &status.Recorder{Status: engine, Clock: clk, Events: domainEvents.Events, Tx: domainEvents.Tx},
+		},
 		start: handlers.StartTransactionHandler{
 			Clock: clk, TokenStore: engine, OrgResolver: orgs, TransactionStore: engine, ReservationStore: engine,
 			Tx: domainEvents.Tx, Events: domainEvents.Events,

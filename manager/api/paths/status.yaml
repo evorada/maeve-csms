@@ -101,3 +101,125 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /cs/{csId}/status-history:
+    get:
+      summary: List the status history of a charge station
+      description: |
+        Lists the changes in the history of the charge station, the newest first, one page
+        at a time: every status, error code or vendor error code that a connector reported
+        and that differs from the one before (`kind` `connector`; connector 0 is the charge
+        station as a whole), and every connection of the charge station that opened or
+        closed (`kind` `connectivity`, with the status `Connected` or `Disconnected`).
+        `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+
+        Without `from` and `to` the changes of the last 7 days are listed; `from` alone
+        starts the period there and ends it now, `to` alone ends a period of 7 days. A
+        period is at most 366 days.
+
+        The history starts with the first change of a connector that the manager recorded,
+        is kept for a limited time, and holds the changes that were recorded while the
+        charge station belonged to the organisation that owns it now.
+      operationId: listStatusHistory
+      x-permission: cpms.station.read
+      parameters:
+      - name: csId
+        in: path
+        description: The charge station identifier
+        required: true
+        schema:
+          type: string
+          maxLength: 80
+      - name: kind
+        in: query
+        description: Only the statuses of the connectors (`connector`) or only the connections of the charge station (`connectivity`)
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/StatusHistoryKind'
+      - name: evseId
+        in: query
+        description: Only the changes of this EVSE; 0 for an OCPP 1.6 charge station and for the charge station as a whole
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      - name: connectorId
+        in: query
+        description: Only the changes of the connectors with this id; 0 is the charge station as a whole, which the connections are about too
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      - name: from
+        in: query
+        description: Only changes at this time or later
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: Only changes before this time
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: limit
+        in: query
+        description: Maximum number of changes to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 200
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of the status history of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/StatusHistoryPage'
+        '400':
+          description: A parameter has a value that it cannot have, the period is longer than 366 days, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a status history
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

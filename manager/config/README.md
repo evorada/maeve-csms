@@ -92,6 +92,7 @@ Configuration is defined in TOML.
 | message_log   | retention_days              | int    | How many days of the OCPP message log are kept besides today, e.g. `90` (the default). At least 1. The hourly job `message-log-maintenance` drops the older days. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | precreate_days              | int    | How many days after today get their partition of the message log ahead of time, e.g. `3` (the default). At least 1 |
 | message_log   | memory_capacity             | int    | How many messages the in-memory storage keeps (the newest), e.g. `10000` (the default). At least 1 |
+| status_history | retention_days              | int    | How many days of the history of the statuses of the connectors and of the connections of the charge stations are kept, e.g. `400` (the default). At least 1. The daily job `status-history-prune` deletes the older entries. See [the status history](#the-status-history). Not with Firestore storage |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -379,8 +380,10 @@ The manager runs its periodic work as named jobs: `sync-settings`, `sync-certifi
 and `sync-triggers` (send what is pending to the charge stations, every `sync_interval`),
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
 (when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
-`cdr-sweep` (these four not with Firestore storage), and `message-log-maintenance` (every
-hour, not with Firestore storage, see [the message log](#the-message-log)). A job runs
+`cdr-sweep` (these four not with Firestore storage), `message-log-maintenance` (every
+hour, not with Firestore storage, see [the message log](#the-message-log)), and
+`status-history-prune` (every 24 hours, not with Firestore storage, see
+[the status history](#the-status-history)). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -545,6 +548,83 @@ flush_interval = "250ms"
 retention_days = 90
 precreate_days = 3
 memory_capacity = 10000
+```
+
+#### The status history
+
+The status history is where the changes of the statuses of the connectors and of the
+connections of the charge stations are kept, by org and station. The current status of a
+connector says what it is now; the history says what it was, and for how long.
+
+An entry is written:
+
+* when a connector reports a status (OCPP 1.6 `StatusNotification`) that differs from the
+  one before in its status, its error code or its vendor error code. A report that repeats
+  the status of the connector updates the current status and writes no entry. The entry
+  is written in the transaction that stores the current status and the
+  `connector.status_changed` event, so the three never differ. Connector 0 is the charge
+  station as a whole;
+* when a charge station connects or its connection ends, with the status `Connected` or
+  `Disconnected`, in the transaction of the change and of its event
+  (`station.connected`, `station.disconnected`). An event of the gateway that changes
+  nothing (the late event of an older connection, a sign of life) writes no entry. A
+  station that is found stale gets a `Disconnected` entry at the time of the sweep.
+
+Each entry has the time at which the manager recorded it and the time from which it holds:
+for a connector the time that the station gave, when it is at most 24 hours before and at
+most 5 minutes after the time of the manager, else the time of the manager (a station
+whose clock is wrong would otherwise put its statuses in another day); for a connection
+the time that the gateway gave. The time that the station gave is kept beside it as it
+was.
+
+The org of an entry is the one that owns the charge station when the entry is written,
+and the entry stays with that org: after a station moved to another org, the new org reads
+the entries that were written since. The org is looked up once and then kept for 5 minutes
+for each station, as for [the message log](#the-message-log). The entries of a station
+that is not registered yet are kept under the org that it would belong to; without such an
+org nothing is written, and the status of the connector is stored all the same.
+
+The history is read with `GET /api/v0/cs/{csId}/status-history`: the newest first, one
+page at a time, with the filters `kind` (`connector` or `connectivity`), `evseId`,
+`connectorId`, `from` and `to`. Without a period it is the last 7 days; a period is at
+most 366 days.
+
+`GET /api/v0/cs/{csId}/availability` answers for how long each connector was in each
+status in a period (the last 30 days without one, at most 366 days), in whole seconds:
+
+* `offlineSeconds`: the charge station was not connected;
+* `statusSeconds`: the time in each status while the station was connected. While the
+  station as a whole (connector 0) is `Unavailable` or `Faulted`, that is the status of
+  each of its connectors;
+* `unknownSeconds`: the time before the first entry of the connector;
+* `availabilityPct`: the time in which the connector could be used or was in use
+  (`Available`, `Preparing`, `Charging`, `SuspendedEV`, `SuspendedEVSE`, `Finishing`,
+  `Reserved`, `Occupied`) as a percentage of the time that is known;
+* `occupancyPct`: the time in which it was in use (the same without `Available` and
+  `Reserved`) as a percentage of the time that is known and in which the station was
+  connected.
+
+A percentage is `null` when there is no time to take it of. A period that reaches beyond
+now ends now. Without `connectorId` the answer has a report for each connector that has
+a current status, except connector 0.
+
+Both operations need the permission `cpms.station.read`, and answer 501 with Firestore
+storage, which has no status history: there the statuses of the connectors are stored and
+nothing else.
+
+The history starts with the first change after the manager was upgraded: a connector
+that has not changed its status since then has no entry, and its time is unknown. The
+OCPP 2.0.1 status notifications are not in the history yet.
+
+With PostgreSQL storage it is the table `connector_status_history`, which is not
+partitioned. Once a day, on one instance of the manager, the job `status-history-prune`
+deletes the entries that hold from a time more than `retention_days` days ago. It first
+runs 24 hours after an instance took the job. With a connector that keeps one status for
+longer than the retention, its last entry is deleted and that time becomes unknown.
+
+```toml
+[status_history]
+retention_days = 400
 ```
 
 ### Contract certificate validator

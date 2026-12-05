@@ -69,23 +69,10 @@ func (s *Server) ListChargeStationMessages(w http.ResponseWriter, r *http.Reques
 	}
 
 	// the period: the last 24 hours, or 24 hours up to `to`, or from `from` until now
-	query.To = s.clock.Now()
-	if params.To != nil {
-		query.To = *params.To
-	}
-	query.From = query.To.Add(-defaultMessageLogPeriod)
-	if params.From != nil {
-		query.From = *params.From
-	}
-	switch {
-	case params.To == nil && !query.From.Before(query.To):
-		// from a time that is still to come: the shortest period, which holds nothing yet
-		query.To = query.From.Add(time.Microsecond)
-	case !query.From.Before(query.To):
-		_ = render.Render(w, r, ErrInvalidRequest(errors.New("to must be after from")))
-		return
-	case query.To.Sub(query.From) > maxMessageLogPeriod:
-		_ = render.Render(w, r, ErrInvalidRequest(errors.New("the period from from to to must not be longer than 31 days")))
+	var err error
+	query.From, query.To, err = s.listPeriod(params.From, params.To, defaultMessageLogPeriod, maxMessageLogPeriod)
+	if err != nil {
+		_ = render.Render(w, r, ErrInvalidRequest(err))
 		return
 	}
 	if params.Limit != nil {

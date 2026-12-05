@@ -30,6 +30,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/firestore"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
@@ -157,6 +158,13 @@ type Config struct {
 	// starts the manager runs it and closes it. It is nil when the recording is disabled
 	// and with Firestore storage.
 	MessageLogRecorder *msglog.Recorder
+	// StatusRecorder stores the statuses that the connectors report, emits their events
+	// and keeps the history of the statuses and of the connections of the stations (no
+	// history with Firestore storage).
+	StatusRecorder *status.Recorder
+	// StatusHistory removes the entries of the status history that are older than its
+	// retention. It is nil with Firestore storage, which has no status history.
+	StatusHistory *status.Retention
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -379,6 +387,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	err = parseStatusHistoryConfig(&cfg.StatusHistory)
+	if err != nil {
+		return nil, err
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -456,6 +469,16 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		Counter: c.Storage,
 		Mode:    c.Tenancy,
 	}
+	// what is recorded about a charge station (the frames of the message log, the status
+	// history) is stored under the org that owns the station when it is recorded
+	stationOrgs := getStationOrgs(c.TenantScoper)
+	// a status that a connector reports is stored with its history and its event, and so
+	// is every change of the connectivity of a station
+	c.StatusRecorder = getStatusRecorder(cfg.Storage.Type, c.Storage, c.Events, stationOrgs)
+	if c.Connectivity != nil {
+		c.Connectivity.History = c.StatusRecorder
+	}
+	c.StatusHistory = getStatusHistoryRetention(&cfg.StatusHistory, cfg.Storage.Type, c.Storage)
 
 	c.ContractCertValidationService, err = getContractCertValidator(&cfg.ContractCertValidator, httpClient)
 	if err != nil {
@@ -508,7 +531,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// is sent goes through the one emitter, which is wrapped here before anything gets it
 	// (the routers for their answers, the call makers, the sync jobs, OCPI, the command
 	// queue), and what is received through the routers, which are wrapped below
-	c.MessageLogRecorder = getMessageLogRecorder(recorderSettings, cfg.Storage.Type, c.Storage, c.TenantScoper)
+	c.MessageLogRecorder = getMessageLogRecorder(recorderSettings, cfg.Storage.Type, c.Storage, stationOrgs)
 	observers := frameObservers(c.MessageLogRecorder)
 	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, observers...)
 
@@ -572,7 +595,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			tariffSelector,
 			analyzer,
 			c.Sessions,
-			c.SessionRules)
+			c.SessionRules,
+			c.StatusRecorder)
 		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, observers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {

@@ -72,6 +72,9 @@ retention_days = 30
 precreate_days = 5
 memory_capacity = 2000
 
+[status_history]
+retention_days = 120
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	handlers "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	clockTest "k8s.io/utils/clock/testing"
@@ -45,7 +46,7 @@ func newStatusNotificationFixture() *statusNotificationFixture {
 		engine: engine,
 		events: domainEvents,
 		handler: handlers.StatusNotificationHandler{
-			Clock: clk, StatusStore: engine, Tx: domainEvents.Tx, Events: domainEvents.Events,
+			Recorder: &status.Recorder{Status: engine, Clock: clk, Events: domainEvents.Events, Tx: domainEvents.Tx},
 		},
 	}
 }
@@ -158,7 +159,7 @@ func (unlistableStatusStore) ListConnectorStatuses(context.Context, string) ([]*
 // refuse the notification.
 func TestStatusIsStoredWhenThePreviousStatusCannotBeRead(t *testing.T) {
 	f := newStatusNotificationFixture()
-	f.handler.StatusStore = unlistableStatusStore{StatusStore: f.engine}
+	f.handler.Recorder.Status = unlistableStatusStore{StatusStore: f.engine}
 
 	f.notify(t, statusNotification(1, types.StatusNotificationJsonStatusAvailable, types.StatusNotificationJsonErrorCodeNoError))
 

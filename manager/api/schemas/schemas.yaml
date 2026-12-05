@@ -4817,3 +4817,180 @@ components:
         blocked:
           type: boolean
           description: The tokens of the group are refused - the shared budget is used up and the rule is not in dry run
+    StatusHistoryKind:
+      type: string
+      description: |
+        What a change in the status history is about: the status of a connector
+        (`connector`) or the connection of the charge station (`connectivity`)
+      enum:
+      - connector
+      - connectivity
+    StatusHistoryEntry:
+      type: object
+      description: |
+        A change in the history of a charge station: a status that a connector reported,
+        or a connection of the charge station that opened or closed
+      required:
+      - id
+      - kind
+      - evseId
+      - connectorId
+      - status
+      - effectiveAt
+      - recordedAt
+      properties:
+        id:
+          type: string
+          description: The identifier of the change in the history, a whole number
+        kind:
+          $ref: '#/components/schemas/StatusHistoryKind'
+        evseId:
+          type: integer
+          description: The EVSE of the connector; 0 for an OCPP 1.6 charge station and for the charge station as a whole
+        connectorId:
+          type: integer
+          description: The connector; 0 is the charge station as a whole
+        status:
+          type: string
+          description: |
+            The status of the connector from this change on (`Available`, `Preparing`,
+            `Charging`, `SuspendedEV`, `SuspendedEVSE`, `Finishing`, `Reserved`,
+            `Unavailable`, `Faulted`, `Occupied`), or `Connected` or `Disconnected` for a
+            change of the kind `connectivity`
+        errorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The error code that the connector reported with the status; left out for a change of the kind `connectivity`
+        info:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: What the charge station said about the status, when it said something
+        vendorId:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The vendor of `vendorErrorCode`, when the charge station gave one
+        vendorErrorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The error code of the vendor, when the charge station gave one
+        stationTimestamp:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: The time that the charge station gave for the status, when it gave one
+        effectiveAt:
+          type: string
+          format: date-time
+          description: |
+            The time of the change, which orders the history: the time that the charge
+            station gave when it is at most 24 hours before and 5 minutes after the time the
+            manager received the status, else that time; for a connection, the time it
+            opened or closed
+        recordedAt:
+          type: string
+          format: date-time
+          description: When the manager recorded the change
+    StatusHistoryPage:
+      type: object
+      description: A page of the status history of a charge station, the newest first
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusHistoryEntry'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    AvailabilityReport:
+      type: object
+      description: |
+        How long a connector was in each state in a period. `unknownSeconds`,
+        `offlineSeconds` and the values of `statusSeconds` add up to `totalSeconds`
+      required:
+      - evseId
+      - connectorId
+      - from
+      - to
+      - totalSeconds
+      - unknownSeconds
+      - offlineSeconds
+      - statusSeconds
+      - availableSeconds
+      - occupiedSeconds
+      - availabilityPct
+      - occupancyPct
+      properties:
+        evseId:
+          type: integer
+          description: The EVSE of the connector; 0 for an OCPP 1.6 charge station
+        connectorId:
+          type: integer
+          description: The connector; 0 is the charge station as a whole
+        from:
+          type: string
+          format: date-time
+          description: The start of the period of the report, in whole seconds
+        to:
+          type: string
+          format: date-time
+          description: The end of the period of the report, in whole seconds and not later than the time of the report
+        totalSeconds:
+          type: integer
+          format: int64
+          description: The length of the period
+        unknownSeconds:
+          type: integer
+          format: int64
+          description: The time for which the history has no status of the connector - before its first change
+        offlineSeconds:
+          type: integer
+          format: int64
+          description: The time for which the charge station was not connected
+        statusSeconds:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+          description: The time in each status while the charge station was connected, by the name of the status; a status that the connector did not have is left out
+        availableSeconds:
+          type: integer
+          format: int64
+          description: The time for which the connector could be used or was in use
+        occupiedSeconds:
+          type: integer
+          format: int64
+          description: The time for which the connector was in use
+        availabilityPct:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            `availableSeconds` as a percentage of the time that is known (`totalSeconds`
+            without `unknownSeconds`), to two decimals; null when nothing is known
+        occupancyPct:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            `occupiedSeconds` as a percentage of the time that is known and for which the
+            charge station was connected (`totalSeconds` without `unknownSeconds` and
+            `offlineSeconds`), to two decimals; null when there is no such time
+    AvailabilityReports:
+      type: object
+      description: The availability of the connectors of a charge station in a period
+      required:
+      - reports
+      properties:
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailabilityReport'

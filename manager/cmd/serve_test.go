@@ -20,6 +20,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -71,6 +72,7 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.CdrSweeper = &cdrs.Sweeper{Transactions: engine, Interval: 45 * time.Second}
 		withAll.SessionRules = &sessionrules.Evaluator{Config: sessionrules.Config{TimeLimitInterval: 2 * time.Minute}}
 		withAll.MessageLog = &msglog.Maintenance{Store: engine, Clock: clock.RealClock{}, RetentionDays: 90, PrecreateDays: 3}
+		withAll.StatusHistory = &status.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
@@ -78,6 +80,7 @@ func TestBackgroundJobs(t *testing.T) {
 			connectivity.SweepJobName, events.RelayJobName, events.PurgeJobName,
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
 			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
+			status.PruneJobName,
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -87,6 +90,7 @@ func TestBackgroundJobs(t *testing.T) {
 				commands.SweepJobName: 7 * time.Second, commands.PurgeJobName: time.Hour,
 				cdrs.SweepJobName: 45 * time.Second, sessionrules.TimeLimitsJobName: 2 * time.Minute,
 				sessionrules.PurgeJobName: 24 * time.Hour, msglog.JobName: time.Hour,
+				status.PruneJobName: 24 * time.Hour,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}

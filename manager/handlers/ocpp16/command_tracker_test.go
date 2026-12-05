@@ -16,6 +16,7 @@ import (
 	handlers "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -34,7 +35,7 @@ func clockAt(t *testing.T, at string) *clockTest.FakePassiveClock {
 func newRouterWithTracker(t *testing.T, engine *inmemory.Store, tracker handlers.CommandTracker) *msghandlers.Router {
 	t.Helper()
 	router, ok := handlers.NewRouter(&FakeEmitter{}, clockAt(t, "2026-11-27T10:00:00Z"), engine, events.NopEmitter{},
-		&tenancy.Resolver{Stations: engine}, nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, tracker, nil, nil, nil, nil).(*msghandlers.Router)
+		&tenancy.Resolver{Stations: engine}, nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, tracker, nil, nil, nil, nil, nil).(*msghandlers.Router)
 	require.True(t, ok)
 	return router
 }
@@ -174,8 +175,10 @@ func TestStatusNotificationTellsTheTrackerAboutTheStatus(t *testing.T) {
 			clk := clockAt(t, "2026-11-27T10:00:00Z")
 			engine := inmemory.NewStore(clk)
 			tracker := &recordingTracker{store: engine, panics: panics}
-			handler := handlers.StatusNotificationHandler{Clock: clk, StatusStore: engine, Tx: engine,
-				Events: events.NopEmitter{}, CommandTracker: tracker}
+			handler := handlers.StatusNotificationHandler{
+				Recorder:       &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine},
+				CommandTracker: tracker,
+			}
 
 			resp, err := handler.HandleCall(ctx, "cs001", &types.StatusNotificationJson{
 				ConnectorId: 2,
@@ -204,8 +207,10 @@ func TestTheHandlersWorkWithoutATracker(t *testing.T) {
 	_, err := stop.HandleCall(ctx, startTransactionChargeStationId, stopTransactionRequest(resp.TransactionId))
 	require.NoError(t, err)
 
-	status := handlers.StatusNotificationHandler{Clock: start.Clock, StatusStore: engine, Tx: engine, Events: events.NopEmitter{}}
-	_, err = status.HandleCall(ctx, startTransactionChargeStationId, &types.StatusNotificationJson{ConnectorId: 1,
+	statusHandler := handlers.StatusNotificationHandler{
+		Recorder: &status.Recorder{Status: engine, Clock: start.Clock, Events: events.NopEmitter{}, Tx: engine},
+	}
+	_, err = statusHandler.HandleCall(ctx, startTransactionChargeStationId, &types.StatusNotificationJson{ConnectorId: 1,
 		ErrorCode: types.StatusNotificationJsonErrorCodeNoError, Status: types.StatusNotificationJsonStatusAvailable})
 	require.NoError(t, err)
 }

@@ -194,6 +194,9 @@ func TestParseConfig(t *testing.T) {
 			PrecreateDays:   5,
 			MemoryCapacity:  2000,
 		},
+		StatusHistory: config.StatusHistoryConfig{
+			RetentionDays: 120,
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

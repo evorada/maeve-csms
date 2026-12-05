@@ -131,6 +131,13 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 	// nor a message log to keep or to record in
 	assert.Nil(t, settings.MessageLog)
 	assert.Nil(t, settings.MessageLogRecorder)
+	// nor a status history to keep or to prune: the statuses of the connectors are still
+	// stored
+	assert.Nil(t, settings.StatusHistory)
+	require.NotNil(t, settings.StatusRecorder)
+	assert.Same(t, settings.Storage, settings.StatusRecorder.Status)
+	assert.Nil(t, settings.StatusRecorder.History)
+	assert.Nil(t, settings.StatusRecorder.Orgs)
 	// nor a tracker: the OCPP 1.6 handlers get a nil interface, not a nil pointer
 	router16 := settings.Ocpp16Handler.(*handlers.Router)
 	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {

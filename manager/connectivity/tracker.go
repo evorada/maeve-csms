@@ -45,12 +45,21 @@ type ConnectionObserver interface {
 	OnStationConnected(ctx context.Context, stationKey string)
 }
 
+// HistoryRecorder keeps the history of the connections of the charge stations
+// (*status.Recorder).
+type HistoryRecorder interface {
+	// RecordConnectivity writes that the connection of a station opened (connected) or
+	// closed at at, in the transaction that ctx carries.
+	RecordConnectivity(ctx context.Context, stationKey string, connected bool, at time.Time) error
+}
+
 // Tracker records the connectivity of the charge stations in the store. It never delays
 // or fails the handling of OCPP messages: store errors are logged. A station that the
 // sweep marks disconnected is not disconnected anywhere; only its status changes.
 //
 // Every change of the connectivity of a station is stored in one transaction with its
-// domain event (station.connected or station.disconnected): when the event cannot be
+// entry in the status history (when there is a History) and its domain event
+// (station.connected or station.disconnected): when the entry or the event cannot be
 // stored, the change is not stored either.
 //
 // A Tracker must not be copied after first use.
@@ -60,6 +69,10 @@ type Tracker struct {
 	Tx store.Transactor
 	// Events receives the events of the changes.
 	Events events.Emitter
+	// History, when set, gets every change of the connectivity of a station: a
+	// connection that was recorded, a disconnection that was, and each station that the
+	// sweep marks disconnected. An event of a gateway that does not apply is no change.
+	History HistoryRecorder
 	// Clock is nil for the real clock.
 	Clock clock.PassiveClock
 	// SeenWriteEvery limits the LastSeenAt writes from OCPP messages to one per station
@@ -92,7 +105,7 @@ func (t *Tracker) HandleConnectionEvent(ctx context.Context, ev *transport.Conne
 	case transport.ConnectionEventConnected:
 		applied, err := t.changeAndEmit(ctx, func(ctx context.Context) (bool, error) {
 			return t.Store.RecordStationConnected(ctx, ev.StationKey, ev.ConnectionId, ev.At)
-		}, connectedEvent(ev))
+		}, true, connectedEvent(ev))
 		if err != nil {
 			t.storeFailed(log, "recording station connected", err)
 			return
@@ -117,7 +130,7 @@ func (t *Tracker) HandleConnectionEvent(ctx context.Context, ev *transport.Conne
 		t.forget(ev.StationKey)
 		applied, err := t.changeAndEmit(ctx, func(ctx context.Context) (bool, error) {
 			return t.Store.RecordStationDisconnected(ctx, ev.StationKey, ev.ConnectionId, ev.At)
-		}, disconnectedEvent(ev))
+		}, false, disconnectedEvent(ev))
 		if err != nil {
 			t.storeFailed(log, "recording station disconnected", err)
 			return
@@ -132,12 +145,17 @@ func (t *Tracker) HandleConnectionEvent(ctx context.Context, ev *transport.Conne
 	}
 }
 
-// changeAndEmit runs change and, when it applied, emits event, in one transaction.
-func (t *Tracker) changeAndEmit(ctx context.Context, change func(ctx context.Context) (bool, error), event events.Event) (applied bool, err error) {
+// changeAndEmit runs change and, when it applied, writes its entry in the status history
+// (the connection opened when connected, else it closed, at the time of event) and emits
+// event, in one transaction.
+func (t *Tracker) changeAndEmit(ctx context.Context, change func(ctx context.Context) (bool, error), connected bool, event events.Event) (applied bool, err error) {
 	err = t.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		var err error
 		applied, err = change(ctx)
 		if err != nil || !applied {
+			return err
+		}
+		if err := t.recordHistory(ctx, event.StationKey, connected, event.Time); err != nil {
 			return err
 		}
 		return t.Events.Emit(ctx, event)
@@ -146,6 +164,15 @@ func (t *Tracker) changeAndEmit(ctx context.Context, change func(ctx context.Con
 		return false, err
 	}
 	return applied, nil
+}
+
+// recordHistory gives a change of the connectivity of a station to the History, when
+// there is one.
+func (t *Tracker) recordHistory(ctx context.Context, stationKey string, connected bool, at time.Time) error {
+	if t.History == nil {
+		return nil
+	}
+	return t.History.RecordConnectivity(ctx, stationKey, connected, at)
 }
 
 // connectedEvent is the station.connected event of a connected event of a gateway.
@@ -204,7 +231,8 @@ func (t *Tracker) WrapHandler(next transport.MessageHandler) transport.MessageHa
 
 // SweepStale marks the connected stations that have shown no sign of life for
 // StaleAfter as disconnected: their gateway vanished without telling. Each of them gets
-// a station.disconnected event with the reason "stale", in the same transaction.
+// an entry in the status history and a station.disconnected event with the reason
+// "stale", in the same transaction.
 func (t *Tracker) SweepStale(ctx context.Context) error {
 	now := t.now()
 	var ids []string
@@ -216,6 +244,9 @@ func (t *Tracker) SweepStale(ctx context.Context) error {
 		}
 		staleEvents := make([]events.Event, len(ids))
 		for i, id := range ids {
+			if err := t.recordHistory(ctx, id, false, now); err != nil {
+				return err
+			}
 			staleEvents[i] = staleEvent(id, now)
 		}
 		return t.Events.Emit(ctx, staleEvents...)

@@ -12,8 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	msghandlers "github.com/thoughtworks/maeve-csms/manager/handlers"
 	handlers "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/schemas"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -44,7 +47,7 @@ func TestStationOfATenantAtItsConnectorLimitStillReportsAndCharges(t *testing.T)
 
 	report := func(connectorId int) {
 		t.Helper()
-		resp, err := handlers.StatusNotificationHandler{Clock: clk, StatusStore: engine, Tx: engine, Events: events.NopEmitter{}}.HandleCall(ctx, chargeStationId, &types.StatusNotificationJson{
+		resp, err := handlers.StatusNotificationHandler{Recorder: &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}}.HandleCall(ctx, chargeStationId, &types.StatusNotificationJson{
 			ConnectorId: connectorId,
 			ErrorCode:   types.StatusNotificationJsonErrorCodeNoError,
 			Status:      types.StatusNotificationJsonStatusAvailable,
@@ -131,7 +134,7 @@ func TestStatusNotificationSetsUpdatedAt(t *testing.T) {
 	engine := inmemory.NewStore(clk)
 	recorder := &connectorStatusRecorder{StatusStore: engine}
 
-	handler := handlers.StatusNotificationHandler{Clock: clk, StatusStore: recorder, Tx: engine, Events: events.NopEmitter{}}
+	handler := handlers.StatusNotificationHandler{Recorder: &status.Recorder{Status: recorder, Clock: clk, Events: events.NopEmitter{}, Tx: engine}}
 	resp, err := handler.HandleCall(context.Background(), "cs001", &types.StatusNotificationJson{
 		ConnectorId: 1,
 		ErrorCode:   types.StatusNotificationJsonErrorCodeNoError,
@@ -143,4 +146,114 @@ func TestStatusNotificationSetsUpdatedAt(t *testing.T) {
 	require.NotNil(t, recorder.got)
 	assert.Nil(t, recorder.got.Timestamp)
 	assert.Equal(t, now, recorder.got.UpdatedAt, "UpdatedAt is the time of the call")
+}
+
+// historyOrgs gives every charge station to one org.
+type historyOrgs string
+
+func (o historyOrgs) OrgIdForStationKey(context.Context, string) (string, error) {
+	return string(o), nil
+}
+
+// A StatusNotification goes through the recorder of the statuses: a status that differs
+// from the one before gets exactly one entry in the status history, a repeated one none.
+func TestStatusNotificationIsRecordedInTheStatusHistory(t *testing.T) {
+	const orgA = "0193b2c4-0000-7000-8000-0000000000a1"
+	const chargeStationId = "aaaa.cs001"
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	clk := clockTest.NewFakePassiveClock(now)
+	engine := inmemory.NewStore(clk)
+	handler := handlers.StatusNotificationHandler{Recorder: &status.Recorder{
+		Status: engine, History: engine, Orgs: historyOrgs(orgA), Clock: clk, Events: events.NopEmitter{}, Tx: engine,
+	}}
+	notify := func(req *types.StatusNotificationJson) {
+		t.Helper()
+		resp, err := handler.HandleCall(ctx, chargeStationId, req)
+		require.NoError(t, err)
+		assert.Equal(t, &types.StatusNotificationResponseJson{}, resp)
+	}
+	stationTime := "2026-12-01T11:00:30+01:00"
+	vendorId, vendorErrorCode, info, groundFailure := "Acme", "E42", "door open", "GroundFailure"
+
+	notify(&types.StatusNotificationJson{ConnectorId: 1, Status: types.StatusNotificationJsonStatusAvailable,
+		ErrorCode: types.StatusNotificationJsonErrorCodeNoError})
+	// the station repeats itself
+	notify(&types.StatusNotificationJson{ConnectorId: 1, Status: types.StatusNotificationJsonStatusAvailable,
+		ErrorCode: types.StatusNotificationJsonErrorCodeNoError})
+	clk.SetTime(now.Add(time.Minute))
+	notify(&types.StatusNotificationJson{ConnectorId: 1, Status: types.StatusNotificationJsonStatusFaulted,
+		ErrorCode: types.StatusNotificationJsonErrorCodeGroundFailure, Info: &info, VendorId: &vendorId,
+		VendorErrorCode: &vendorErrorCode, Timestamp: &stationTime})
+	// the same status with another error code, and the station as a whole
+	notify(&types.StatusNotificationJson{ConnectorId: 1, Status: types.StatusNotificationJsonStatusFaulted,
+		ErrorCode: types.StatusNotificationJsonErrorCodeOverVoltage})
+	notify(&types.StatusNotificationJson{ConnectorId: 0, Status: types.StatusNotificationJsonStatusUnavailable,
+		ErrorCode: types.StatusNotificationJsonErrorCodeNoError})
+
+	entries, err := engine.ListStatusHistoryRange(ctx, orgA, chargeStationId, store.StatusHistoryKindConnector, 0, 1, now.Add(-time.Hour), now.Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, entries, 3, "one entry for each change of connector 1")
+	assert.Equal(t, "Available", entries[0].Status)
+	assert.Equal(t, now, entries[0].EffectiveAt, "without a time of the station: the time of the manager")
+	wantStationTime := time.Date(2026, 12, 1, 10, 0, 30, 0, time.UTC)
+	assert.Equal(t, &store.StatusHistoryEntry{
+		Id:               entries[1].Id,
+		OrgId:            orgA,
+		StationKey:       chargeStationId,
+		ConnectorId:      1,
+		Kind:             store.StatusHistoryKindConnector,
+		Status:           "Faulted",
+		ErrorCode:        &groundFailure,
+		Info:             &info,
+		VendorId:         &vendorId,
+		VendorErrorCode:  &vendorErrorCode,
+		StationTimestamp: &wantStationTime,
+		EffectiveAt:      wantStationTime,
+		RecordedAt:       now.Add(time.Minute),
+	}, entries[1])
+	assert.Equal(t, "OverVoltage", *entries[2].ErrorCode)
+
+	whole, err := engine.ListStatusHistoryRange(ctx, orgA, chargeStationId, store.StatusHistoryKindConnector, 0, 0, now.Add(-time.Hour), now.Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, whole, 1)
+	assert.Equal(t, "Unavailable", whole[0].Status)
+
+	// the current status is the last one that was reported
+	current, err := engine.GetConnectorStatus(ctx, chargeStationId, 1)
+	require.NoError(t, err)
+	assert.Equal(t, store.ConnectorStatusFaulted, current.Status)
+	assert.Equal(t, store.ConnectorErrorCodeOverVoltage, current.ErrorCode)
+}
+
+// The router gives its recorder to the handler of the StatusNotification; without one the
+// statuses are stored and no history is kept.
+func TestNewRouterGivesTheStatusRecorderToTheHandler(t *testing.T) {
+	clk := clockTest.NewFakePassiveClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	engine := inmemory.NewStore(clk)
+	recorderOf := func(recorder *status.Recorder) *status.Recorder {
+		t.Helper()
+		router, ok := handlers.NewRouter(&FakeEmitter{}, clk, engine, events.NopEmitter{}, &tenancy.Resolver{Stations: engine},
+			nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, recorder).(*msghandlers.Router)
+		require.True(t, ok)
+		handler, ok := router.CallRoutes["StatusNotification"].Handler.(handlers.StatusNotificationHandler)
+		require.True(t, ok)
+		return handler.Recorder
+	}
+
+	recorder := &status.Recorder{Status: engine, History: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
+	assert.Same(t, recorder, recorderOf(recorder))
+
+	withoutHistory := recorderOf(nil)
+	require.NotNil(t, withoutHistory)
+	assert.Nil(t, withoutHistory.History)
+	assert.Nil(t, withoutHistory.Orgs)
+	changed, err := withoutHistory.RecordConnectorStatus(context.Background(), "cs001", status.ConnectorStatusUpdate{
+		ConnectorId: 1, Status: store.ConnectorStatusAvailable, ErrorCode: store.ConnectorErrorCodeNoError,
+	})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	current, err := engine.GetConnectorStatus(context.Background(), "cs001", 1)
+	require.NoError(t, err)
+	assert.Equal(t, store.ConnectorStatusAvailable, current.Status)
 }

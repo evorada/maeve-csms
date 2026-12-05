@@ -1,5 +1,109 @@
 paths:
   /cs/{csId}/availability:
+    get:
+      summary: Get the availability of the connectors of a charge station
+      description: |
+        Says how long the connectors of the charge station were in each state in a period,
+        as the status history shows it: one report for each connector that has a status
+        (without connector 0, the charge station as a whole), or with `connectorId` the
+        report of that connector alone. With `evseId` and without `connectorId` only the
+        connectors of that EVSE are reported.
+
+        At each moment a connector is offline while the charge station is not connected,
+        otherwise in the status of the charge station as a whole (connector 0) while that
+        is `Unavailable` or `Faulted`, otherwise in its own status. The time before its
+        first status in the history is unknown, and left out of the percentages. A
+        connector counts as available in the statuses `Available`, `Preparing`, `Charging`,
+        `SuspendedEV`, `SuspendedEVSE`, `Finishing`, `Reserved` and `Occupied`, and as
+        occupied in those except `Available` and `Reserved`. The seconds of each status
+        are given, so that a client of the API can count in another way.
+
+        Without `from` and `to` the period is the last 30 days; `from` alone starts the
+        period there and ends it now, `to` alone ends a period of 30 days. A period is at
+        most 366 days, is cut to whole seconds, and ends now when `to` is later.
+      operationId: getChargeStationAvailability
+      x-permission: cpms.station.read
+      parameters:
+      - name: csId
+        in: path
+        description: The charge station identifier
+        required: true
+        schema:
+          type: string
+          maxLength: 80
+      - name: from
+        in: query
+        description: The start of the period
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: The end of the period
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: evseId
+        in: query
+        description: The EVSE of the connector; 0, the default, for an OCPP 1.6 charge station
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      - name: connectorId
+        in: query
+        description: Only the report of this connector; 0 is the charge station as a whole
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+      responses:
+        '200':
+          description: The availability of the connectors of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/AvailabilityReports'
+        '400':
+          description: A parameter has a value that it cannot have, or the period is longer than 366 days
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a status history
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
     post:
       summary: Change charge station availability
       description: |
