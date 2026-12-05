@@ -96,6 +96,23 @@ Configuration is defined in TOML.
 | presence      | throttle                    | string | How often, at most, an instance of the manager writes the sightings of one charge station to the presence ledger within a day, e.g. `"15m"` (the default). A positive duration. The first sighting of a UTC day is always written. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | presence      | retention_days              | int    | How many days of the presence ledger are kept besides today, e.g. `400` (the default). At least 1. The hourly job `presence-prune` deletes the older days. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | usage         | completeness_lag            | string | How long after the end of a UTC day the usage facts of that day are answered as complete, e.g. `"10m"` (the default). Longer than "5m10s", the time in which the presence ledger can still write a row of a day that has ended. See [the usage facts](#the-usage-facts) |
+| vault         | address                     | string | The URL of HashiCorp Vault, which holds the keys of the CAs of the station PKI, e.g. `"https://vault.vault.svc:8200"`. Empty (the default): the manager has no connection to Vault. See [the keys of the station PKI](#the-keys-of-the-station-pki) |
+| vault         | ca_cert_file                | string | A PEM file with the CA certificates that the certificate of Vault may chain to. Empty (the default): the CA certificates of the operating system |
+| vault         | namespace                   | string | The namespace of Vault Enterprise that every request names. Empty (the default): none |
+| vault         | auth_method                 | string | How the manager logs in to Vault: "kubernetes" (the default; with the token of its Kubernetes service account) or "token" (a token from the environment variable that `token_env` names). "token" is for development: the manager does not start with it unless the `ENVIRONMENT` environment variable is "dev" |
+| vault         | kubernetes_role             | string | The role of the Kubernetes auth method of Vault that the manager logs in as, e.g. `"maeve-manager"` (the default) |
+| vault         | kubernetes_mount            | string | Where the Kubernetes auth method is mounted in Vault, e.g. `"kubernetes"` (the default) |
+| vault         | service_account_token_file  | string | The file with the token of the Kubernetes service account, e.g. `"/var/run/secrets/kubernetes.io/serviceaccount/token"` (the default). It is read again at every login |
+| vault         | token_env                   | string | The name of the environment variable with the token of the "token" auth method, e.g. `"VAULT_TOKEN"` (the default) |
+| vault         | request_timeout             | string | How long a request to Vault may take, and with it a signature or the creation of a key, the login that it may need included, e.g. `"5s"` (the default). A positive duration |
+| pki           | key_backend                 | string | Where the keys of new tenant CAs are created: "vault-transit" (the default; in the Transit engine of the Vault of `[vault]`) or "file" (PEM files in `file_key_dir`). "file" is for development: the manager does not start with it unless the `ENVIRONMENT` environment variable is "dev". See [the keys of the station PKI](#the-keys-of-the-station-pki) |
+| pki           | transit_mount               | string | Where the Transit engine is mounted in Vault, e.g. `"transit"` (the default) |
+| pki           | transit_key_type            | string | The type of the Transit keys that the manager creates: "ecdsa-p256" (the default), "ecdsa-p384" or "ecdsa-p521" |
+| pki           | file_key_dir                | string | The directory of the key files of the "file" key backend. Required with it, not used otherwise |
+| pki           | tenant_key_prefix           | string | What the names of the keys of the tenant CAs start with, e.g. `"station-tenant-"` (the default): 1 to 64 letters, digits, `_`, `-` and `.`, the first not `-` or `.`. The policy of the manager in Vault allows it the keys of this prefix |
+| pki           | intermediate_validity       | string | How long the certificate of a tenant CA is valid, e.g. `"43800h"` (the default, 5 years). A positive duration |
+| pki           | rotate_before               | string | How long before the end of its certificate a tenant CA gets its next one, e.g. `"4380h"` (the default, half a year). A positive duration, shorter than `intermediate_validity` |
+| pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -851,6 +868,97 @@ operations answer 501. With PostgreSQL the uploads of an org run one at a time, 
 session advisory lock of the CA of the org, so that the limit holds on every instance of
 the manager: the manager needs connections that reach PostgreSQL directly, or through a
 pooler in session mode.
+
+#### The keys of the station PKI
+
+The CAs of the station PKI (the issuing CAs of the platform and the intermediate CAs of
+the tenants) sign with keys that the manager does not store. The manager stores a key
+reference with every CA and has the place that the reference names sign:
+
+| Key reference | Where the key is |
+|---------------|------------------|
+| `vault-transit://{mount}/{key}?version={n}` | Version `n` of a key of the Transit engine of Vault that is mounted at `mount`. The key never leaves Vault: the manager sends what is to be signed, and Vault records every signature in its audit log. Used when `[vault] address` is set |
+| `gcp-secret://projects/{project}/secrets/{secret}/versions/{number}` | A private key in PEM in a version of a secret of Google Secret Manager, read with the application default credentials of the manager each time the key is needed. Such a key is only used, never created. The version is a number: an alias such as `latest` is refused |
+| `file://{absolute path}` | A private key in a PEM file. Used with the "file" key backend only, which is for development |
+
+Without `[vault]` and `[pki]` nothing changes for a deployment: the manager makes no
+connection to Vault and creates no keys. Whatever then needs a key in Vault, or a new
+key, is told that there is no key backend; the manager starts and serves its charge
+stations as before.
+
+```toml
+[vault]
+address = "https://vault.vault.svc:8200"
+ca_cert_file = "/etc/vault/ca.pem"
+kubernetes_role = "maeve-manager"
+
+[pki]
+key_backend = "vault-transit"
+transit_mount = "transit"
+tenant_key_prefix = "station-tenant-"
+```
+
+**Vault.** With `auth_method = "kubernetes"` the manager logs in to Vault with the token
+of its service account when it starts, renews the token that Vault gives it for as long
+as Vault allows, and logs in again before that token ends, or when Vault refuses a token
+that is older than five minutes (it may have been revoked). The policy and the role that
+the manager needs in Vault are described in
+[the manager overview](../../docs/manager.md#the-keys-of-the-station-pki-in-vault).
+
+A Vault that cannot be reached, or that refuses the login, never stops the manager and
+never delays its start: nothing is asked of Vault while the manager is put together. The
+login that fails is logged as an error and tried again, first after 5 seconds and then
+after twice the time of the try before, a minute at most. Until a login succeeds, what
+needs a key in Vault fails with an error for its caller, and everything else goes on: the
+charge stations stay connected and are served.
+
+Every request to Vault takes `request_timeout` at most, and so does a signature or the
+creation of a key as a whole, the login that it may need included. The manager sends a
+request once: when a signature fails or is not answered in time, its caller gets the
+error and decides, and nothing is signed a second time behind its back.
+
+A key reference pins the version of the key, because the certificate of a CA is bound to
+one public key: a key that is rotated in Vault still signs with the version of its
+reference, and a reference without a version is refused. Before the manager uses a
+signature of Vault, it checks it against the public key of that version; a signature of
+another key (the key was replaced under its name) is refused.
+
+The keys that the manager creates are of the type `transit_key_type` and cannot be
+exported or backed up in plaintext. Creating a key of a name that Vault has already does
+not change that key: it is used if it is of the same type and cannot be exported, and
+refused otherwise. The manager signs with ECDSA keys only. The name of a key has 1 to 128
+letters, digits, `_`, `-` and `.`, and is checked before anything is asked of Vault.
+
+Where Vault is, how it is trusted and who the manager is come from `[vault]` only: the
+`VAULT_*` environment variables of the command line of Vault (`VAULT_ADDR`,
+`VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_NAMESPACE`, `VAULT_TOKEN` and the others) do
+not change the connection, except that `VAULT_TOKEN` is the default of `token_env`. The
+library of Vault still reads them: with `[vault] address` set, one that it cannot read
+(a `VAULT_CACERT` file that does not exist, say) stops the manager at its start with an
+error that names it. The manager warns at its start when the address is not an `https`
+URL.
+
+**Development.** Two settings are refused at startup unless the `ENVIRONMENT`
+environment variable is "dev", like the API authentication mode "dev":
+
+* `[vault] auth_method = "token"` uses the token in the environment variable that
+  `token_env` names, e.g. the root token of a Vault in dev mode. Whoever configures the
+  manager has that token, and it is not renewed.
+* `[pki] key_backend = "file"` creates the keys as files: `{file_key_dir}/{name}.pem`, an
+  ECDSA P-256 key in PKCS #8, readable by the user of the manager only (mode 0600) in a
+  directory that the manager creates for that user only (mode 0700). A key file that
+  exists is the key of its name and is never written again. Who can read the files has
+  the keys of the CAs.
+
+```toml
+[pki]
+key_backend = "file"
+file_key_dir = "/var/lib/manager/dev-keys"
+```
+
+The manager never logs a token of Vault, the token of its service account, a key or a
+whole answer of Vault. Its log names the key, the mount and the path of a request that
+failed; the errors that it gives to its callers do not.
 
 ### Contract certificate validator
 

@@ -82,6 +82,27 @@ retention_days = 500
 [usage]
 completeness_lag = "15m"
 
+[vault]
+address = "https://vault.vault.svc:8200"
+ca_cert_file = "/etc/vault/ca.pem"
+namespace = "charging"
+auth_method = "kubernetes"
+kubernetes_role = "station-manager"
+kubernetes_mount = "kubernetes-eu"
+service_account_token_file = "/var/run/secrets/tokens/vault"
+token_env = "STATION_VAULT_TOKEN"
+request_timeout = "3s"
+
+[pki]
+key_backend = "vault-transit"
+transit_mount = "transit-eu"
+transit_key_type = "ecdsa-p384"
+file_key_dir = "/var/lib/manager/keys"
+tenant_key_prefix = "eu-station-tenant-"
+intermediate_validity = "26280h"
+rotate_before = "2160h"
+auto_provision = false
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

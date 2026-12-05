@@ -92,3 +92,72 @@ The outgoing message flow (for MQTT) is:
 ├─ [call maker](../manager/handlers/call_maker.go)    Encodes the message
 │  ├─ [emitter](../manager/transport/mqtt/emitter.go) Emits the message to the gateway
 ```
+
+## The keys of the station PKI in Vault
+
+The CAs of the station PKI (the issuing CAs of the platform and the intermediate CAs of
+the tenants) sign with keys that the manager does not store. When the manager is
+configured with `[vault]`, the keys are in the Transit engine of HashiCorp Vault and
+never leave it: the manager stores a reference to each key
+(`vault-transit://transit/station-issuing-g1?version=1`) and asks Vault for every
+signature. The settings, and how the manager behaves when Vault cannot be reached, are
+described with [the configuration](../manager/config/README.md#the-keys-of-the-station-pki).
+
+Vault needs a Transit secrets engine, the Kubernetes auth method with a role for the
+service account of the manager, and a policy for that role:
+
+```hcl
+# the keys of the tenant CAs: the manager creates them and signs with them
+path "transit/keys/station-tenant-*" {
+  capabilities = ["create", "read", "update"]
+}
+path "transit/sign/station-tenant-*" {
+  capabilities = ["update"]
+}
+
+# the keys of the issuing CAs of the platform: the manager only signs with them
+path "transit/keys/station-issuing-*" {
+  capabilities = ["read"]
+}
+path "transit/sign/station-issuing-*" {
+  capabilities = ["update"]
+}
+```
+
+The names in the policy follow the configuration and are yours to choose:
+
+* `transit` is where the Transit engine is mounted (`[pki] transit_mount`).
+* `station-tenant-` is what the names of the keys of the tenant CAs start with
+  (`[pki] tenant_key_prefix`). When the prefix is configured differently, the policy
+  names that prefix.
+* `station-issuing-` is how the keys of the issuing CAs are named in this example. The
+  manager never chooses that name: it takes it from the key reference that is stored
+  with an issuing CA, so the policy names whatever the keys of your issuing CAs are
+  called.
+
+The manager creates a key again under a name that exists when it is asked for the key of
+that name a second time, which changes nothing in Vault and needs `update` besides
+`create`. With this policy the manager can never export, back up or delete a key, and it
+creates its keys so that nobody can (`exportable` and `allow_plaintext_backup` are
+`false`). Whoever creates the key of an issuing CA additionally needs `create` and
+`update` on `transit/keys/station-issuing-*`; the manager does not.
+
+For example, with the policy above in `station-pki.hcl` and the manager running as the
+service account `maeve-manager`:
+
+```shell
+vault secrets enable transit
+vault auth enable kubernetes
+vault policy write station-pki station-pki.hcl
+vault write auth/kubernetes/role/maeve-manager \
+    bound_service_account_names=maeve-manager \
+    bound_service_account_namespaces=<namespace of the manager> \
+    token_policies=station-pki \
+    token_ttl=1h
+```
+
+The role is the one that `[vault] kubernetes_role` names (`maeve-manager` by default),
+at the auth method that `[vault] kubernetes_mount` names (`kubernetes` by default). The
+manager renews the token of its login for as long as Vault allows and logs in again
+before it ends, so a short `token_ttl` costs nothing. Vault records every signature in
+its audit log when an audit device is enabled.

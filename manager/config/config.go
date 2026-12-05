@@ -182,6 +182,10 @@ type Config struct {
 	// Usage answers the usage facts of the orgs, which are counted from the presence
 	// ledger, to the control plane. It is nil with Firestore storage.
 	Usage *usage.Service
+	// PKI has the key management of the station PKI: what turns the key references of the
+	// CAs into signers and creates the keys of new tenant CAs, and the connection to
+	// Vault, which whoever starts the manager runs when there is one.
+	PKI *PKI
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -415,6 +419,13 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	usageCompletenessLag, err := parseUsageConfig(&cfg.Usage)
+	if err != nil {
+		return nil, err
+	}
+
+	// nothing is asked of Vault here: a Vault that cannot be reached does not stop the
+	// manager
+	c.PKI, err = ConfigurePKI(cfg)
 	if err != nil {
 		return nil, err
 	}

@@ -124,6 +124,12 @@ the gateway and send appropriate responses.`,
 		if settings.Presence != nil {
 			go settings.Presence.Run(context.Background())
 		}
+		// the login to Vault (when the manager has one) is kept alive until the manager
+		// stops. A Vault that cannot be reached is logged and tried again: only the keys in
+		// Vault cannot be used meanwhile
+		if settings.PKI != nil && settings.PKI.Vault != nil {
+			go settings.PKI.Vault.Run(ctx)
+		}
 
 		jobList := backgroundJobs(settings)
 		jobsDone := make(chan struct{})

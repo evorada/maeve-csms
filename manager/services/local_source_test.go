@@ -46,3 +46,17 @@ func TestGoogleCloudSecretSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, data)
 }
+
+func TestGoogleCloudSecretSourceWithoutCredentials(t *testing.T) {
+	// the client of the secret manager cannot be created: that is an error, not a panic
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/credentials.json")
+
+	source := GoogleSecretSource{
+		SecretName: "projects/p/secrets/s/versions/1",
+	}
+
+	data, err := source.GetData(context.TODO())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "creating secretmanager client")
+	assert.Empty(t, data)
+}

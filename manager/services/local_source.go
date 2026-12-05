@@ -47,12 +47,13 @@ type GoogleSecretSource struct {
 func (g GoogleSecretSource) GetData(ctx context.Context) (string, error) {
 	var client *secretmanager.Client
 	client, err := secretmanager.NewClient(ctx)
-	defer func() {
-		_ = client.Close()
-	}()
 	if err != nil {
 		return "", fmt.Errorf("creating secretmanager client: %v", err)
 	}
+	// only a client that was created is closed
+	defer func() {
+		_ = client.Close()
+	}()
 	var resp *secretmanagerpb.AccessSecretVersionResponse
 	resp, err = client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
 		Name: g.SecretName,
