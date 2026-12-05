@@ -8680,6 +8680,214 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /trust-anchors:
+    get:
+      summary: List trust anchors
+      description: |
+        Lists the trust anchors of the org in `orgId`, or of the org of the caller when there
+        is none, in the order in which they were added. A trust anchor is the certificate of a
+        CA that the client certificates of the charge stations of the org may chain to: an
+        intermediate CA that the platform keeps for the org (`platform_intermediate`), or the
+        certificate of a CA of its own that the org uploaded (`uploaded`). The list is complete
+        and has the anchors that are revoked or expired too, which are not trusted any more.
+        The list does not have the certificates themselves.
+      operationId: listTrustAnchors
+      x-permission: cpms.station.read
+      parameters:
+        - name: orgId
+          in: query
+          description: The org whose trust anchors are listed. Without it they are those of the org of the caller
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The trust anchors of the org
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchorList'
+        '400':
+          description: '`orgId` is not a UUID, or it is missing for a caller whose own org is not a tenant here'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Upload the certificate of a CA as a trust anchor
+      description: |
+        Adds the certificate of a CA as a trust anchor of the org in `orgId`, or of the org of
+        the caller when there is none. From then on the charge stations of the org may connect
+        with a client certificate that chains to it. The certificate must be the certificate
+        of a CA whose key usage allows signing certificates, and its validity must not have
+        ended. A certificate of the CA of the platform itself (its root, an issuing CA, the
+        intermediate of an org) is refused: an org uploads the certificate of a CA of its own.
+        Only the certificate is kept: never upload a private key. An org has at most 32
+        uploaded trust anchors.
+      operationId: uploadTrustAnchor
+      x-permission: cpms.pki.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrustAnchorUpload'
+      responses:
+        '201':
+          description: The trust anchor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchor'
+        '400':
+          description: The body cannot be read or breaks its schema, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The org has the certificate as a trust anchor already (error `already_exists`), or it has as many uploaded trust anchors as an org may have (error `limit_reached`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the upload break a rule, for example `certificatePem` is not one certificate, not the certificate of a CA, expired, or a certificate of the CA of the platform
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /trust-anchors/{anchorId}:
+    delete:
+      summary: Delete an uploaded trust anchor
+      description: |
+        Deletes a trust anchor that the org in `orgId`, or the org of the caller when there is
+        none, uploaded. The charge stations of the org whose client certificate chains to it
+        only are refused when they connect again. An intermediate CA that the platform keeps
+        for the org cannot be deleted.
+      operationId: deleteTrustAnchor
+      x-permission: cpms.pki.manage
+      parameters:
+        - name: anchorId
+          in: path
+          description: The id of the trust anchor
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: orgId
+          in: query
+          description: The org that owns the trust anchor. Without it the trust anchor is deleted in the org of the caller
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The trust anchor is deleted
+        '400':
+          description: The anchor id or `orgId` is not a UUID, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org has no such trust anchor, or the org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The trust anchor is a platform intermediate, which is not deleted (error `invalid_state`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -13630,3 +13838,108 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailabilityReport'
+    TrustAnchorKind:
+      type: string
+      description: |
+        Where a trust anchor comes from: an intermediate CA that the platform keeps for the
+        org and signs the certificates of its charge stations with (`platform_intermediate`),
+        or the certificate of a CA of its own that the org uploaded (`uploaded`)
+      enum:
+        - platform_intermediate
+        - uploaded
+      x-enum-varnames:
+        - TrustAnchorKindPlatformIntermediate
+        - TrustAnchorKindUploaded
+    TrustAnchor:
+      type: object
+      description: |
+        The certificate of a CA that the client certificates of the charge stations of an org
+        may chain to. It is trusted while it is not revoked and its validity has not ended
+      required:
+        - id
+        - orgId
+        - kind
+        - label
+        - fingerprintSha256
+        - subject
+        - notBefore
+        - notAfter
+        - signing
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/TrustAnchorKind'
+        label:
+          type: string
+          description: The name that the org gave the trust anchor; empty when it gave none
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        subject:
+          type: string
+          description: The subject of the certificate
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate; the trust anchor is not trusted after it
+        signing:
+          type: boolean
+          description: Whether this is the platform intermediate that signs the new certificates of the charge stations of the org; always `false` for an uploaded trust anchor
+        generation:
+          type: integer
+          minimum: 1
+          description: Counts the platform intermediates of the org (1, 2, ...); left out for an uploaded trust anchor
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the trust anchor was revoked, from when on it is not trusted; left out when it is not revoked
+        createdAt:
+          type: string
+          format: date-time
+          description: When the trust anchor was added
+    TrustAnchorUpload:
+      type: object
+      description: The certificate of a CA that an org uploads as a trust anchor
+      required:
+        - certificatePem
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: The org of the trust anchor; the org of the caller when left out, or an org in its scope
+        label:
+          type: string
+          maxLength: 128
+          description: A name for the trust anchor
+        certificatePem:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: |
+            The certificate as one PEM block of the type `CERTIFICATE`: the certificate of a CA
+            whose key usage allows signing certificates and whose validity has not ended.
+            Nothing else may be in the text, and never a private key
+    TrustAnchorList:
+      type: object
+      description: Every trust anchor of an org - the list is complete, an org has few of them
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustAnchor'

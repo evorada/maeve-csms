@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/api"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -297,6 +298,9 @@ var wantPermissions = map[string]string{
 	"PUT /session-rules/{ruleId}":                       tenancy.PermStationWrite,
 	"DELETE /session-rules/{ruleId}":                    tenancy.PermStationWrite,
 	"GET /session-rule-events":                          tenancy.PermSessionRead,
+	"GET /trust-anchors":                                tenancy.PermStationRead,
+	"POST /trust-anchors":                               tenancy.PermPkiManage,
+	"DELETE /trust-anchors/{anchorId}":                  tenancy.PermPkiManage,
 }
 
 func TestEveryOperationHasPermission(t *testing.T) {
@@ -840,6 +844,8 @@ var refusedForSuspendedTenant = []string{
 	"DELETE /token-groups/{groupId}/members/{tokenUid}",
 	"POST /token",
 	"DELETE /token/{tokenUid}",
+	"POST /trust-anchors",
+	"DELETE /trust-anchors/{anchorId}",
 }
 
 // writableForSuspendedTenant lists the operations with a write permission that a
@@ -908,6 +914,12 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 	bodies["PATCH /tariffs/{tariffId}"] = `{"name":"Renamed"}`
 	bodies["POST /token-groups"] = `{"name":"Fleet"}`
 	bodies["PUT /token-groups/{groupId}"] = `{"name":"Renamed"}`
+	// a trust anchor that A uploaded, and the certificate of another CA of A
+	anchor, err := pki.NewUploadedTrustAnchor("", orgA, "Site CA", m.siteCA(t, "Site CA").Pem)
+	require.NoError(t, err)
+	require.NoError(t, m.engine.AddTrustAnchor(ctx, anchor))
+	assetPaths["DELETE /trust-anchors/{anchorId}"] = "/trust-anchors/" + anchor.Id
+	bodies["POST /trust-anchors"] = uploadBody(t, m.siteCA(t, "Depot CA").Pem, "", "")
 
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
@@ -990,6 +1002,7 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 		assert.Equal(t, group, groups[0])
 		assert.Equal(t, group.Id, m.groupOfToken(t, orgA, "MEMBER"))
 		assert.Empty(t, m.groupOfToken(t, orgA, "OTHER"))
+		assert.Equal(t, []*store.TrustAnchor{anchor}, m.storedAnchors(t, orgA), "no trust anchor was uploaded or deleted")
 	})
 
 	t.Run("reading through the operations of the manager", func(t *testing.T) {

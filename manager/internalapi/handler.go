@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package internalapi is the API that the gateway uses to look up charge stations and
-// certificates. It is served on the internal listener of the manager and is not part
-// of the public API.
+// Package internalapi is the API that the gateway uses to look up charge stations,
+// certificates and the trust anchors of the tenants. It is served on the internal
+// listener of the manager and is not part of the public API.
 package internalapi
 
 import (
@@ -13,6 +13,8 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -38,6 +40,9 @@ const (
 	// ErrorPendingLimitReached is the error of a 429 of an onboarding connection when the
 	// tenant has as many pending stations as it allows.
 	ErrorPendingLimitReached = "pending_limit_reached"
+	// ErrorNoTrustStore is the error of a 501 of a trust lookup when the storage engine of
+	// the manager keeps no trust anchors.
+	ErrorNoTrustStore = "no_trust_store"
 
 	// maxCertificateHashLength is the limit of the certificate hash in the public API.
 	maxCertificateHashLength = 64
@@ -109,6 +114,46 @@ type CertificateResponse struct {
 	Certificate string `json:"certificate"`
 }
 
+// TenantTrustResponse is the body of a successful trust lookup: what the gateway needs to
+// check the client certificate of a charge station of the org. Both lists are always
+// there, and empty for an org that has nothing of the kind.
+type TenantTrustResponse struct {
+	// OrgId is the org of the lookup, as the canonical text of its UUID.
+	OrgId string `json:"orgId"`
+	// Anchors are the CA certificates that the client certificate of a charge station of
+	// the org may chain to: the intermediates that the platform runs for the org and the
+	// CA certificates that the org uploaded, without the revoked and the expired ones. A
+	// chain ends at one of them. The CAs above the intermediates are shared by all orgs
+	// and are never among them.
+	Anchors []TrustAnchorResponse `json:"anchors"`
+	// Revoked are the certificates of the org that were revoked and have not expired.
+	Revoked []RevokedCertificateResponse `json:"revoked"`
+}
+
+// TrustAnchorResponse is a trust anchor of an org in a trust lookup. It has the public
+// certificate only: the reference of the key of an intermediate is never sent.
+type TrustAnchorResponse struct {
+	Id string `json:"id"`
+	// Kind is "platform_intermediate" or "uploaded".
+	Kind string `json:"kind"`
+	// FingerprintSHA256 is the SHA-256 of the DER encoding of the certificate in lowercase
+	// hex.
+	FingerprintSHA256 string `json:"fingerprintSha256"`
+	// Pem is the certificate as one PEM block.
+	Pem string `json:"pem"`
+}
+
+// RevokedCertificateResponse is a revoked certificate in a trust lookup. A certificate is
+// the revoked one when it has the serial number and the certificate that signed it has
+// the fingerprint: another CA of the org may have issued the same serial number.
+type RevokedCertificateResponse struct {
+	// SerialNumber is the serial number in lowercase hex without leading zeros.
+	SerialNumber string `json:"serialNumber"`
+	// IssuerFingerprintSHA256 is the fingerprint of the certificate that signed the
+	// revoked one, in the form of TrustAnchorResponse.FingerprintSHA256.
+	IssuerFingerprintSHA256 string `json:"issuerFingerprintSha256"`
+}
+
 // StatusResponse is the body of every response that is not successful.
 type StatusResponse struct {
 	Status string `json:"status"`
@@ -127,6 +172,7 @@ type handler struct {
 //	GET /station-auth?host={host}&stationId={id}
 //	PUT /station-onboarding?host={host}&stationId={id}
 //	GET /certificates/{certificateHash}
+//	GET /tenants/{orgId}/trust
 func NewHandler(resolver *tenancy.Resolver, engine store.Engine) http.Handler {
 	h := &handler{
 		resolver: resolver,
@@ -139,6 +185,7 @@ func NewHandler(resolver *tenancy.Resolver, engine store.Engine) http.Handler {
 	r.Get("/station-auth", h.stationAuth)
 	r.Put("/station-onboarding", h.stationOnboarding)
 	r.Get("/certificates/{certificateHash}", h.certificate)
+	r.Get("/tenants/{orgId}/trust", h.tenantTrust)
 	return r
 }
 
@@ -403,6 +450,74 @@ func (h *handler) certificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, CertificateResponse{Certificate: cert})
+}
+
+// tenantTrust returns what the client certificates of the charge stations of an org are
+// checked against: the trust anchors of the org that are neither revoked nor expired, and
+// its revoked certificates that have not expired.
+//
+// The org is the only thing that is looked at. The status of its tenant is not: the
+// charge stations of a suspended or cancelled tenant keep connecting, so the answer is
+// the same for them. An org that is not known has no anchors and no revoked certificates,
+// like an org that never uploaded or was issued anything.
+func (h *handler) tenantTrust(w http.ResponseWriter, r *http.Request) {
+	requested := chi.URLParam(r, "orgId")
+	parsed, err := uuid.Parse(requested)
+	// only the form with hyphens: uuid.Parse also reads the URN and the braced form
+	if err != nil || len(requested) != len(parsed.String()) {
+		writeError(w, http.StatusBadRequest, "orgId: a UUID is required")
+		return
+	}
+	orgId := parsed.String()
+	now := h.clock.Now()
+
+	anchors, err := h.engine.ListTrustAnchors(r.Context(), orgId)
+	if err != nil {
+		trustError(w, r, err)
+		return
+	}
+	revoked, err := h.engine.ListRevokedCertificates(r.Context(), orgId, now)
+	if err != nil {
+		trustError(w, r, err)
+		return
+	}
+
+	// never null: the gateway reads two lists
+	resp := TenantTrustResponse{
+		OrgId:   orgId,
+		Anchors: make([]TrustAnchorResponse, 0, len(anchors)),
+		Revoked: make([]RevokedCertificateResponse, 0, len(revoked)),
+	}
+	for _, anchor := range anchors {
+		// every intermediate that is not revoked stays trusted until it expires, also
+		// when a newer one signs: the certificates that it issued are still in use
+		if !pki.TrustedAt(anchor, now) {
+			continue
+		}
+		resp.Anchors = append(resp.Anchors, TrustAnchorResponse{
+			Id:                anchor.Id,
+			Kind:              string(anchor.Kind),
+			FingerprintSHA256: anchor.FingerprintSHA256,
+			Pem:               anchor.CertificatePem,
+		})
+	}
+	for _, cert := range revoked {
+		resp.Revoked = append(resp.Revoked, RevokedCertificateResponse{
+			SerialNumber:            cert.SerialNumber,
+			IssuerFingerprintSHA256: cert.IssuerFingerprintSHA256,
+		})
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// trustError answers a trust lookup that failed: 501 when the storage engine keeps no
+// trust anchors, which the gateway takes for "no trust per tenant here", otherwise 500.
+func trustError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrNotImplemented) {
+		writeError(w, http.StatusNotImplemented, ErrorNoTrustStore)
+		return
+	}
+	internalError(w, r, err)
 }
 
 // singleValue returns the value of a query parameter that is given once and not empty.

@@ -195,6 +195,10 @@ paths:
     $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages~1{messageId}'
   /cs/{csId}/status-history:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1status-history'
+  /trust-anchors:
+    $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors'
+  /trust-anchors/{anchorId}:
+    $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors~1{anchorId}'
 components:
   securitySchemes:
     bearerAuth:
@@ -550,3 +554,11 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReport'
     AvailabilityReports:
       $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReports'
+    TrustAnchorKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorKind'
+    TrustAnchor:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchor'
+    TrustAnchorUpload:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorUpload'
+    TrustAnchorList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorList'

@@ -3,13 +3,16 @@
 package pki_test
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"errors"
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,4 +168,101 @@ func TestNewUploadedTrustAnchor(t *testing.T) {
 			assert.Equal(t, tc.field, trustErr.Field, name)
 		}
 	})
+}
+
+func TestTrustedAt(t *testing.T) {
+	notBefore := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	notAfter := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	ca := pkitest.NewRoot(t, "Site CA", pkitest.Validity(notBefore, notAfter))
+	anchor, err := pki.NewUploadedTrustAnchor("", testOrg, "", ca.Pem)
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		at      time.Time
+		expired bool
+	}{
+		"while it is valid":                  {notBefore.Add(time.Hour), false},
+		"before its validity starts":         {notBefore.Add(-time.Hour), false},
+		"at the last moment of its validity": {notAfter, false},
+		"in another time zone":               {notAfter.In(time.FixedZone("east", 2*60*60)), false},
+		"right after its validity":           {notAfter.Add(time.Nanosecond), true},
+		"long after its validity":            {notAfter.AddDate(1, 0, 0), true},
+	} {
+		assert.Equal(t, tc.expired, pki.ExpiredAt(anchor, tc.at), name)
+		assert.Equal(t, !tc.expired, pki.TrustedAt(anchor, tc.at), name)
+	}
+
+	// a revoked anchor is not trusted, whenever it was revoked, and is not expired by that
+	revokedAt := notBefore.Add(24 * time.Hour)
+	revoked := *anchor
+	revoked.RevokedAt = &revokedAt
+	for _, at := range []time.Time{notBefore, revokedAt, revokedAt.Add(time.Hour), notAfter} {
+		assert.False(t, pki.TrustedAt(&revoked, at), at)
+		assert.False(t, pki.ExpiredAt(&revoked, at), at)
+	}
+	assert.True(t, pki.TrustedAt(anchor, revokedAt.Add(time.Hour)), "the anchor itself is as it was")
+}
+
+func TestOfPlatformCA(t *testing.T) {
+	root := pkitest.NewRoot(t, "Station Root")
+	issuing := root.NewCA(t, "Station Issuing")
+	tenant := issuing.NewCA(t, "Tenant CA")
+	earlierRoot := pkitest.NewRoot(t, "Earlier Station Root")
+	earlierIssuing := earlierRoot.NewCA(t, "Earlier Station Issuing")
+	issuingCAs := []*store.PlatformIssuingCA{
+		{Id: "earlier", CertificatePem: earlierIssuing.Pem, RootCertificatePem: earlierRoot.Pem},
+		{Id: "current", CertificatePem: issuing.Pem, RootCertificatePem: root.Pem},
+	}
+
+	// the key of the root in a certificate with another name and another serial number
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: "Site CA"},
+		NotBefore:             root.Cert.NotBefore,
+		NotAfter:              root.Cert.NotAfter,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &root.Key.PublicKey, root.Key)
+	require.NoError(t, err)
+	renamedRoot, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	for name, cert := range map[string]*x509.Certificate{
+		"the root":                                root.Cert,
+		"the issuing CA":                          issuing.Cert,
+		"the root of an earlier issuing CA":       earlierRoot.Cert,
+		"an earlier issuing CA":                   earlierIssuing.Cert,
+		"the intermediate of a tenant":            tenant.Cert,
+		"an issuing CA of the root that is new":   root.NewCA(t, "Station Issuing 2").Cert,
+		"the key of the root, another name":       renamedRoot,
+		"what the issuing CA signed, whatever it": issuing.NewLeaf(t, "CP001").Cert,
+	} {
+		of, err := pki.OfPlatformCA(cert, issuingCAs)
+		require.NoError(t, err, name)
+		assert.True(t, of, name)
+	}
+
+	own := pkitest.NewRoot(t, "Site CA")
+	for name, cert := range map[string]*x509.Certificate{
+		"the CA of an org":                          own.Cert,
+		"a CA below the CA of an org":               own.NewCA(t, "Site Sub CA").Cert,
+		"a CA with the name of the root":            pkitest.NewRoot(t, "Station Root").Cert,
+		"a certificate that an intermediate signed": tenant.NewLeaf(t, "CP001").Cert,
+	} {
+		of, err := pki.OfPlatformCA(cert, issuingCAs)
+		require.NoError(t, err, name)
+		assert.False(t, of, name)
+	}
+
+	// a platform without issuing CAs has no hierarchy
+	of, err := pki.OfPlatformCA(root.Cert, nil)
+	require.NoError(t, err)
+	assert.False(t, of)
+
+	// an issuing CA that cannot be read is an error, not "no"
+	_, err = pki.OfPlatformCA(own.Cert, []*store.PlatformIssuingCA{{Id: "broken", CertificatePem: "no certificate", RootCertificatePem: root.Pem}})
+	require.ErrorIs(t, err, pki.ErrInvalidCertificate)
+	assert.Contains(t, err.Error(), "broken")
 }

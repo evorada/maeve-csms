@@ -132,8 +132,8 @@ exist (`404`). In "dev" mode with `mode = "multi"` set `[api.auth.dev] org_id` t
 default org is not a tenant, so the dev caller would reach nothing.
 
 While the platform has suspended a tenant (`mode = "multi"`), the operations that create or change what the
-tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write` or
-`cpms.cdr.write` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
+tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write`,
+`cpms.cdr.write` or `cpms.pki.manage` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
 charge stations (`cpms.connector.command`) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
@@ -802,6 +802,55 @@ Firestore storage has no presence ledger: the usage is answered with 501.
 [usage]
 completeness_lag = "10m"
 ```
+
+#### The trust anchors of a tenant
+
+A charge station whose security profile is TLS with a client certificate proves who it is
+with that certificate. The trust anchors of an org are the CA certificates that the
+client certificates of its charge stations may chain to: the intermediate CAs that the
+platform keeps for the org (`platform_intermediate`), and the certificates of CAs of its
+own that the org uploaded (`uploaded`). A trust anchor is trusted while it is not revoked
+and its validity has not ended. The gateway reads the trusted ones, with the revoked
+certificates of the org, from the
+[internal API](../internalapi/README.md#look-up-the-trust-of-a-tenant).
+
+An org manages the CA certificates that it uploaded through the API (`/api/v0`):
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /trust-anchors?orgId=` | `cpms.station.read` | Every trust anchor of the org in the order in which they were added, also the revoked and the expired ones: `id`, `kind`, `label`, `fingerprintSha256`, `subject`, `notBefore`, `notAfter`, `signing`, `generation` (a platform intermediate only), `revokedAt` (a revoked one only) and `createdAt`. Never a certificate, a key or the reference of a key. The list is complete, without pages |
+| `POST /trust-anchors` | `cpms.pki.manage` | Uploads the certificate of a CA: `certificatePem`, and optionally `label` and `orgId`. Answers 201 with the trust anchor |
+| `DELETE /trust-anchors/{anchorId}?orgId=` | `cpms.pki.manage` | Deletes a trust anchor that the org uploaded. A platform intermediate is not deleted: 409 with the error `invalid_state` |
+
+The org is the one in `orgId`, and without it the org of the caller. An org outside the
+scope of the caller, and a trust anchor that the org does not have, is answered with 404.
+
+An upload is one PEM block of the type `CERTIFICATE`, at most 16384 characters with the
+text around it, and nothing else: never a private key. It must be the certificate of a CA
+whose key usage allows signing certificates, and its validity must not have ended; a
+certificate whose validity has not started yet is taken. A certificate of the CA of the
+platform itself (its root, an issuing CA, or what one of them signed, such as the
+intermediate of any org) is refused: an org that trusted one would accept the client
+certificates of charge stations of other orgs. An upload that breaks one of these rules is
+answered with 422 and the field (`certificatePem`), and the answer never repeats the text
+that was sent; one that breaks the schema of the request with 400. A certificate that the
+org has as a trust anchor already is answered with 409 and the error `already_exists`; the
+same certificate can be a trust anchor of several orgs. An org has at most 32 uploaded
+trust anchors, and an upload beyond that is answered with 409 and the error
+`limit_reached`; its platform intermediates do not count. The manager logs every upload
+and every delete with the org, the id of the trust anchor and the caller.
+
+A tenant that is suspended reads its trust anchors and cannot upload or delete one (403,
+`tenant_suspended`): its charge stations keep connecting with the trust anchors that it
+has. Deleting a trust anchor disconnects no charge station. A charge station whose
+certificate chains to that trust anchor only is refused when it connects again, once the
+gateway has read the trust of the org again.
+
+Trust anchors are only stored in PostgreSQL and in memory: with Firestore the three
+operations answer 501. With PostgreSQL the uploads of an org run one at a time, under the
+session advisory lock of the CA of the org, so that the limit holds on every instance of
+the manager: the manager needs connections that reach PostgreSQL directly, or through a
+pooler in session mode.
 
 ### Contract certificate validator
 

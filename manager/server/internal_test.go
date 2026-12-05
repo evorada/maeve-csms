@@ -52,8 +52,14 @@ func TestInternalHandlerServesTheGatewayLookups(t *testing.T) {
 	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_internal/v1/certificates/unknown", nil))
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
+	// the trust anchors of the org that the station-auth lookup answered
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_internal/v1/tenants/"+store.LegacyOrgId+"/trust", nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.JSONEq(t, `{"orgId": "`+store.LegacyOrgId+`", "anchors": [], "revoked": []}`, rr.Body.String())
+
 	t.Run("the api and the legacy pages are not served on the internal listener", func(t *testing.T) {
-		for _, target := range []string{"/", "/station-auth?host=localhost&stationId=CP001", "/api/v0/cs/CP001/auth", "/adminui", "/transactions"} {
+		for _, target := range []string{"/", "/station-auth?host=localhost&stationId=CP001", "/tenants/" + store.LegacyOrgId + "/trust", "/api/v0/cs/CP001/auth", "/adminui", "/transactions"} {
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, target, nil))
 			assert.Equal(t, http.StatusNotFound, rr.Code, target)

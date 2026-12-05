@@ -7,9 +7,11 @@
 package pki
 
 import (
+	"bytes"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
@@ -68,4 +70,45 @@ func NewUploadedTrustAnchor(id, orgId, label, pemData string) (*store.TrustAncho
 		Label:          label,
 		CertificatePem: pemData,
 	})
+}
+
+// ExpiredAt reports whether the validity of the certificate of the anchor has ended at
+// the time. A certificate is valid up to and including its NotAfter, as in the register
+// of the issued certificates (store.TrustStore.ListRevokedCertificates).
+func ExpiredAt(anchor *store.TrustAnchor, at time.Time) bool {
+	return anchor.NotAfter.Before(at)
+}
+
+// TrustedAt reports whether the client certificates of the charge stations of the org of
+// the anchor may chain to the anchor at the time: it is not revoked and not expired.
+//
+// An anchor whose validity has not started yet counts: whoever checks a chain checks the
+// validity of every certificate of it at the time of the check, and would otherwise have
+// to ask again when the validity starts.
+func TrustedAt(anchor *store.TrustAnchor, at time.Time) bool {
+	return anchor.RevokedAt == nil && !ExpiredAt(anchor, at)
+}
+
+// OfPlatformCA reports whether the certificate is part of the CA hierarchy of the platform
+// itself, as the issuing CAs say it: it has the key of one of them or of the root of one
+// of them, or one of these signed it. What an issuing CA signed is the intermediate of a
+// tenant; what a root signed is an issuing CA.
+//
+// Such a certificate must not become the uploaded trust anchor of an org: an org that
+// trusts the root or an issuing CA trusts the certificates of the charge stations of
+// every other org, and one that trusts the intermediate of another org trusts those of
+// that org.
+func OfPlatformCA(cert *x509.Certificate, issuingCAs []*store.PlatformIssuingCA) (bool, error) {
+	for _, ca := range issuingCAs {
+		for _, pemData := range []string{ca.CertificatePem, ca.RootCertificatePem} {
+			platform, err := ParseCertificatePEM(pemData)
+			if err != nil {
+				return false, fmt.Errorf("platform issuing CA %s: %w", ca.Id, err)
+			}
+			if bytes.Equal(cert.RawSubjectPublicKeyInfo, platform.RawSubjectPublicKeyInfo) || cert.CheckSignatureFrom(platform) == nil {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

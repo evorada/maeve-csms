@@ -236,6 +236,7 @@ func TestManifest(t *testing.T) {
 	assert.NotContains(t, manifest.Permissions, tenancy.PermTenantManage)
 	assert.Contains(t, manifest.Permissions, tenancy.PermStationWrite)
 	assert.Contains(t, manifest.Permissions, "cpms.cdr.write")
+	assert.Contains(t, manifest.Permissions, "cpms.pki.manage")
 	// the types of the domain events with the product, as the type of their CloudEvents
 	assert.JSONEq(t, `[
 		"cpms.station.registered",

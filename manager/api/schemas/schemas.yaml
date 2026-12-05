@@ -4994,3 +4994,108 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailabilityReport'
+    TrustAnchorKind:
+      type: string
+      description: |
+        Where a trust anchor comes from: an intermediate CA that the platform keeps for the
+        org and signs the certificates of its charge stations with (`platform_intermediate`),
+        or the certificate of a CA of its own that the org uploaded (`uploaded`)
+      enum:
+      - platform_intermediate
+      - uploaded
+      x-enum-varnames:
+      - TrustAnchorKindPlatformIntermediate
+      - TrustAnchorKindUploaded
+    TrustAnchor:
+      type: object
+      description: |
+        The certificate of a CA that the client certificates of the charge stations of an org
+        may chain to. It is trusted while it is not revoked and its validity has not ended
+      required:
+      - id
+      - orgId
+      - kind
+      - label
+      - fingerprintSha256
+      - subject
+      - notBefore
+      - notAfter
+      - signing
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/TrustAnchorKind'
+        label:
+          type: string
+          description: The name that the org gave the trust anchor; empty when it gave none
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        subject:
+          type: string
+          description: The subject of the certificate
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate; the trust anchor is not trusted after it
+        signing:
+          type: boolean
+          description: Whether this is the platform intermediate that signs the new certificates of the charge stations of the org; always `false` for an uploaded trust anchor
+        generation:
+          type: integer
+          minimum: 1
+          description: Counts the platform intermediates of the org (1, 2, ...); left out for an uploaded trust anchor
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the trust anchor was revoked, from when on it is not trusted; left out when it is not revoked
+        createdAt:
+          type: string
+          format: date-time
+          description: When the trust anchor was added
+    TrustAnchorUpload:
+      type: object
+      description: The certificate of a CA that an org uploads as a trust anchor
+      required:
+      - certificatePem
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: The org of the trust anchor; the org of the caller when left out, or an org in its scope
+        label:
+          type: string
+          maxLength: 128
+          description: A name for the trust anchor
+        certificatePem:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: |
+            The certificate as one PEM block of the type `CERTIFICATE`: the certificate of a CA
+            whose key usage allows signing certificates and whose validity has not ended.
+            Nothing else may be in the text, and never a private key
+    TrustAnchorList:
+      type: object
+      description: Every trust anchor of an org - the list is complete, an org has few of them
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustAnchor'

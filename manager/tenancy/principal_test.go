@@ -55,7 +55,7 @@ func TestAllPermissionsAreDistinct(t *testing.T) {
 		assert.Falsef(t, seen[perm], "%s is listed twice", perm)
 		seen[perm] = true
 	}
-	assert.Len(t, tenancy.AllPermissions, 12)
+	assert.Len(t, tenancy.AllPermissions, 13)
 }
 
 func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testing.T) {
@@ -72,4 +72,8 @@ func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testi
 	assert.Contains(t, tenancy.AllPermissions, tenancy.PermTenantManage)
 	// the platform can give the permission to read the tokens in the message log
 	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermMessageLogReadSensitive)
+	// and the permission to manage the CA certificates of an org
+	assert.Equal(t, "cpms.pki.manage", tenancy.PermPkiManage)
+	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermPkiManage)
+	assert.True(t, tenancy.WritePermissions[tenancy.PermPkiManage], "a suspended tenant does not change its CA certificates")
 }

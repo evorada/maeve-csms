@@ -417,6 +417,7 @@ func TestInternalListenerOnlyAuthenticatesTheControlPlane(t *testing.T) {
 		"/health":                                                       http.StatusOK,
 		"/metrics":                                                      http.StatusOK,
 		"/api/openapi.json":                                             http.StatusOK,
+		"/_internal/v1/tenants/" + orgA + "/trust":                      http.StatusOK,
 	}
 	check := func(t *testing.T, handler http.Handler, controlPlaneStatus int) {
 		t.Helper()
