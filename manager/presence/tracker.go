@@ -44,6 +44,12 @@ const (
 	// writeTimeout bounds the work on one sighting: looking up the charge station and
 	// its connectors and writing their rows.
 	writeTimeout = 10 * time.Second
+	// MaxWriteDelay is how long after a sighting its rows can still be written, by the
+	// clock of the instance that writes them: the sighting waits at most MaxSightingAge
+	// and its write takes at most writeTimeout. So the rows of a UTC day can change until
+	// MaxWriteDelay after the end of the day, and no longer: who reads a day as final
+	// waits longer than this.
+	MaxWriteDelay = MaxSightingAge + writeTimeout
 	// warnEvery is the shortest time between two warnings about the same kind of loss.
 	warnEvery = time.Minute
 )

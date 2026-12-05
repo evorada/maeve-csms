@@ -8,6 +8,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 )
 
 // Version is the version of the manager in the manifest. It is set when the manager is
@@ -32,8 +33,8 @@ func version() string {
 // BuildManifest describes the manager to the platform: the product, the kinds of
 // resources, the permissions that the platform can give to the callers of the API, the
 // types of the domain events (with the product, like "cpms.session.completed", the type
-// of their CloudEvents) and the schema of the tenant config. The permission to manage
-// tenants is not part of it.
+// of their CloudEvents), the meters whose usage facts it answers and the schema of the
+// tenant config. The permission to manage tenants is not part of it.
 func BuildManifest() Manifest {
 	return Manifest{
 		Product:      events.Product,
@@ -42,9 +43,22 @@ func BuildManifest() Manifest {
 		Resources:    []string{"station", "connector", "location", "token", "session"},
 		Permissions:  slices.Clone(tenancy.ManifestPermissions),
 		Events:       eventTypes(),
-		Meters:       []map[string]interface{}{},
+		Meters:       meters(),
 		ConfigSchema: tenancy.ConfigSchema(),
 	}
+}
+
+// meters returns the meters that GetTenantUsage answers, as the manifest describes them.
+func meters() []map[string]interface{} {
+	described := []map[string]interface{}{}
+	for _, meter := range usage.Meters() {
+		described = append(described, map[string]interface{}{
+			"key":         meter.Key,
+			"unit":        meter.Unit,
+			"aggregation": meter.Aggregation,
+		})
+	}
+	return described
 }
 
 // eventTypes returns the full names of the types of the event catalogue.

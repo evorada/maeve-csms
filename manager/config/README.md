@@ -95,6 +95,7 @@ Configuration is defined in TOML.
 | status_history | retention_days              | int    | How many days of the history of the statuses of the connectors and of the connections of the charge stations are kept, e.g. `400` (the default). At least 1. The daily job `status-history-prune` deletes the older entries. See [the status history](#the-status-history). Not with Firestore storage |
 | presence      | throttle                    | string | How often, at most, an instance of the manager writes the sightings of one charge station to the presence ledger within a day, e.g. `"15m"` (the default). A positive duration. The first sighting of a UTC day is always written. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | presence      | retention_days              | int    | How many days of the presence ledger are kept besides today, e.g. `400` (the default). At least 1. The hourly job `presence-prune` deletes the older days. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
+| usage         | completeness_lag            | string | How long after the end of a UTC day the usage facts of that day are answered as complete, e.g. `"10m"` (the default). Longer than "5m10s", the time in which the presence ledger can still write a row of a day that has ended. See [the usage facts](#the-usage-facts) |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -698,7 +699,8 @@ the rollover runs before that.
 
 The rows of a day can change for a short time after the day has ended: a sighting of its
 last moment is written at most 5 minutes after midnight, by a write that takes at most 10
-seconds. Whoever reads a day as final waits that long.
+seconds. Whoever reads a day as final waits that long: see
+[the usage facts](#the-usage-facts).
 
 The job `presence-prune` deletes the rows of the days before today minus
 `retention_days`, every hour on one instance: today and the `retention_days` days before
@@ -726,6 +728,79 @@ jobs do not run.
 [presence]
 throttle = "15m"
 retention_days = 400
+```
+
+#### The usage facts
+
+The usage of an org is what the platform bills it for. The platform reads it from the
+control plane, as facts: for a meter and a UTC day, one row for each subject that counts
+on that day, with its quantity.
+
+`GET /_control/v1/tenants/{orgId}/usage?meter=cpms.active_connectors&date=YYYY-MM-DD`
+(operation `getTenantUsage` of
+[`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)) answers them to a
+service of the platform that has the permission `cpms.tenant.manage`, for every tenant,
+whatever the org of its token. The meters are listed in the manifest
+(`GET /_control/v1/manifest`).
+
+The one meter is `cpms.active_connectors` (unit `connector-day`): one fact with the
+quantity 1 for each connector that [the presence ledger](#the-presence-ledger) has for
+the org and the day. What the ledger counts is therefore what is billed:
+
+* The subject key of a fact is the subject key of the connector in the ledger, which is
+  its id in the inventory of the org (`{station}#{evse}`, or
+  `{station}#{evse}.{connector}` when the EVSE has more than one connector). Its `attrs`
+  are `station` (the id of the charge station without the org key), `station_key`,
+  `evse_id`, `connector_id`, and `first_seen` and `last_seen` of the row of the ledger.
+* A connector is one fact, however many rows the ledger has with its subject key. When
+  the one connector of an EVSE is replaced by a connector with another id during a day,
+  the ledger has a row for each of the two with the subject key of the EVSE; they are
+  answered as one fact, with the earliest `first_seen`, the latest `last_seen` and the
+  ids of the row that was seen last.
+* A charge station that moved to another org during a day has rows of that day with both
+  orgs, and counts for both.
+* Only the rows of the org itself are answered, never those of the orgs below it.
+
+The platform reads a day more than once and compares what it got, so the answer is
+stable: the rows are ordered byte by byte by subject key, and the same rows at the same
+`as_of` are the same bytes.
+
+`complete` says whether the facts of the day are final. It is `true` once the day has
+ended (UTC) and `completeness_lag` has passed, and always `false` for today. Until then
+the rows can still change: a station that is sighted later in the day gets its rows, and
+`last_seen` moves. `completeness_lag` must be longer than 5 minutes and 10 seconds, the
+time after midnight in which the presence ledger can still write a row of the day that
+ended (see [the presence ledger](#the-presence-ledger)); the manager does not start with
+less. That time is measured by the clock of the instance that writes the row, and
+`complete` by the clock of the instance that answers: what the lag has above 5 minutes
+and 10 seconds, 4 minutes and 50 seconds by default, must cover the difference between
+the clocks of the instances. `as_of` is the time of the manager just before it read the
+ledger.
+
+With PostgreSQL storage the ledger is read in a transaction on the primary, also when a
+read replica is configured: a day that is answered as complete does not miss a row that
+the replica does not have yet. The tenant itself is looked up like everywhere else.
+
+Which days are answered:
+
+* today and the `retention_days` days of [`[presence]`](#the-presence-ledger) before it.
+  A day before them is answered with 410 and the error `expired_date`, whether the job
+  `presence-prune` already removed its rows or not;
+* not a day after today (UTC): 400 with the error `future_date`;
+* a day on which the ledger has no row of the org is answered with no rows. That is also
+  so for the days before the ledger existed (before the manager was upgraded), which are
+  complete and empty.
+
+A meter that the manifest does not list is answered with 400 and the error
+`unknown_meter`, an org that is not a tenant with 404. The status of the tenant is not
+looked at: a tenant that is suspended or cancelled gets the facts of the days on which
+its charge stations were served, like an active one.
+
+Firestore storage has no presence ledger: the usage is answered with 501.
+
+```toml
+[usage]
+completeness_lag = "10m"
 ```
 
 ### Contract certificate validator

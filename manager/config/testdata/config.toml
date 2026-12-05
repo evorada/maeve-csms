@@ -79,6 +79,9 @@ retention_days = 120
 throttle = "5m"
 retention_days = 500
 
+[usage]
+completeness_lag = "15m"
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

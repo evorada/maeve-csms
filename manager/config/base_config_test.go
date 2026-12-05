@@ -201,6 +201,9 @@ func TestParseConfig(t *testing.T) {
 			Throttle:      "5m",
 			RetentionDays: 500,
 		},
+		Usage: config.UsageConfig{
+			CompletenessLag: "15m",
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

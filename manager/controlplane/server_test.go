@@ -259,8 +259,8 @@ func TestManifest(t *testing.T) {
 		"cpms.tariff.updated",
 		"cpms.session.rule_triggered"
 	]`, string(manifest.Events))
-	// an empty list, not null
-	assert.JSONEq(t, `[]`, string(manifest.Meters))
+	// the meters whose usage facts the control plane answers
+	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))
 	// the schema of the tenant config, as the manager itself applies it
 	var schema map[string]any
 	require.NoError(t, json.Unmarshal(tenancy.ConfigSchema(), &schema))

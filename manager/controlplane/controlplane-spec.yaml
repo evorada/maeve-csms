@@ -286,6 +286,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /tenants/{orgId}/usage:
+    parameters:
+      - $ref: '#/components/parameters/OrgId'
+    get:
+      operationId: getTenantUsage
+      summary: Read the usage facts of a tenant
+      description: |
+        Returns what the org used on a UTC day, as the facts that billing counts: one row
+        for each subject of the meter that counts on that day, with its quantity. Only
+        the facts of the org itself are returned, never those of the orgs below it. A
+        tenant that is suspended or cancelled gets its facts like an active one.
+
+        The meter `cpms.active_connectors` has one row with the quantity 1 for each
+        connector that was registered to the org on that day while its charge station was
+        connected to the manager or talked to it. The subject key is the id of the
+        connector in the inventory of the org (`type=connector`). A charge station that
+        moved to another org during the day counts for both orgs on that day. A connector
+        is never counted twice for an org on a day: when the one connector of an EVSE was
+        replaced by a connector with another id, the two are one row.
+
+        The rows are ordered byte by byte by subject key, and the answer for the same
+        facts and the same `as_of` is the same, byte for byte. The rows of a day can
+        still change while `complete` is false. A day that is complete does not change
+        any more, until the manager no longer keeps it.
+      parameters:
+        - name: meter
+          in: query
+          required: true
+          description: The meter, the `key` of one of the `meters` of the manifest
+          schema:
+            type: string
+        - name: date
+          in: query
+          required: true
+          description: The UTC day, `YYYY-MM-DD` - today or a day before it that the manager still keeps
+          schema:
+            type: string
+            format: date
+            x-go-type: string
+      responses:
+        '200':
+          description: The facts of the day
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageReport'
+        '400':
+          description: |
+            The request cannot be answered; `field` names the parameter:
+            - `invalid_field`: the org id is not a UUID, `meter` or `date` is missing, or
+              `date` is not a day
+            - `unknown_meter`: `meter` is not a meter of the manifest
+            - `future_date`: `date` is after today (UTC)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/TenantNotFound'
+        '410':
+          description: '`expired_date`: `date` is before the days that the manager keeps (`presence.retention_days`)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The storage of the manager keeps no usage facts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events:
     get:
       operationId: listEvents
@@ -675,6 +750,10 @@ components:
             type: string
         meters:
           type: array
+          description: |
+            The meters whose usage facts `GET /tenants/{orgId}/usage` returns. Each has
+            its `key` (like `cpms.active_connectors`), the `unit` of the quantity of a
+            fact and the `aggregation` of the facts of a period.
           items:
             type: object
             additionalProperties: true
@@ -959,6 +1038,83 @@ components:
             - `token`: `type` and `valid` (`true` or `false`)
           additionalProperties:
             type: string
+    UsageReport:
+      type: object
+      description: The usage facts of an org for one meter and one UTC day.
+      required:
+        - meter
+        - date
+        - complete
+        - as_of
+        - rows
+      properties:
+        meter:
+          type: string
+          description: The meter of the request
+        date:
+          type: string
+          format: date
+          description: The UTC day of the request
+        complete:
+          type: boolean
+          description: |
+            Whether the day is final: it has ended (UTC) and the time in which the manager
+            can still record something of it has passed (`usage.completeness_lag` of the
+            config of the manager, 10 minutes by default). Always false for today.
+        as_of:
+          type: string
+          format: date-time
+          description: The time of the manager just before it read the facts, in UTC
+        rows:
+          type: array
+          description: The facts, one for each subject key, ordered byte by byte by subject key; empty when there are none
+          items:
+            $ref: '#/components/schemas/UsageRow'
+      x-go-type: usage.Report
+      x-go-type-import:
+        path: github.com/thoughtworks/maeve-csms/manager/usage
+    UsageRow:
+      type: object
+      description: One fact - what a subject of the org used on the day.
+      required:
+        - org_id
+        - subject_key
+        - quantity
+        - attrs
+      properties:
+        org_id:
+          type: string
+          description: The org of the request
+        subject_key:
+          type: string
+          description: |
+            What was used. For `cpms.active_connectors` the id of the connector in the
+            inventory: `{station_key}#{ocpp_evse_id}` when its EVSE has one connector
+            (always so for OCPP 1.6), `{station_key}#{ocpp_evse_id}.{ocpp_connector_id}`
+            when it has more.
+        quantity:
+          type: integer
+          format: int64
+          description: How much was used, in the unit of the meter. Always 1 for `cpms.active_connectors`
+        attrs:
+          type: object
+          description: |
+            What describes the subject. For `cpms.active_connectors`:
+            - `station`: the id of the charge station, without the org key
+            - `station_key`: the station key
+            - `evse_id` and `connector_id`: the OCPP ids of the connector (an OCPP 1.6
+              connector N is EVSE N with the connector 1)
+            - `first_seen` and `last_seen`: the first and the last time of the day at
+              which the manager saw the charge station with the connector, by its own
+              clock, in UTC to the microsecond
+
+            Of two connectors that are one row (see the operation), the row has the
+            earliest `first_seen`, the latest `last_seen` and the ids of the connector
+            that was seen last.
+          additionalProperties: true
+      x-go-type: usage.Row
+      x-go-type-import:
+        path: github.com/thoughtworks/maeve-csms/manager/usage
     ErrorDetail:
       type: object
       required:

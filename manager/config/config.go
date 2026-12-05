@@ -42,6 +42,7 @@ import (
 	mqtt2 "github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
 	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"go.opentelemetry.io/contrib/detectors/gcp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -178,6 +179,9 @@ type Config struct {
 	// PresenceRetention removes the days of the presence ledger that are older than its
 	// retention. It is nil with Firestore storage.
 	PresenceRetention *presence.Retention
+	// Usage answers the usage facts of the orgs, which are counted from the presence
+	// ledger, to the control plane. It is nil with Firestore storage.
+	Usage *usage.Service
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -410,6 +414,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	usageCompletenessLag, err := parseUsageConfig(&cfg.Usage)
+	if err != nil {
+		return nil, err
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -558,6 +567,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 	c.PresenceRollover = getPresenceRollover(c.Presence, c.Storage)
 	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
+	c.Usage = getUsageService(usageCompletenessLag, &cfg.Presence, cfg.Storage.Type, c.Storage)
 	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
 	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
 
