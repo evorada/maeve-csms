@@ -495,6 +495,25 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.DeleteStatusHistoryForOrg(ctx, "org001")
 			return err
 		},
+		"TouchConnectorPresence": func() error {
+			return s.TouchConnectorPresence(ctx, "org001", "cs001", []store.ConnectorRef{{EvseId: 1, ConnectorId: 1, SubjectKey: "cs001#1"}}, time.Now())
+		},
+		"ListConnectorPresence": func() error {
+			_, err := s.ListConnectorPresence(ctx, "org001", time.Now())
+			return err
+		},
+		"PruneConnectorPresence": func() error {
+			_, err := s.PruneConnectorPresence(ctx, time.Now())
+			return err
+		},
+		"DeleteConnectorPresenceForOrg": func() error {
+			_, err := s.DeleteConnectorPresenceForOrg(ctx, "org001")
+			return err
+		},
+		"ListConnectedStationKeys": func() error {
+			_, err := s.ListConnectedStationKeys(ctx)
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

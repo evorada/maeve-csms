@@ -26,4 +26,7 @@ type ConnectivityStore interface {
 	// LastConnectedAt and LastHeartbeat is before seenBefore as disconnected at `now`
 	// and returns their ids. A station with none of the three is left alone.
 	DisconnectStaleStations(ctx context.Context, seenBefore, now time.Time) ([]string, error)
+	// ListConnectedStationKeys returns the keys of the stations that are marked connected,
+	// ordered byte by byte; an empty list when there is none.
+	ListConnectedStationKeys(ctx context.Context) ([]string, error)
 }

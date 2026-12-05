@@ -95,6 +95,7 @@ type Querier interface {
 	// completed_at. The subquery has an alias only for sqlc, which would find the columns
 	// ambiguous without it.
 	DeleteCompletedCommandsBefore(ctx context.Context, arg DeleteCompletedCommandsBeforeParams) (int64, error)
+	DeleteConnectorPresenceForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteDiagnosticsRequest(ctx context.Context, chargeStationID string) error
 	DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMessageParams) error
 	DeleteFirmwareUpdateRequest(ctx context.Context, chargeStationID string) error
@@ -253,6 +254,11 @@ type Querier interface {
 	ListChargeStationSettings(ctx context.Context, arg ListChargeStationSettingsParams) ([]ChargeStationSetting, error)
 	ListChargeStationTriggers(ctx context.Context, arg ListChargeStationTriggersParams) ([]ChargeStationTrigger, error)
 	ListCommands(ctx context.Context, arg ListCommandsParams) ([]Command, error)
+	// The stations that are marked connected, ordered byte by byte.
+	ListConnectedStationKeys(ctx context.Context) ([]string, error)
+	// The rows of an org for a day, ordered byte by byte (COLLATE "C", as the other backends
+	// compare) so that the same rows always come in the same order.
+	ListConnectorPresence(ctx context.Context, arg ListConnectorPresenceParams) ([]ConnectorPresenceDay, error)
 	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ConnectorStatus, error)
 	ListDeviceReports(ctx context.Context, arg ListDeviceReportsParams) ([]DeviceReport, error)
 	ListDiagnosticsRequests(ctx context.Context, arg ListDiagnosticsRequestsParams) ([]DiagnosticsRequest, error)
@@ -347,6 +353,7 @@ type Querier interface {
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
+	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)
 	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
@@ -442,6 +449,11 @@ type Querier interface {
 	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
 	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
 	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
+	// One row for each connector of the arrays, for the UTC day of seen_at. A row that exists
+	// is widened: the earliest and the latest time that it was touched with, and the subject
+	// key of the latest. Touching again with the same values changes nothing, so several
+	// instances can write the same row in any order.
+	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another

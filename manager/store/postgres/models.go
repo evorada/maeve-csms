@@ -318,6 +318,17 @@ type Command struct {
 	RedactPaths      []string           `db:"redact_paths" json:"redact_paths"`
 }
 
+type ConnectorPresenceDay struct {
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey  string             `db:"station_key" json:"station_key"`
+	EvseID      int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID int32              `db:"connector_id" json:"connector_id"`
+	SubjectKey  string             `db:"subject_key" json:"subject_key"`
+	Day         pgtype.Date        `db:"day" json:"day"`
+	FirstSeen   pgtype.Timestamptz `db:"first_seen" json:"first_seen"`
+	LastSeen    pgtype.Timestamptz `db:"last_seen" json:"last_seen"`
+}
+
 type ConnectorStatus struct {
 	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
 	ConnectorID          int32              `db:"connector_id" json:"connector_id"`

@@ -288,6 +288,47 @@ func TestConnectivityStore(t *testing.T, newStore func(t *testing.T) store.Engin
 		assertTime(t, now, getStatus(t, s, "stale").LastDisconnectedAt, "stale LastDisconnectedAt")
 	})
 
+	t.Run("the connected stations are listed in the order of their keys", func(t *testing.T) {
+		s := newStore(t)
+
+		keys, err := s.ListConnectedStationKeys(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, keys, "a list, also when no station is connected")
+		assert.Empty(t, keys)
+
+		// byte by byte: an upper case letter before a lower case one, a digit before both
+		require.True(t, connect(t, s, "k7f2.cs002", "conn-1", atSecond(0)))
+		require.True(t, connect(t, s, "k7f2.CS010", "conn-2", atSecond(0)))
+		require.True(t, connect(t, s, "a1b2.cs001", "conn-3", atSecond(0)))
+		require.True(t, connect(t, s, "k7f2.1", "conn-4", atSecond(0)))
+		// its socket closed
+		require.True(t, connect(t, s, "k7f2.closed", "conn-5", atSecond(0)))
+		require.True(t, disconnect(t, s, "k7f2.closed", "conn-5", atSecond(10)))
+		// marked connected by what it reported, without a connection event
+		require.NoError(t, s.UpdateHeartbeat(ctx, "k7f2.heartbeat-only", atSecond(20)))
+		// found stale by the sweep
+		require.True(t, connect(t, s, "k7f2.stale", "conn-6", atSecond(0)))
+		require.NoError(t, s.TouchStationLastSeen(ctx, "k7f2.cs002", atSecond(500)))
+		require.NoError(t, s.TouchStationLastSeen(ctx, "k7f2.CS010", atSecond(500)))
+		require.NoError(t, s.TouchStationLastSeen(ctx, "a1b2.cs001", atSecond(500)))
+		require.NoError(t, s.TouchStationLastSeen(ctx, "k7f2.1", atSecond(500)))
+		require.NoError(t, s.UpdateHeartbeat(ctx, "k7f2.heartbeat-only", atSecond(500)))
+		stale, err := s.DisconnectStaleStations(ctx, atSecond(300), atSecond(600))
+		require.NoError(t, err)
+		require.Equal(t, []string{"k7f2.stale"}, stale)
+
+		keys, err = s.ListConnectedStationKeys(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a1b2.cs001", "k7f2.1", "k7f2.CS010", "k7f2.cs002", "k7f2.heartbeat-only"}, keys)
+
+		// a station that connects again is listed again, once
+		require.True(t, connect(t, s, "k7f2.closed", "conn-7", atSecond(700)))
+		require.True(t, connect(t, s, "k7f2.cs002", "conn-8", atSecond(700)))
+		keys, err = s.ListConnectedStationKeys(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a1b2.cs001", "k7f2.1", "k7f2.CS010", "k7f2.closed", "k7f2.cs002", "k7f2.heartbeat-only"}, keys)
+	})
+
 	t.Run("boot notification keeps the connectivity fields", func(t *testing.T) {
 		s := newStore(t)
 		require.True(t, connect(t, s, "cs001", "conn-a", atSecond(0)))

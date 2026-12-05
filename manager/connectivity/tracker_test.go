@@ -407,6 +407,11 @@ func (s *notImplementedStore) DisconnectStaleStations(context.Context, time.Time
 	return nil, fmt.Errorf("DisconnectStaleStations: %w", store.ErrNotImplemented)
 }
 
+func (s *notImplementedStore) ListConnectedStationKeys(context.Context) ([]string, error) {
+	s.calls++
+	return nil, fmt.Errorf("ListConnectedStationKeys: %w", store.ErrNotImplemented)
+}
+
 func TestStoreWithoutConnectivityWarnsOnce(t *testing.T) {
 	logs := captureLogs(t)
 	s := &notImplementedStore{}

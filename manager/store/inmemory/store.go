@@ -110,6 +110,8 @@ type Store struct {
 	// and the id of the last entry
 	statusHistory    map[string][]*store.StatusHistoryEntry
 	statusHistorySeq int64
+	// the rows of the presence ledger by their key
+	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
 }
 
 // Option configures a Store.
@@ -192,6 +194,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		sessionRuleDedupeKeys:            make(map[string]string),
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
 		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
+		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
 	}
 	for _, opt := range opts {
 		opt(s)

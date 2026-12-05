@@ -138,6 +138,34 @@ func (q *Queries) GetConnectorStatus(ctx context.Context, arg GetConnectorStatus
 	return i, err
 }
 
+const ListConnectedStationKeys = `-- name: ListConnectedStationKeys :many
+SELECT charge_station_id
+FROM charge_station_status
+WHERE connected
+ORDER BY charge_station_id COLLATE "C"
+`
+
+// The stations that are marked connected, ordered byte by byte.
+func (q *Queries) ListConnectedStationKeys(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, ListConnectedStationKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var charge_station_id string
+		if err := rows.Scan(&charge_station_id); err != nil {
+			return nil, err
+		}
+		items = append(items, charge_station_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListConnectorStatuses = `-- name: ListConnectorStatuses :many
 SELECT
     charge_station_id,

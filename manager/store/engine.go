@@ -48,4 +48,5 @@ type Engine interface {
 	SessionRuleStore
 	MessageLogStore
 	StatusHistoryStore
+	PresenceStore
 }
