@@ -49,4 +49,5 @@ type Engine interface {
 	MessageLogStore
 	StatusHistoryStore
 	PresenceStore
+	TrustStore
 }

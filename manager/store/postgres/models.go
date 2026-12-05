@@ -423,6 +423,20 @@ type FirmwareUpdateStatus struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type IssuedStationCertificate struct {
+	OrgID                   pgtype.UUID        `db:"org_id" json:"org_id"`
+	SerialNumber            string             `db:"serial_number" json:"serial_number"`
+	IssuerFingerprintSha256 string             `db:"issuer_fingerprint_sha256" json:"issuer_fingerprint_sha256"`
+	StationKey              string             `db:"station_key" json:"station_key"`
+	FingerprintSha256       string             `db:"fingerprint_sha256" json:"fingerprint_sha256"`
+	NotBefore               pgtype.Timestamptz `db:"not_before" json:"not_before"`
+	NotAfter                pgtype.Timestamptz `db:"not_after" json:"not_after"`
+	RevokedAt               pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	RevocationReason        pgtype.Text        `db:"revocation_reason" json:"revocation_reason"`
+	RevokedBy               pgtype.Text        `db:"revoked_by" json:"revoked_by"`
+	CreatedAt               pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
 type LocalAuthListEntry struct {
 	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
 	IDTag           string             `db:"id_tag" json:"id_tag"`
@@ -531,6 +545,20 @@ type OutboxEvent struct {
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	PublishedAt  pgtype.Timestamptz `db:"published_at" json:"published_at"`
 	PublishedSeq pgtype.Int8        `db:"published_seq" json:"published_seq"`
+}
+
+type PlatformIssuingCa struct {
+	ID                 pgtype.UUID        `db:"id" json:"id"`
+	CertificatePem     string             `db:"certificate_pem" json:"certificate_pem"`
+	RootCertificatePem string             `db:"root_certificate_pem" json:"root_certificate_pem"`
+	FingerprintSha256  string             `db:"fingerprint_sha256" json:"fingerprint_sha256"`
+	Subject            string             `db:"subject" json:"subject"`
+	NotBefore          pgtype.Timestamptz `db:"not_before" json:"not_before"`
+	NotAfter           pgtype.Timestamptz `db:"not_after" json:"not_after"`
+	KeyRef             string             `db:"key_ref" json:"key_ref"`
+	Active             bool               `db:"active" json:"active"`
+	RevokedAt          pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type PublishFirmwareStatus struct {
@@ -664,6 +692,26 @@ type Tenant struct {
 type TenantHostname struct {
 	Hostname string      `db:"hostname" json:"hostname"`
 	OrgID    pgtype.UUID `db:"org_id" json:"org_id"`
+}
+
+type TenantTrustAnchor struct {
+	ID                pgtype.UUID        `db:"id" json:"id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	Kind              string             `db:"kind" json:"kind"`
+	Label             string             `db:"label" json:"label"`
+	CertificatePem    string             `db:"certificate_pem" json:"certificate_pem"`
+	FingerprintSha256 string             `db:"fingerprint_sha256" json:"fingerprint_sha256"`
+	Subject           string             `db:"subject" json:"subject"`
+	NotBefore         pgtype.Timestamptz `db:"not_before" json:"not_before"`
+	NotAfter          pgtype.Timestamptz `db:"not_after" json:"not_after"`
+	KeyRef            pgtype.Text        `db:"key_ref" json:"key_ref"`
+	IssuingCaID       pgtype.UUID        `db:"issuing_ca_id" json:"issuing_ca_id"`
+	ChainPem          string             `db:"chain_pem" json:"chain_pem"`
+	Generation        int32              `db:"generation" json:"generation"`
+	Signing           bool               `db:"signing" json:"signing"`
+	RevokedAt         pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	RevocationReason  pgtype.Text        `db:"revocation_reason" json:"revocation_reason"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type Token struct {

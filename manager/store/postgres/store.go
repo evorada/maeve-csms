@@ -21,6 +21,9 @@ type Store struct {
 	q              *Queries
 	readQ          *Queries
 	hasReadReplica bool
+	// tenantCALockSlots bounds how many callers wait for or hold a tenant CA lock at a
+	// time (see WithTenantCALock)
+	tenantCALockSlots chan struct{}
 }
 
 // NewStore creates a new PostgreSQL store with the given connection string
@@ -65,6 +68,8 @@ func NewStore(ctx context.Context, connString string, readOnlyConnString ...stri
 		q:              New(pool),
 		readQ:          New(pool),
 		hasReadReplica: false,
+
+		tenantCALockSlots: make(chan struct{}, tenantCALockSlotCount),
 	}
 
 	// Setup read replica if provided

@@ -112,6 +112,13 @@ type Store struct {
 	statusHistorySeq int64
 	// the rows of the presence ledger by their key
 	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
+	// the station PKI: the issuing CAs and the trust anchors (of every org) by the
+	// canonical text of their id, the issued certificates by org and serial number, and
+	// the lock of the CA of each org (see WithTenantCALock)
+	issuingCAs         map[string]*store.PlatformIssuingCA
+	trustAnchors       map[string]*store.TrustAnchor
+	issuedCertificates map[issuedCertificateKey]*store.IssuedCertificate
+	tenantCALocks      map[string]chan struct{}
 }
 
 // Option configures a Store.
@@ -195,6 +202,10 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
 		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
 		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
+		issuingCAs:                       make(map[string]*store.PlatformIssuingCA),
+		trustAnchors:                     make(map[string]*store.TrustAnchor),
+		issuedCertificates:               make(map[issuedCertificateKey]*store.IssuedCertificate),
+		tenantCALocks:                    make(map[string]chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)

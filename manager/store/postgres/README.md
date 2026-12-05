@@ -275,6 +275,29 @@ CREATE TABLE transactions_2026_01 PARTITION OF transactions
 FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
 ```
 
+### Station PKI
+
+The station PKI is kept in three tables: `platform_issuing_cas` (the issuing CAs that the
+offline root signed), `tenant_trust_anchors` (for each org its intermediates and the CA
+certificates that it uploaded) and `issued_station_certificates` (the register of the
+charge station certificates that the manager issued, with their revocations). They hold
+certificates and, for the CAs that the manager runs, the reference of the key (`key_ref`,
+for example `vault-transit://transit/station-issuing-g1?version=1`). No key is ever in the
+database. Fingerprints are the SHA-256 of the DER encoding in lowercase hex and serial
+numbers lowercase hex without leading zeros; checks keep both in that form. Unique indexes
+keep one active issuing CA, and per org one signing intermediate and one intermediate of a
+generation. An intermediate is never deleted, only revoked.
+
+The store reads these tables from the primary also when a read replica is configured: a
+revocation must be seen by the next read.
+
+The code that creates or rotates the CA of an org runs under a lock of that org
+(`WithTenantCALock`), a session-level advisory lock that one connection of the pool holds
+for as long as the work takes. At most 4 callers of an instance wait for or hold such a
+lock at a time, so that the work always finds connections in the pool. Like the prune of
+the message log, it needs connections that reach PostgreSQL directly or through a pooler
+in session mode: a pooler in transaction mode does not keep the locks of a session.
+
 ## Troubleshooting
 
 ### Connection Issues
