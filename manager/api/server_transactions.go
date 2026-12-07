@@ -326,7 +326,8 @@ type remoteStartPayload struct {
 // RemoteStartTransaction asks the charge station to start a transaction. For an OCPP 1.6
 // charge station it queues a RemoteStartTransaction command and answers it: a charge
 // station that is not connected gets it when it connects, while the command has not
-// expired. Other charge stations get a remote start request in the store.
+// expired. Other charge stations get a remote start request in the store. A token that a
+// session rule of the org of the charge station refuses is refused first.
 func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(RemoteStartTransactionRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -344,6 +345,9 @@ func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, 
 		chargingProfileJSON = profileBytes
 	}
 
+	if s.refusedBySessionRules(w, r, csId, req.IdTag, req.ConnectorId) {
+		return
+	}
 	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "RemoteStartTransaction", &remoteStartPayload{
 		ConnectorId:     req.ConnectorId,
 		IdTag:           req.IdTag,
@@ -388,6 +392,27 @@ func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, 
 	}
 
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// refusedBySessionRules answers a remote start of a token that a session rule of the org
+// that owns the charge station refuses (an energy limit that the token has reached):
+// 409 session_rule_blocked. When the rules cannot be evaluated the policy of the
+// evaluator decides, and the error is logged there. It reports whether it answered the
+// request.
+func (s *Server) refusedBySessionRules(w http.ResponseWriter, r *http.Request, csId, idTag string, connectorId *int) bool {
+	if s.sessionRules == nil {
+		return false
+	}
+	orgId, ok := s.stationOrg(w, r, csId)
+	if !ok {
+		return true
+	}
+	decision, _ := s.sessionRules.CheckRemoteStart(r.Context(), orgId, csId, idTag, connectorId)
+	if decision.Allowed {
+		return false
+	}
+	_ = render.Render(w, r, ErrConflict(errorSessionRuleBlocked+": "+decision.Refusal()))
+	return true
 }
 
 // RemoteStopTransaction asks the charge station to stop a transaction. For an OCPP 1.6

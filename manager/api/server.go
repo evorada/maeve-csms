@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -11,6 +12,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"k8s.io/utils/clock"
@@ -36,6 +38,18 @@ type Server struct {
 	commands *commands.Service
 	// cdrs corrects the CDRs; nil when the storage engine does not keep CDRs
 	cdrs *cdrs.Generator
+	// sessionRules refuses a remote start of a token over its energy limit; nil
+	// refuses nothing
+	sessionRules RemoteStartChecker
+}
+
+// RemoteStartChecker applies the session rules of an org to a remote start
+// (*sessionrules.Evaluator).
+type RemoteStartChecker interface {
+	// CheckRemoteStart says whether the session rules allow a remote start of the
+	// token at the charge station. When the rules cannot be evaluated it returns the
+	// error with the decision of its policy, and has logged the error already.
+	CheckRemoteStart(ctx context.Context, orgId, stationKey, tokenUid string, connectorId *int) (sessionrules.AuthDecision, error)
 }
 
 // ServerOption changes how NewServer sets up the API server.
@@ -73,6 +87,18 @@ func WithCommands(service *commands.Service) ServerOption {
 func WithCdrs(generator *cdrs.Generator) ServerOption {
 	return func(s *Server) {
 		s.cdrs = generator
+	}
+}
+
+// WithSessionRules sets what applies the session rules of the orgs to a remote start.
+// Without it, or with nil (the rules are disabled), no remote start is refused by a
+// rule.
+func WithSessionRules(evaluator *sessionrules.Evaluator) ServerOption {
+	return func(s *Server) {
+		// a nil evaluator is no checker at all, not a checker that is nil
+		if evaluator != nil {
+			s.sessionRules = evaluator
+		}
 	}
 }
 

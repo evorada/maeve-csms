@@ -13,6 +13,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/unrolled/secure"
@@ -42,6 +43,9 @@ type ApiDeps struct {
 	// Cdrs corrects the CDRs. Without it (a storage engine that does not keep CDRs) the
 	// CDR operations answer 501.
 	Cdrs *cdrs.Generator
+	// SessionRules refuses a remote start of a token over its energy limit. Without it
+	// (the rules are disabled) no remote start is refused by a rule.
+	SessionRules *sessionrules.Evaluator
 }
 
 // apiBasePath is where the API is mounted.
@@ -64,7 +68,8 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	}
 
 	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
-		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs))
+		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
+		api.WithSessionRules(d.SessionRules))
 	if err != nil {
 		panic(err)
 	}

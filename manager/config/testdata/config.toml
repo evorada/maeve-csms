@@ -55,6 +55,13 @@ sweep_interval = "15s"
 finalize_delay = "15m"
 sweep_interval = "30s"
 
+[session_rules]
+enabled = false
+fail_closed = true
+stop_command_ttl = "30m"
+time_limit_interval = "2m"
+event_retention = "720h"
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

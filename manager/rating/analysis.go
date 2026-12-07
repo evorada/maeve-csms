@@ -184,6 +184,29 @@ func (a *Analyzer) IdleNow(ctx context.Context, tx *store.Transaction, points []
 	return DetectIdle(points, start, nil, now, nil, maxPowerW, settings), nil
 }
 
+// IdleSeconds tells how long the transaction of the charge station that runs has been
+// idle at the moment now, in whole seconds: IdleNow with the meter values that are stored
+// for it. It is 0 for a transaction that charged when it was last heard of. A transaction
+// that is not stored is store.ErrNotFound.
+func (a *Analyzer) IdleSeconds(ctx context.Context, chargeStationId, transactionId string, now time.Time) (int64, error) {
+	tx, err := a.Transactions.FindTransaction(ctx, chargeStationId, transactionId)
+	if err != nil {
+		return 0, fmt.Errorf("find transaction %s/%s: %w", chargeStationId, transactionId, err)
+	}
+	if tx == nil {
+		return 0, fmt.Errorf("transaction %s/%s: %w", chargeStationId, transactionId, store.ErrNotFound)
+	}
+	points, err := LoadEnergyPoints(ctx, tx, a.MeterValues)
+	if err != nil {
+		return 0, fmt.Errorf("meter values of transaction %s/%s: %w", chargeStationId, transactionId, err)
+	}
+	idle, err := a.IdleNow(ctx, tx, points, now)
+	if err != nil {
+		return 0, err
+	}
+	return int64(idle.Idle / time.Second), nil
+}
+
 func (a *Analyzer) now() time.Time {
 	if a.Clock != nil {
 		return a.Clock.Now()

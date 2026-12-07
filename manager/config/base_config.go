@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -38,6 +39,7 @@ type BaseConfig struct {
 	Connectivity              ConnectivityConfig              `mapstructure:"connectivity" toml:"connectivity"`
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
+	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -166,6 +168,13 @@ var DefaultConfig = BaseConfig{
 	Cdr: CdrConfig{
 		FinalizeDelay: "0s",
 		SweepInterval: cdrs.DefaultSweepInterval.String(),
+	},
+	SessionRules: SessionRulesConfig{
+		Enabled:           true,
+		FailClosed:        false,
+		StopCommandTTL:    sessionrules.DefaultStopCommandTTL.String(),
+		TimeLimitInterval: sessionrules.DefaultTimeLimitInterval.String(),
+		EventRetention:    sessionrules.DefaultEventRetention.String(),
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

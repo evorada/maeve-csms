@@ -179,6 +179,16 @@ paths:
     $ref: 'paths/token_groups.yaml#/paths/~1token-groups~1{groupId}~1members'
   /token-groups/{groupId}/members/{tokenUid}:
     $ref: 'paths/token_groups.yaml#/paths/~1token-groups~1{groupId}~1members~1{tokenUid}'
+  /token-groups/{groupId}/usage:
+    $ref: 'paths/session_rules.yaml#/paths/~1token-groups~1{groupId}~1usage'
+  /token/{tokenUid}/usage:
+    $ref: 'paths/session_rules.yaml#/paths/~1token~1{tokenUid}~1usage'
+  /session-rules:
+    $ref: 'paths/session_rules.yaml#/paths/~1session-rules'
+  /session-rules/{ruleId}:
+    $ref: 'paths/session_rules.yaml#/paths/~1session-rules~1{ruleId}'
+  /session-rule-events:
+    $ref: 'paths/session_rules.yaml#/paths/~1session-rule-events'
 components:
   securitySchemes:
     bearerAuth:
@@ -482,3 +492,33 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/CdrPeriodField'
     CdrSummaryFormat:
       $ref: 'schemas/schemas.yaml#/components/schemas/CdrSummaryFormat'
+    SessionRuleScope:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleScope'
+    SessionRuleKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleKind'
+    SessionRuleStage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleStage'
+    SessionRuleBudgetMode:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleBudgetMode'
+    EnergyLimitParams:
+      $ref: 'schemas/schemas.yaml#/components/schemas/EnergyLimitParams'
+    TimeLimitParams:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TimeLimitParams'
+    SessionRuleParams:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleParams'
+    SessionRuleInput:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleInput'
+    SessionRuleUpdate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleUpdate'
+    SessionRule:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRule'
+    SessionRulePage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRulePage'
+    SessionRuleEvent:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleEvent'
+    SessionRuleEventPage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionRuleEventPage'
+    TokenUsage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenUsage'
+    TokenGroupUsage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TokenGroupUsage'

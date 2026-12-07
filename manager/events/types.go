@@ -30,6 +30,7 @@ const (
 	TypeCdrCreated             = "cdr.created"
 	TypeCdrCorrected           = "cdr.corrected"
 	TypeTariffUpdated          = "tariff.updated"
+	TypeSessionRuleTriggered   = "session.rule_triggered"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -41,6 +42,8 @@ const (
 	ResourceLocation  = "location"  // id: asset location id
 	ResourceCdr       = "cdr"       // id: CDR id
 	ResourceTariff    = "tariff"    // id: tariff id
+	// ResourceSessionRule is a session rule; id: the id of the rule
+	ResourceSessionRule = "session_rule"
 )
 
 // AllTypes lists every type of the catalogue.
@@ -64,6 +67,7 @@ var AllTypes = []string{
 	TypeCdrCreated,
 	TypeCdrCorrected,
 	TypeTariffUpdated,
+	TypeSessionRuleTriggered,
 }
 
 // The changes that a location.updated event reports.

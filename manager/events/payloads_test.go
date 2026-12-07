@@ -307,6 +307,32 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"tariff_id":"0193b2c5-0000-7000-8000-000000000021","ocpi_id":"TARIFF-1","party_ref":"cpo-1",` +
 				`"version":3,"change":"versioned"}`,
 		},
+		"session.rule_triggered of an energy limit that refused a token": {
+			payload: events.SessionRuleTriggeredData{
+				RuleId: "0193b2c5-0000-7000-8000-000000000071", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Kind: "energy_limit", Stage: "reject", StationKey: "k7f2.CP001", StationId: "CP001",
+				ConnectorId: ptr(2), TokenUid: ptr("04A1B2C3"), ConsumedWh: ptr(int64(10250)), LimitWh: ptr(int64(10000)),
+				PeriodStart: ptr(time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)), PeriodEnd: ptr(time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)),
+				BudgetMode: ptr("shared"), TokenGroupId: ptr("0193b2c5-0000-7000-8000-000000000031"), OccurredAt: payloadTime,
+			},
+			want: `{"rule_id":"0193b2c5-0000-7000-8000-000000000071","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"kind":"energy_limit","stage":"reject","dry_run":false,"station_key":"k7f2.CP001","station_id":"CP001",` +
+				`"connector_id":2,"token_uid":"04A1B2C3","consumed_wh":10250,"limit_wh":10000,` +
+				`"period_start":"2026-11-15T00:00:00Z","period_end":"2026-12-15T00:00:00Z","budget_mode":"shared",` +
+				`"token_group_id":"0193b2c5-0000-7000-8000-000000000031","occurred_at":"2026-11-27T10:30:00Z"}`,
+		},
+		"session.rule_triggered of a time limit in dry run": {
+			payload: events.SessionRuleTriggeredData{
+				RuleId: "0193b2c5-0000-7000-8000-000000000072", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Kind: "time_limit", Stage: "stop", DryRun: true, StationKey: "k7f2.CP001", StationId: "CP001",
+				TransactionId: ptr("0193b2c4-0000-7000-8000-00000000aaaa"), LocationId: ptr("0193b2c4-0000-7000-8000-000000000001"),
+				ElapsedS: ptr(int64(7260)), LimitS: ptr(int64(7200)), OccurredAt: payloadTime,
+			},
+			want: `{"rule_id":"0193b2c5-0000-7000-8000-000000000072","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"kind":"time_limit","stage":"stop","dry_run":true,"station_key":"k7f2.CP001","station_id":"CP001",` +
+				`"transaction_id":"0193b2c4-0000-7000-8000-00000000aaaa","location_id":"0193b2c4-0000-7000-8000-000000000001",` +
+				`"elapsed_s":7260,"limit_s":7200,"occurred_at":"2026-11-27T10:30:00Z"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -334,13 +360,13 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 19)
+	assert.Len(t, events.AllTypes, 20)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
-		"tariff.updated",
+		"tariff.updated", "session.rule_triggered",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))
