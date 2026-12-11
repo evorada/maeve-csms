@@ -24,7 +24,11 @@ may be reachable from outside. The internal listener (`[api] internal_addr`, por
 must only be reachable from inside the deployment: it serves the lookups of the gateway
 (`/_internal/v1`, see the [internal API](../manager/internalapi/README.md)), the health
 check (`/health`), the Prometheus metrics (`/metrics`) and the OpenAPI document of the
-administration API (`/api/openapi.json`), all without authentication. It also serves the
+administration API (`/api/openapi.json`). With `[api.internal_tls]` the listener speaks
+TLS and the lookups of the gateway need its client certificate (see
+[internal TLS](#internal-tls-between-the-gateway-and-the-manager)), which multi-tenant
+mode requires; the health check, the metrics and the OpenAPI document never need
+authentication. It also serves the
 control plane (`/_control/v1`, specified in
 [`controlplane-spec.yaml`](../manager/controlplane/controlplane-spec.yaml)), through
 which the platform creates, updates, suspends and resumes tenants, reads the domain
@@ -92,6 +96,110 @@ The outgoing message flow (for MQTT) is:
 ├─ [call maker](../manager/handlers/call_maker.go)    Encodes the message
 │  ├─ [emitter](../manager/transport/mqtt/emitter.go) Emits the message to the gateway
 ```
+
+## Internal TLS between the gateway and the manager
+
+The lookups of the gateway on the internal listener (`/_internal/v1`) give the password
+hashes, the trust anchors and the revoked certificates of the charge stations of every
+tenant. With `[api.internal_tls]` (see
+[the configuration](../manager/config/README.md#internal-tls)) the manager answers them
+only over mutually authenticated TLS:
+
+* The internal listener speaks TLS 1.2 or newer with the server certificate of
+  `cert_file` and `key_file`.
+* It asks every client for a certificate and verifies one that is given against the CAs
+  of `client_ca_files`. A client without a certificate still gets the health check
+  (`/health`), the metrics (`/metrics`), the OpenAPI document and, with a token of the
+  platform, the control plane (`/_control/v1`): probes, the metrics scraper and the
+  platform need no client certificate. A certificate that does not chain to these CAs
+  fails the TLS handshake.
+* Every path below `/_internal/v1` needs a verified client certificate whose identity is
+  one of `gateway_client_names`: one of its URI SANs (e.g.
+  `spiffe://example.org/maeve-gateway`), one of its DNS SANs or its common name, compared
+  exactly. Anything else is answered with `403`
+  `{"status":"Forbidden","error":"client certificate required"}`, and logged with the
+  reason and the identity that the certificate claims. The identity that was let through
+  is logged with the request and set as the attribute `client.identity` of the span of
+  the request (the listener starts no spans of its own yet); nothing else of a
+  certificate is logged.
+* The gateway calls the manager at an `https://` address with its client certificate
+  (`--manager-client-cert`, `--manager-client-key`) and checks the certificate of the
+  manager against `--manager-ca-cert`, see [the gateway](gateway.md#calls-to-the-manager).
+
+`[tenancy] mode = "multi"` does not start without `[api.internal_tls]`, unless the
+`ENVIRONMENT` environment variable is `dev`: then it logs the warning `internal API is
+unauthenticated (dev mode)` at every start. Single-tenant mode works with and without it.
+The files are read when the manager starts; one that is missing or cannot be used stops
+it.
+
+**Renewal.** The manager and the gateway read their certificate and key again when they
+change, checked at most once a minute when a connection is made, so a renewed
+certificate is used without a restart. A pair that cannot be used (a key that does not
+belong to the certificate, a file that is half written) is not taken: the last good pair
+stays in use and a warning is logged, until the next check finds a pair that can be used.
+The CAs (`client_ca_files`, `--manager-ca-cert`) are read at startup only: a new CA needs
+a restart of the manager and the gateway (see the rotation below).
+
+### Production setup
+
+The deployment provides the certificates; no service mesh is assumed. For example, on
+Kubernetes with HashiCorp Vault, cert-manager and trust-manager (installed by the
+platform, not by Maeve):
+
+* **Internal CA.** A PKI secrets engine of Vault mounted at `pki-internal`, separate from
+  the station PKI, with a role for the server certificate of the manager (DNS SANs of the
+  service of the manager, extended key usage server authentication) and a role for the
+  client certificate of the gateway (URI SAN `spiffe://example.org/maeve-gateway`,
+  extended key usage client authentication).
+* **Issuance.** A cert-manager `Issuer` of the type Vault (Kubernetes auth) and one
+  `Certificate` each for the manager and the gateway, valid for 30 days and renewed at two
+  thirds of their lifetime into Kubernetes Secrets that are mounted into the pods. The
+  manager reads `cert_file` and `key_file` from its Secret, the gateway
+  `--manager-client-cert` and `--manager-client-key` from its own.
+* **Trust.** A trust-manager `Bundle` copies the CA certificate of `pki-internal` into a
+  ConfigMap (e.g. `maeve-internal-ca`) in the namespaces of the manager and the gateway,
+  mounted as `client_ca_files` of the manager and `--manager-ca-cert` of the gateway.
+* **CA rotation.** Add the new CA to the bundle and restart the manager and the gateway
+  so that they read it; then switch the issuer to the new CA; remove the old CA from the
+  bundle (and restart again) once the longest certificate that it issued has ended.
+* **Network.** NetworkPolicies still let only the gateway, the platform and the
+  monitoring reach the internal port.
+
+```toml
+[api]
+internal_addr = ":9412"
+
+[api.internal_tls]
+cert_file = "/etc/maeve/internal-tls/tls.crt"
+key_file = "/etc/maeve/internal-tls/tls.key"
+client_ca_files = ["/etc/maeve/internal-ca/ca.crt"]
+gateway_client_names = ["spiffe://example.org/maeve-gateway"]
+```
+
+Probes that call `/health` on the internal port speak HTTPS (an HTTP GET probe with
+`scheme: HTTPS` does not verify the certificate), and so do the metrics scraper and the
+platform, which check the certificate of the manager against the internal CA.
+
+### Local setup
+
+`make internal-certs` in `config/certificates` makes a local internal CA
+(`internal-ca.pem`), the server certificate of the manager (`manager-internal.pem`, for
+`manager`, `localhost` and `127.0.0.1`) and the client certificate of the gateway
+(`gateway-client.pem`, URI SAN and common name `spiffe://maeve.local/gateway`), each
+with its key. The plain `make` of the getting-started steps does not make them, and the
+docker-compose files keep the internal listener on plain HTTP. To run the multi-tenant
+example `config/manager/config-multitenant.toml` with internal TLS, uncomment its
+`[api.internal_tls]` section and start the gateway with:
+
+```shell
+--manager-api-addr https://manager:9412
+--manager-client-cert /certificates/gateway-client.pem
+--manager-client-key /certificates/gateway-client.key
+--manager-ca-cert /certificates/internal-ca.pem
+```
+
+A health check of the manager then needs HTTPS too, e.g.
+`curl -s --fail --cacert /certificates/internal-ca.pem https://localhost:9412/health`.
 
 ## The keys of the station PKI in Vault
 

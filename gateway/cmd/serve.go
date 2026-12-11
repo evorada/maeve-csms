@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -151,6 +152,69 @@ func (s trustSettings) fallbackTrustRoots() (*x509.CertPool, error) {
 	return trustedCerts, nil
 }
 
+// managerClientSettings are the flags of the calls to the internal API of the manager.
+type managerClientSettings struct {
+	// addr is the internal address of the manager: http:// or https://.
+	addr string
+	// clientCert and clientKey are the files of the client certificate for https://.
+	clientCert string
+	clientKey  string
+	// caCert is the file of the CAs of the certificate of the manager; the CAs of the
+	// system when it is empty.
+	caCert string
+	// requestTimeout bounds a request to the manager.
+	requestTimeout time.Duration
+}
+
+// httpClient returns the client for the calls to the manager. With an https:// address
+// it presents the client certificate, which the manager needs for its internal API, and
+// reads the certificate again when the files change. With http:// nothing is encrypted
+// or authenticated; that is allowed, with a warning, because the gateway does not know
+// whether the manager runs in multi-tenant mode.
+func (s managerClientSettings) httpClient() (*http.Client, error) {
+	if s.requestTimeout <= 0 {
+		return nil, errors.New("--manager-request-timeout must be positive")
+	}
+	addr, err := url.Parse(s.addr)
+	if err != nil || addr.Host == "" {
+		return nil, fmt.Errorf("--manager-api-addr %q is not an address such as https://manager:9412", s.addr)
+	}
+
+	switch addr.Scheme {
+	case "https":
+		if s.clientCert == "" || s.clientKey == "" {
+			return nil, errors.New("--manager-api-addr is https://, which needs --manager-client-cert and --manager-client-key: " +
+				"the manager answers its internal API only to the client certificate of the gateway")
+		}
+		clientCert, err := registry.NewKeyPairReloader(s.clientCert, s.clientKey, registry.DefaultCertificateReloadInterval, nil)
+		if err != nil {
+			return nil, fmt.Errorf("--manager-client-cert and --manager-client-key: %w", err)
+		}
+		client, err := registry.NewMTLSClient(clientCert, s.caCert, s.requestTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("--manager-ca-cert: %w", err)
+		}
+		attrs := []any{"client_cert", s.clientCert, "not_after", clientCert.Leaf().NotAfter.UTC().Format(time.RFC3339)}
+		if s.caCert == "" {
+			attrs = append(attrs, "manager_ca", "the CAs of the system (no --manager-ca-cert)")
+		} else {
+			attrs = append(attrs, "manager_ca", s.caCert)
+		}
+		slog.Info("calling the manager over mutually authenticated TLS", attrs...)
+		return client, nil
+	case "http":
+		if s.clientCert != "" || s.clientKey != "" || s.caCert != "" {
+			slog.Warn("--manager-client-cert, --manager-client-key and --manager-ca-cert are not used: --manager-api-addr is http://, " +
+				"so the calls to the manager use no TLS and no client certificate; use an https:// address to use them")
+		}
+		slog.Warn("the calls to the internal API of the manager are not encrypted and not authenticated (--manager-api-addr is http://): " +
+			"a manager in multi-tenant mode needs https:// and the client certificate of the gateway")
+		return &http.Client{Timeout: s.requestTimeout}, nil
+	default:
+		return nil, fmt.Errorf("--manager-api-addr %q must start with https:// or http://", s.addr)
+	}
+}
+
 var (
 	transportFlags           transportSettings
 	socketFlags              socketSettings
@@ -161,7 +225,7 @@ var (
 	tlsServerKey             string
 	trustFlags               trustSettings
 	orgNames                 []string
-	managerApiAddr           string
+	managerFlags             managerClientSettings
 	registryCacheTTL         time.Duration
 	registryNegativeCacheTTL time.Duration
 	otelCollectorAddr        string
@@ -334,6 +398,12 @@ var serveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// every call of the gateway to the manager (the lookups of charge stations,
+		// certificates and trust, the onboarding records) goes through this client
+		managerClient, err := managerFlags.httpClient()
+		if err != nil {
+			return err
+		}
 
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -351,7 +421,8 @@ var serveCmd = &cobra.Command{
 
 		deviceRegistry := &registry.CachingRegistry{
 			Inner: registry.RemoteRegistry{
-				ManagerApiAddr: managerApiAddr,
+				ManagerApiAddr: managerFlags.addr,
+				HTTPClient:     managerClient,
 			},
 			TTL:         registryCacheTTL,
 			NegativeTTL: registryNegativeCacheTTL,
@@ -440,8 +511,19 @@ func init() {
 	serveCmd.Flags().StringSliceVarP(&orgNames, "org-name", "o", []string{"Thoughtworks"},
 		"A comma-separated list of organisation names that are valid in client certificates. "+
 			"Deprecated: single-tenant mode only. It is only used for a charge station whose tenant has no list of its own (accepted_cert_org_names of the tenant config)")
-	serveCmd.Flags().StringVarP(&managerApiAddr, "manager-api-addr", "r", "http://127.0.0.1:9412",
-		"The internal address of the CSMS manager (its [api] internal_addr, not the public API), e.g. http://127.0.0.1:9412")
+	serveCmd.Flags().StringVarP(&managerFlags.addr, "manager-api-addr", "r", "http://127.0.0.1:9412",
+		"The internal address of the CSMS manager (its [api] internal_addr, not the public API), e.g. http://127.0.0.1:9412, "+
+			"or https://manager:9412 when the manager has [api.internal_tls] (needs --manager-client-cert and --manager-client-key)")
+	serveCmd.Flags().StringVar(&managerFlags.clientCert, "manager-client-cert", "",
+		"A file with the PEM encoded client certificate that the gateway presents to the manager (with an https:// --manager-api-addr); "+
+			"read again when it changes")
+	serveCmd.Flags().StringVar(&managerFlags.clientKey, "manager-client-key", "",
+		"A file with the PEM encoded private key of --manager-client-cert")
+	serveCmd.Flags().StringVar(&managerFlags.caCert, "manager-ca-cert", "",
+		"A file with the PEM encoded CA certificates that sign the certificate of the manager (with an https:// --manager-api-addr); "+
+			"the CAs of the system when it is not set")
+	serveCmd.Flags().DurationVar(&managerFlags.requestTimeout, "manager-request-timeout", 5*time.Second,
+		"How long a request to the manager may take")
 	serveCmd.Flags().DurationVar(&registryCacheTTL, "registry-cache-ttl", 10*time.Second,
 		"How long the auth details of a charge station that the manager returned are kept, 0 to always ask the manager")
 	serveCmd.Flags().DurationVar(&registryNegativeCacheTTL, "registry-negative-cache-ttl", 2*time.Second,

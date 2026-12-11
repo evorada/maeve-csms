@@ -989,6 +989,101 @@ func TestConfigureTenancyMode(t *testing.T) {
 	}
 }
 
+const internalTLSConfig = `
+[api.internal_tls]
+cert_file = "/certificates/manager-internal.pem"
+key_file = "/certificates/manager-internal.key"
+client_ca_files = ["/certificates/internal-ca.pem"]
+gateway_client_names = ["spiffe://example.org/maeve-gateway", "maeve-gateway"]
+`
+
+func TestConfigureInternalTLS(t *testing.T) {
+	newConfig := func(t *testing.T, toml string) *config.BaseConfig {
+		cfg := newTestConfig(t)
+		cfg.ContractCertValidator.Ocsp.RootCertProvider.File.FileNames = []string{"testdata/root_ca.pem"}
+		require.NoError(t, cfg.Load(strings.NewReader(toml)))
+		return cfg
+	}
+	// outsideDevelopment verifies the tokens of a platform instead of the dev mode of the
+	// other tests, and runs the manager without ENVIRONMENT=dev
+	outsideDevelopment := func(t *testing.T, cfg *config.BaseConfig) {
+		platform := testutil.NewPlatform(t)
+		cfg.Api.Auth.Mode = "jwt"
+		cfg.Api.Auth.JWKSURL = platform.JWKSURL()
+		t.Setenv("ENVIRONMENT", "")
+	}
+	wantSettings := &config.InternalTLSSettings{
+		CertFile:           "/certificates/manager-internal.pem",
+		KeyFile:            "/certificates/manager-internal.key",
+		ClientCAFiles:      []string{"/certificates/internal-ca.pem"},
+		GatewayClientNames: []string{"spiffe://example.org/maeve-gateway", "maeve-gateway"},
+	}
+
+	t.Run("single-tenant mode keeps a plain internal listener", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cfg := newConfig(t, "")
+		outsideDevelopment(t, cfg)
+		assert.Nil(t, cfg.Api.InternalTLS)
+
+		settings, err := config.Configure(ctx, cfg)
+		require.NoError(t, err)
+		assert.Nil(t, settings.Api.InternalTLS)
+	})
+
+	t.Run("multi-tenant mode does not start without internal TLS outside development", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cfg := newConfig(t, multiTenantConfig)
+		outsideDevelopment(t, cfg)
+
+		settings, err := config.Configure(ctx, cfg)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, `tenancy mode "multi" needs [api.internal_tls]`)
+		assert.Nil(t, settings)
+	})
+
+	t.Run("multi-tenant mode starts with internal TLS outside development", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cfg := newConfig(t, multiTenantConfig+internalTLSConfig)
+		outsideDevelopment(t, cfg)
+
+		settings, err := config.Configure(ctx, cfg)
+		require.NoError(t, err)
+		assert.Equal(t, tenancy.ModeMulti, settings.Tenancy)
+		assert.Equal(t, wantSettings, settings.Api.InternalTLS)
+	})
+
+	t.Run("multi-tenant mode starts without internal TLS in development", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, multiTenantConfig))
+		require.NoError(t, err)
+		assert.Equal(t, tenancy.ModeMulti, settings.Tenancy)
+		assert.Nil(t, settings.Api.InternalTLS)
+	})
+
+	t.Run("single-tenant mode can use internal TLS too", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, internalTLSConfig))
+		require.NoError(t, err)
+		assert.Equal(t, tenancy.ModeSingle, settings.Tenancy)
+		assert.Equal(t, wantSettings, settings.Api.InternalTLS)
+	})
+
+	t.Run("internal TLS without gateway client names does not start", func(t *testing.T) {
+		for _, toml := range []string{
+			strings.Replace(internalTLSConfig, `gateway_client_names = ["spiffe://example.org/maeve-gateway", "maeve-gateway"]`, "", 1),
+			strings.Replace(internalTLSConfig, `["spiffe://example.org/maeve-gateway", "maeve-gateway"]`, "[]", 1),
+		} {
+			cfg := newConfig(t, multiTenantConfig+toml)
+			require.Empty(t, cfg.Api.InternalTLS.GatewayClientNames)
+			settings, err := config.Configure(context.TODO(), cfg)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "[api.internal_tls] needs gateway_client_names")
+			assert.Nil(t, settings)
+		}
+	})
+}
+
 func TestConfigureApiAuth(t *testing.T) {
 	// the default configuration with the given TOML on top, without the dev mode of
 	// the other tests

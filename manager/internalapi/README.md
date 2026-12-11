@@ -5,17 +5,47 @@ record the connections of charge stations that connect without being registered.
 internal listener of the manager (`[api] internal_addr`, default `localhost:9412`) and is not part of the public
 OpenAPI specification.
 
-**The lookups are not authenticated.** Whoever can reach the listener can read the auth details of a charge station
+**Only the gateway may call it.** Whoever can call the internal API can read the auth details of a charge station
 (security profile and the SHA-256 hash of its password) for a host and station id that they name, can find out
 which hosts belong to a tenant, can read the CA certificates that an org trusts and the serial numbers of its revoked
 certificates (public material, for an org id that they name), and can create pending charge stations (up to the limit
-of each tenant). Bind it to an address that only the gateway, the health probes and the metrics
+of each tenant). With [`[api.internal_tls]`](../config/README.md#internal-tls), which multi-tenant mode requires
+outside development, the internal listener speaks TLS and every request below `/_internal/v1` needs mutual TLS:
+
+* the client presents a certificate, and the TLS handshake verifies its chain against the CAs of `client_ca_files`
+  (a certificate of another CA fails the handshake);
+* the identity of the certificate is one of `gateway_client_names`: one of its URI SANs (e.g.
+  `spiffe://example.org/maeve-gateway`), one of its DNS SANs or its common name, looked at in this order and compared
+  exactly.
+
+Any other request below `/_internal/v1`, also to a path that is not served, is answered with:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Cache-Control: no-store
+
+{"status":"Forbidden","error":"client certificate required"}
+```
+
+The answer does not say which check failed; the log of the manager does (`internal API request refused`, with the
+reason `no_client_certificate`, `unverified_client_certificate` or `identity_not_allowed` and the identity that the
+certificate claims), and so does the attribute `auth.failure_reason` of the span of the request. A request that is
+let through has the identity in the request log and in the span attribute `client.identity`. The internal listener
+starts no spans of its own yet, so the two attributes are only recorded when a span is in the context of the request.
+The gateway sets this up with `--manager-api-addr
+https://…`, `--manager-client-cert`, `--manager-client-key` and `--manager-ca-cert` (see
+[the gateway](../../docs/gateway.md#calls-to-the-manager)).
+
+Without `[api.internal_tls]` (single-tenant mode, or `ENVIRONMENT=dev`) the listener speaks plain HTTP and the
+lookups are not authenticated: bind it to an address that only the gateway, the health probes and the metrics
 scraper can reach.
 
 The same listener serves the health check (`/health`), the metrics (`/metrics`) and the OpenAPI document of the
 public API (`/api/openapi.json`), and the legacy pages `/transactions` and `/adminui` when the
-[configuration](../config/README.md) enables them, all without authentication. The control plane of the platform
-(`/_control/v1`) is on this listener too; it is the only part that needs a token.
+[configuration](../config/README.md) enables them, all without authentication and without a client certificate, also
+with `[api.internal_tls]`. The control plane of the platform (`/_control/v1`) is on this listener too; it needs a token
+of the platform and never a client certificate.
 
 Every response is JSON and carries `Cache-Control: no-store`. A response that is not successful has this body, where
 `error` may be left out:

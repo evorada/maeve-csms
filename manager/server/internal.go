@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"text/template"
 
@@ -23,6 +25,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/templates"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/usage"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/slog"
 )
 
@@ -67,10 +71,12 @@ type InternalDeps struct {
 // document of the API at /api/openapi.json. The legacy pages /transactions and /adminui
 // are only served when d.Settings enables them.
 //
-// Only the control plane is authenticated: every request to it must be accepted by
-// d.Verifier and must come from a service of the platform that may manage tenants.
-// Everything else on the listener is open, so the listener must only be reachable from
-// inside the deployment.
+// The control plane is authenticated: every request to it must be accepted by
+// d.Verifier and must come from a service of the platform that may manage tenants. With
+// d.Settings.InternalTLS the internal API answers only a client certificate of the
+// gateway (RequireClientIdentity); the listener must then be served with the TLS config
+// of NewInternalTLSConfig. Everything else on the listener is open, so the listener must
+// only be reachable from inside the deployment.
 func NewInternalHandler(d InternalDeps) http.Handler {
 	if d.Verifier == nil {
 		panic("server: the internal handler needs a verifier")
@@ -84,7 +90,14 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 	logger := middleware.RequestLogger(logFormatter{})
 
 	r.Use(middleware.Recoverer)
-	r.With(logger).Mount("/_internal/v1", internalapi.NewHandler(d.Resolver, d.Engine))
+	internalApi := internalapi.NewHandler(d.Resolver, d.Engine)
+	if tlsSettings := d.Settings.InternalTLS; tlsSettings != nil {
+		// every path below /_internal/v1, also one that is not served, needs the client
+		// certificate of the gateway
+		r.With(logger, RequireClientIdentity(tlsSettings.GatewayClientNames)).Mount("/_internal/v1", internalApi)
+	} else {
+		r.With(logger).Mount("/_internal/v1", internalApi)
+	}
 
 	controlPlane := &controlplane.Server{
 		Tenants:      d.Engine,
@@ -184,5 +197,108 @@ func transactions(transactionStore store.Engine) func(w http.ResponseWriter, r *
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+	}
+}
+
+// clientCertificateRequiredBody is the answer to a request of the internal API without
+// a client certificate of the gateway. It does not say which check failed.
+const clientCertificateRequiredBody = `{"status":"Forbidden","error":"client certificate required"}`
+
+// RequireClientIdentity lets a request through only when its client presented a
+// certificate that the TLS handshake verified against the client CAs of the listener,
+// and the identity of that certificate is one of allowed: one of its URI SANs (e.g.
+// "spiffe://example.org/maeve-gateway"), one of its DNS SANs or its common name, compared
+// exactly and looked at in this order. Any other request is answered with 403. The
+// identity that matched is the attribute client.identity of the span of the request and
+// is logged with the request; nothing else of the certificate is.
+func RequireClientIdentity(allowed []string) func(http.Handler) http.Handler {
+	names := make(map[string]struct{}, len(allowed))
+	for _, name := range allowed {
+		if name != "" {
+			names[name] = struct{}{}
+		}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			span := trace.SpanFromContext(r.Context())
+			leaf, reason := verifiedClientCertificate(r.TLS)
+			identity := ""
+			if leaf != nil {
+				identity = allowedIdentity(leaf, names)
+				if identity == "" {
+					reason = "identity_not_allowed"
+				}
+			}
+			if identity == "" {
+				span.SetAttributes(attribute.String("auth.failure_reason", reason))
+				attrs := []any{"method", r.Method, "path", r.URL.Path, "remote_addr", r.RemoteAddr, "reason", reason}
+				if leaf != nil {
+					attrs = append(attrs, "client_identity", presentedIdentity(leaf))
+				}
+				slog.Warn("internal API request refused", attrs...)
+
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(clientCertificateRequiredBody))
+				return
+			}
+
+			span.SetAttributes(attribute.String("client.identity", identity))
+			if entry, ok := middleware.GetLogEntry(r).(*logEntry); ok {
+				entry.clientIdentity = identity
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// verifiedClientCertificate returns the client certificate of the connection when the
+// TLS handshake verified its chain, or the reason why there is none.
+func verifiedClientCertificate(state *tls.ConnectionState) (*x509.Certificate, string) {
+	if state == nil {
+		return nil, "no_tls"
+	}
+	if len(state.PeerCertificates) == 0 {
+		return nil, "no_client_certificate"
+	}
+	// every verified chain starts with the certificate of the client
+	if len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil, "unverified_client_certificate"
+	}
+	return state.VerifiedChains[0][0], ""
+}
+
+// allowedIdentity returns the first identity of the certificate that is one of names:
+// its URI SANs, then its DNS SANs, then its common name. It returns "" when none is.
+func allowedIdentity(cert *x509.Certificate, names map[string]struct{}) string {
+	for _, uri := range cert.URIs {
+		if _, ok := names[uri.String()]; ok {
+			return uri.String()
+		}
+	}
+	for _, dns := range cert.DNSNames {
+		if _, ok := names[dns]; ok {
+			return dns
+		}
+	}
+	if cn := cert.Subject.CommonName; cn != "" {
+		if _, ok := names[cn]; ok {
+			return cn
+		}
+	}
+	return ""
+}
+
+// presentedIdentity returns what a certificate that is not allowed says it is, for the
+// log: its first URI SAN, its first DNS SAN or its common name.
+func presentedIdentity(cert *x509.Certificate) string {
+	switch {
+	case len(cert.URIs) > 0:
+		return cert.URIs[0].String()
+	case len(cert.DNSNames) > 0:
+		return cert.DNSNames[0]
+	default:
+		return cert.Subject.CommonName
 	}
 }

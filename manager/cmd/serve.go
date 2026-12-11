@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
 	"os/signal"
 	"syscall"
@@ -81,6 +82,18 @@ the gateway and send appropriate responses.`,
 			}
 		}()
 
+		// the files of [api.internal_tls] are read before anything listens: one that
+		// cannot be used stops the manager here
+		var internalTLS *tls.Config
+		if settings.Api.InternalTLS != nil {
+			internalTLS, err = server.NewInternalTLSConfig(*settings.Api.InternalTLS)
+			if err != nil {
+				return err
+			}
+			slog.Info("the internal listener uses TLS: the internal API answers only a client certificate of the gateway",
+				"gateway_client_names", settings.Api.InternalTLS.GatewayClientNames)
+		}
+
 		// what creates the CA of a tenant in the background as soon as the tenant needs
 		// one; nil, which asks for nothing, when the manager does not create them
 		tenantCAs := tenantCAProvisioner(settings)
@@ -114,7 +127,7 @@ the gateway and send appropriate responses.`,
 		}
 
 		apiServer := server.New("api", cfg.Api.Addr, nil, server.NewApiHandler(apiDeps))
-		internalServer := server.New("internal", cfg.Api.InternalAddr, nil, server.NewInternalHandler(internalDeps))
+		internalServer := server.New("internal", cfg.Api.InternalAddr, internalTLS, server.NewInternalHandler(internalDeps))
 
 		// every OCPP message is a sign of life of its station (Connectivity is nil when the
 		// storage does not track connectivity)

@@ -13,6 +13,25 @@ mode = "dev"
 [api.auth.dev]
 org_id = "0193b2c4-0000-7000-8000-000000000001"
 
+# Multi-tenant mode needs internal TLS outside development: the internal API (the auth
+# details of the charge stations of every tenant) then answers only the client
+# certificate of the gateway. Without it this configuration only starts with
+# ENVIRONMENT=dev, and logs "internal API is unauthenticated (dev mode)". To use it:
+#   1. (cd config/certificates && make internal-certs)
+#   2. uncomment the section below
+#   3. start the gateway with --manager-api-addr https://manager:9412
+#      --manager-client-cert /certificates/gateway-client.pem
+#      --manager-client-key /certificates/gateway-client.key
+#      --manager-ca-cert /certificates/internal-ca.pem
+#   4. check the health of the manager over HTTPS:
+#      curl -s --fail --cacert /certificates/internal-ca.pem https://localhost:9412/health
+#
+# [api.internal_tls]
+# cert_file = "/certificates/manager-internal.pem"
+# key_file = "/certificates/manager-internal.key"
+# client_ca_files = ["/certificates/internal-ca.pem"]
+# gateway_client_names = ["spiffe://maeve.local/gateway"]
+
 # Two tenants for manual runs without a platform. The tenant of a station is the one that
 # has the host of the URL that the station connects to: ws://localhost:<port>/ws/<id> is
 # a station of dev1, ws://127.0.0.1:<port>/ws/<id> a station of dev2. A station is

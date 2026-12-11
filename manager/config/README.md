@@ -24,7 +24,11 @@ Configuration is defined in TOML.
 | Section       | Key                         | Type   | Description                                                          |
 |---------------|-----------------------------|--------|----------------------------------------------------------------------|
 | api           | addr                        | string | Address that API server will listen on, e.g. localhost:9410. It serves only `/api/v0`, to callers with a token (see [API authentication](#api-authentication)) |
-| api           | internal_addr               | string | Address that the internal listener will listen on. Default "localhost:9412". It serves the control plane of the platform (`/_control/v1`, only for tokens of a platform service with the permission `cpms.tenant.manage`; closed in "dev" auth mode), the lookups of the gateway (`/_internal/v1`, see [the internal API](../internalapi/README.md)), the health check (`/health`), the metrics (`/metrics`), the OpenAPI document of the API (`/api/openapi.json`) and the legacy pages that are enabled. Everything but the control plane is served without authentication, so the listener must only be reachable from inside the deployment (the platform, the gateway, health probes, the metrics scraper) |
+| api           | internal_addr               | string | Address that the internal listener will listen on. Default "localhost:9412". It serves the control plane of the platform (`/_control/v1`, only for tokens of a platform service with the permission `cpms.tenant.manage`; closed in "dev" auth mode), the lookups of the gateway (`/_internal/v1`, see [the internal API](../internalapi/README.md)), the health check (`/health`), the metrics (`/metrics`), the OpenAPI document of the API (`/api/openapi.json`) and the legacy pages that are enabled. The lookups of the gateway need its client certificate when `[api.internal_tls]` is set (see [Internal TLS](#internal-tls)); everything else except the control plane is served without authentication, so the listener must only be reachable from inside the deployment (the platform, the gateway, health probes, the metrics scraper) |
+| api.internal_tls | cert_file                | string | PEM file of the server certificate of the internal listener (followed by the intermediate CAs that a client needs). Required in the section. Read again when it changes. See [Internal TLS](#internal-tls) |
+| api.internal_tls | key_file                 | string | PEM file of the key of the server certificate. Required in the section. Read again when it changes |
+| api.internal_tls | client_ca_files          | array of strings | PEM files of the CAs that the client certificate of the gateway must chain to. At least one; read at startup only |
+| api.internal_tls | gateway_client_names     | array of strings | Identities that may call the internal API (`/_internal/v1`): a URI SAN, a DNS SAN or the common name of the client certificate, compared exactly, e.g. `["spiffe://example.org/maeve-gateway"]`. At least one |
 | api           | enable_transactions_page    | bool   | Serve the legacy page `/transactions`, which lists the transactions of every org, on the internal listener. Default "false". For local development only: the page has no authentication |
 | api           | enable_admin_ui             | bool   | Serve the legacy admin pages `/adminui`, which register charge stations and tokens and issue client certificates, on the internal listener. Default "false". For local development only: the pages have no authentication |
 | api           | external_addr               | string | The Externally visible URL that the server is available on           |
@@ -245,6 +249,43 @@ slug = "acme"
 org_key = "acme"
 hostnames = ["acme.ocpp.example.com"]
 ```
+
+### Internal TLS
+
+The lookups of the gateway (`/_internal/v1` on the internal listener) give the password hashes and the trust of the
+charge stations of every tenant. With `[api.internal_tls]` the internal listener speaks TLS (1.2 or newer) and the
+internal API answers only a client certificate of the gateway: a certificate that chains to a CA of
+`client_ca_files` and whose identity (one of its URI SANs, one of its DNS SANs or its common name, looked at in this
+order and compared exactly) is one of `gateway_client_names`. Every other request below `/_internal/v1` is answered
+with `403` `{"status":"Forbidden","error":"client certificate required"}`. A client certificate is asked for but
+not required on the listener: the health check, the metrics, the OpenAPI document and the control plane (with its
+token) are served without one. A certificate that is given and does not chain to a CA of `client_ca_files` fails the
+TLS handshake.
+
+```toml
+[api.internal_tls]
+cert_file = "/etc/maeve/internal-tls/tls.crt"
+key_file = "/etc/maeve/internal-tls/tls.key"
+client_ca_files = ["/etc/maeve/internal-ca/ca.crt"]
+gateway_client_names = ["spiffe://example.org/maeve-gateway"]
+```
+
+* With `[tenancy] mode = "multi"` the section is required: the manager does not start without it, unless the
+  `ENVIRONMENT` environment variable is `dev`, where it logs the warning `internal API is unauthenticated (dev mode)`
+  instead. Single-tenant mode works with and without it.
+* The manager does not start when the section has no `gateway_client_names`, no `cert_file`, `key_file` or
+  `client_ca_files`, or when one of the files cannot be read or used (a key that does not belong to the
+  certificate, a CA file without a certificate). The message names the key of the setting.
+* `cert_file` and `key_file` are read again when they change, checked at most once a minute when a client connects,
+  so a renewed certificate is served without a restart. A pair that cannot be used (a file that is half written, a
+  key of another certificate) is not served: the last good certificate stays and a warning is logged until the next
+  check.
+* `client_ca_files` is read at startup only: to add or replace a CA, restart the manager (put the new CA next to the
+  old one first, so that the certificates of both are accepted while the gateway changes over).
+* The gateway calls the manager at an `https://` address with `--manager-client-cert`, `--manager-client-key` and
+  `--manager-ca-cert` (see [the gateway](../../docs/gateway.md#calls-to-the-manager)). How the certificates are issued
+  and renewed in a deployment, and the local certificates (`make internal-certs` in `config/certificates`), are
+  described in [the manager documentation](../../docs/manager.md#internal-tls-between-the-gateway-and-the-manager).
 
 ## Transport settings
 

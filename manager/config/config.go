@@ -68,6 +68,9 @@ type ApiSettings struct {
 	// served on the internal listener without authentication.
 	EnableTransactionsPage bool
 	EnableAdminUI          bool
+	// InternalTLS serves the internal listener over TLS and lets only the gateway use
+	// the internal API. Nil serves the internal listener without TLS.
+	InternalTLS *InternalTLSSettings
 }
 
 type Config struct {
@@ -378,6 +381,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
 	default:
 		return nil, fmt.Errorf("unknown log format: %s", cfg.Observability.LogFormat)
+	}
+
+	// after the log format: it may warn
+	c.Api.InternalTLS, err = parseInternalTLSConfig(cfg.Api.InternalTLS, c.Tenancy)
+	if err != nil {
+		return nil, err
 	}
 
 	// after the log format: it may warn

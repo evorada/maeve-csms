@@ -107,6 +107,38 @@ the pod's `terminationGracePeriodSeconds` must be longer than `--shutdown-timeou
 | `--conn-alive-interval` | `2m`      | How often an `alive` event is published per websocket, `0` publishes none |
 | `--shutdown-timeout`    | `10s`     | How long a shutdown waits for the websockets to close                     |
 
+## Calls to the manager
+
+The gateway looks up charge stations, certificates and the trust of the tenants on the internal listener of the
+manager (its [internal API](../manager/internalapi/README.md) at `[api] internal_addr`), and records the connections
+of charge stations that onboard. Every one of these calls goes through the same HTTP client, set up by these flags:
+
+| Flag                        | Default                 | Description                                                                 |
+|-----------------------------|-------------------------|-----------------------------------------------------------------------------|
+| `--manager-api-addr`        | `http://127.0.0.1:9412` | The internal address of the manager, `https://` or `http://`                |
+| `--manager-client-cert`     |                         | File with the PEM client certificate of the gateway, for `https://`         |
+| `--manager-client-key`      |                         | File with the PEM key of the client certificate                             |
+| `--manager-ca-cert`         |                         | File with the PEM CA certificates that issued the certificate of the manager; the CAs of the system when not set |
+| `--manager-request-timeout` | `5s`                    | How long a request to the manager may take                                  |
+| `--registry-cache-ttl`      | `10s`                   | How long the auth details of a charge station are kept, `0` asks every time |
+| `--registry-negative-cache-ttl` | `2s`                | How long it is kept that the manager does not know a host or a station      |
+
+**`https://`** (a manager with `[api.internal_tls]`, see
+[internal TLS](manager.md#internal-tls-between-the-gateway-and-the-manager)): the gateway speaks TLS 1.2 or newer,
+checks the certificate of the manager against `--manager-ca-cert` (or the CAs of the system) and presents its client
+certificate. `--manager-client-cert` and `--manager-client-key` are required: the gateway does not start without them,
+nor with files that cannot be read or a key that does not belong to the certificate. The manager answers the internal
+API only to a certificate whose identity (URI SAN, DNS SAN or common name) is one of its `gateway_client_names`, e.g.
+`spiffe://example.org/maeve-gateway`. The gateway reads the certificate and the key again when they change (checked at
+most once a minute when it connects to the manager), so a renewed certificate is used without a restart; a pair that
+cannot be used is not taken and the last good one stays, with a warning in the log. `--manager-ca-cert` is read at
+startup only.
+
+**`http://`**: no TLS and no client certificate, as before. The gateway logs a warning at startup, because it does not
+know whether the manager runs in multi-tenant mode, where the internal API needs `https://`; a manager with
+`[api.internal_tls]` refuses plain HTTP. The client certificate flags are not used with `http://`, and a second warning
+says so when they are given.
+
 ## Charge station authentication
 
 The authentication details for the charge station are read via the [manager](manager.md) API (its
@@ -230,6 +262,9 @@ issued and that was never uploaded to the manager cannot be found by its hash: u
 * The common name of a client certificate must be the station id, also in single-tenant mode. A certificate with
   another common name was accepted before and is not any more.
 * A gateway that runs with `--trust-proxy` does not start without `--trusted-proxy-cidrs`.
+* A gateway whose `--manager-api-addr` is neither an `http://` nor an `https://` address does not start (before, every
+  lookup failed). With a manager that has `[api.internal_tls]`, the gateway needs an `https://` address and its client
+  certificate, see [calls to the manager](#calls-to-the-manager).
 * A client certificate that no trusted CA signed no longer fails the TLS handshake. A charge station with security
   profile `2` gets `401` instead, and a charge station that authenticates with a password is not affected by the
   certificate that it presents.

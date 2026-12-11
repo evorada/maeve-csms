@@ -49,10 +49,12 @@ var defaultHTTPClient = &http.Client{Timeout: defaultRequestTimeout}
 // internal API of the manager.
 type RemoteRegistry struct {
 	// ManagerApiAddr is the address of the internal listener of the manager,
-	// e.g. http://127.0.0.1:9412
+	// e.g. http://127.0.0.1:9412, or https://manager:9412 for a manager with internal TLS
 	ManagerApiAddr string
-	// HTTPClient makes the requests. When it is nil a client with a timeout of 5 seconds
-	// is used.
+	// HTTPClient makes every request: the lookups of charge stations, certificates and
+	// trust, and the onboarding records. For a manager with internal TLS it is the client
+	// of NewMTLSClient, which presents the client certificate of the gateway. When it is
+	// nil a client with a timeout of 5 seconds and without a client certificate is used.
 	HTTPClient *http.Client
 }
 
