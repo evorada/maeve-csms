@@ -2571,6 +2571,110 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
   /cs/{csId}/availability:
+    get:
+      summary: Get the availability of the connectors of a charge station
+      description: |
+        Says how long the connectors of the charge station were in each state in a period,
+        as the status history shows it: one report for each connector that has a status
+        (without connector 0, the charge station as a whole), or with `connectorId` the
+        report of that connector alone. With `evseId` and without `connectorId` only the
+        connectors of that EVSE are reported.
+
+        At each moment a connector is offline while the charge station is not connected,
+        otherwise in the status of the charge station as a whole (connector 0) while that
+        is `Unavailable` or `Faulted`, otherwise in its own status. The time before its
+        first status in the history is unknown, and left out of the percentages. A
+        connector counts as available in the statuses `Available`, `Preparing`, `Charging`,
+        `SuspendedEV`, `SuspendedEVSE`, `Finishing`, `Reserved` and `Occupied`, and as
+        occupied in those except `Available` and `Reserved`. The seconds of each status
+        are given, so that a client of the API can count in another way.
+
+        Without `from` and `to` the period is the last 30 days; `from` alone starts the
+        period there and ends it now, `to` alone ends a period of 30 days. A period is at
+        most 366 days, is cut to whole seconds, and ends now when `to` is later.
+      operationId: getChargeStationAvailability
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: from
+          in: query
+          description: The start of the period
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: The end of the period
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: evseId
+          in: query
+          description: The EVSE of the connector; 0, the default, for an OCPP 1.6 charge station
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+        - name: connectorId
+          in: query
+          description: Only the report of this connector; 0 is the charge station as a whole
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+      responses:
+        '200':
+          description: The availability of the connectors of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityReports'
+        '400':
+          description: A parameter has a value that it cannot have, or the period is longer than 366 days
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a status history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
     post:
       summary: Change charge station availability
       description: |
@@ -8230,6 +8334,352 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /cs/{csId}/messages:
+    get:
+      summary: List the OCPP messages of a charge station
+      description: |
+        Lists the OCPP messages that the charge station sent and that were sent to it, the
+        newest first, one page at a time. `nextCursor` is the `cursor` of the next page, and
+        `null` after the last page.
+
+        Without `from` and `to` the messages of the last 24 hours are listed; `from` alone
+        starts the period there and ends it now, `to` alone ends a period of 24 hours. A
+        period is at most 31 days.
+
+        With `pair=true` only the calls are listed, each with the result or the error that
+        answered it within an hour (`reply`) and the time between the two (`latencyMs`).
+        A `type` filter that leaves the calls out then lists nothing.
+
+        The identifiers of the tokens of the drivers in the payloads (`idTag`, `idToken`)
+        are masked to their last 4 characters unless the caller has the permission
+        `cpms.message_log.read_sensitive`; `masked` says which.
+
+        The log is kept for a limited time and is best effort: a message can be missing.
+      operationId: listChargeStationMessages
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: action
+          in: query
+          description: Only messages of one of these OCPP actions; a result and an error have the action of their call
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items:
+              type: string
+              maxLength: 64
+        - name: type
+          in: query
+          description: Only messages of one of these types
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 3
+            items:
+              $ref: '#/components/schemas/MessageLogType'
+        - name: direction
+          in: query
+          description: Only messages that the charge station sent (`in`) or that were sent to it (`out`)
+          required: false
+          schema:
+            $ref: '#/components/schemas/MessageLogDirection'
+        - name: messageId
+          in: query
+          description: Only messages with this OCPP message id
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: from
+          in: query
+          description: Only messages at this time or later
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only messages before this time
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: pair
+          in: query
+          description: Lists the calls only, each with its answer
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          description: Maximum number of messages to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of the OCPP messages of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageLogPage'
+        '400':
+          description: A parameter has a value that it cannot have, the period is longer than 31 days, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a message log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/messages/{messageId}:
+    get:
+      summary: Read an OCPP message exchange of a charge station
+      description: |
+        Returns the OCPP messages of the charge station that have the message id, the oldest
+        first: a call and the result or the error that answered it. Charge stations use a
+        message id again over time, so only the messages within an hour before and after
+        `at` are returned.
+
+        The identifiers of the tokens of the drivers in the payloads are masked as in the
+        list of the messages.
+      operationId: getChargeStationMessageExchange
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: messageId
+          in: path
+          description: The OCPP message id of the exchange
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - name: at
+          in: query
+          description: About when the messages were exchanged; now without it
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: The messages of the exchange
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageExchange'
+        '400':
+          description: A parameter has a value that it cannot have
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, or no message with the message id around that time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a message log
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/status-history:
+    get:
+      summary: List the status history of a charge station
+      description: |
+        Lists the changes in the history of the charge station, the newest first, one page
+        at a time: every status, error code or vendor error code that a connector reported
+        and that differs from the one before (`kind` `connector`; connector 0 is the charge
+        station as a whole), and every connection of the charge station that opened or
+        closed (`kind` `connectivity`, with the status `Connected` or `Disconnected`).
+        `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+
+        Without `from` and `to` the changes of the last 7 days are listed; `from` alone
+        starts the period there and ends it now, `to` alone ends a period of 7 days. A
+        period is at most 366 days.
+
+        The history starts with the first change of a connector that the manager recorded,
+        is kept for a limited time, and holds the changes that were recorded while the
+        charge station belonged to the organisation that owns it now.
+      operationId: listStatusHistory
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: kind
+          in: query
+          description: Only the statuses of the connectors (`connector`) or only the connections of the charge station (`connectivity`)
+          required: false
+          schema:
+            $ref: '#/components/schemas/StatusHistoryKind'
+        - name: evseId
+          in: query
+          description: Only the changes of this EVSE; 0 for an OCPP 1.6 charge station and for the charge station as a whole
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+        - name: connectorId
+          in: query
+          description: Only the changes of the connectors with this id; 0 is the charge station as a whole, which the connections are about too
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+        - name: from
+          in: query
+          description: Only changes at this time or later
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only changes before this time
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: Maximum number of changes to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of the status history of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusHistoryPage'
+        '400':
+          description: A parameter has a value that it cannot have, the period is longer than 366 days, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep a status history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -12863,3 +13313,320 @@ components:
         blocked:
           type: boolean
           description: The tokens of the group are refused - the shared budget is used up and the rule is not in dry run
+    MessageLogDirection:
+      type: string
+      description: Who sent an OCPP message - the charge station (`in`) or the manager (`out`)
+      enum:
+        - in
+        - out
+      x-enum-varnames:
+        - MessageLogDirectionIn
+        - MessageLogDirectionOut
+    MessageLogType:
+      type: string
+      description: |
+        The type of an OCPP message: a request (`call`), the answer to a request
+        (`call_result`), or the error that a request was answered with (`call_error`)
+      enum:
+        - call
+        - call_result
+        - call_error
+      x-enum-varnames:
+        - MessageLogTypeCall
+        - MessageLogTypeCallResult
+        - MessageLogTypeCallError
+    MessageLogOcppVersion:
+      type: string
+      description: The OCPP version of a message
+      enum:
+        - '1.6'
+        - 2.0.1
+      x-enum-varnames:
+        - MessageLogOcppVersion16
+        - MessageLogOcppVersion201
+    MessageLogEntry:
+      type: object
+      description: An OCPP message that a charge station sent or that was sent to it
+      required:
+        - id
+        - timestamp
+        - direction
+        - ocppVersion
+        - messageType
+        - action
+        - messageId
+        - payloadBytes
+        - truncated
+        - masked
+      properties:
+        id:
+          type: string
+          description: The identifier of the message in the log, a whole number
+        timestamp:
+          type: string
+          format: date-time
+          description: When the manager saw the message
+        direction:
+          $ref: '#/components/schemas/MessageLogDirection'
+        ocppVersion:
+          $ref: '#/components/schemas/MessageLogOcppVersion'
+        messageType:
+          $ref: '#/components/schemas/MessageLogType'
+        action:
+          type: string
+          description: The OCPP action; a result and an error have the action of their call
+        messageId:
+          type: string
+          description: The OCPP message id, which a call shares with its answer
+        payload:
+          type: object
+          additionalProperties: true
+          nullable: true
+          x-omitempty: true
+          x-go-type: json.RawMessage
+          description: |
+            The payload of a call or of a result; left out for an error. Secrets (passwords,
+            keys, certificates of ISO 15118) are replaced by `***`. Of a payload that was too
+            large to keep only `_truncated`, its size (`bytes`) and its hash (`sha256`) are
+            given
+        errorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The OCPP error code of an error; left out otherwise
+        errorDescription:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The description of an error, when the sender gave one
+        payloadBytes:
+          type: integer
+          description: The size of the payload as it was sent, in bytes
+        truncated:
+          type: boolean
+          description: The payload was too large to keep
+        masked:
+          type: boolean
+          description: |
+            The identifiers of the tokens in the payload are masked to their last 4
+            characters, because the caller does not have the permission
+            `cpms.message_log.read_sensitive`
+        traceId:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The trace that handled or sent the message, when there was one
+        latencyMs:
+          type: integer
+          format: int64
+          nullable: true
+          x-omitempty: true
+          description: The time from a call to its answer in milliseconds; only with `pair=true` and an answer
+        reply:
+          allOf:
+            - $ref: '#/components/schemas/MessageLogEntry'
+          nullable: true
+          x-omitempty: true
+          description: The result or the error that answered a call; only with `pair=true` and an answer
+    MessageLogPage:
+      type: object
+      description: A page of the OCPP messages of a charge station, the newest first
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageLogEntry'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    MessageExchange:
+      type: object
+      description: The OCPP messages that share a message id - a call and its answer, the oldest first
+      required:
+        - messages
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageLogEntry'
+    StatusHistoryKind:
+      type: string
+      description: |
+        What a change in the status history is about: the status of a connector
+        (`connector`) or the connection of the charge station (`connectivity`)
+      enum:
+        - connector
+        - connectivity
+    StatusHistoryEntry:
+      type: object
+      description: |
+        A change in the history of a charge station: a status that a connector reported,
+        or a connection of the charge station that opened or closed
+      required:
+        - id
+        - kind
+        - evseId
+        - connectorId
+        - status
+        - effectiveAt
+        - recordedAt
+      properties:
+        id:
+          type: string
+          description: The identifier of the change in the history, a whole number
+        kind:
+          $ref: '#/components/schemas/StatusHistoryKind'
+        evseId:
+          type: integer
+          description: The EVSE of the connector; 0 for an OCPP 1.6 charge station and for the charge station as a whole
+        connectorId:
+          type: integer
+          description: The connector; 0 is the charge station as a whole
+        status:
+          type: string
+          description: |
+            The status of the connector from this change on (`Available`, `Preparing`,
+            `Charging`, `SuspendedEV`, `SuspendedEVSE`, `Finishing`, `Reserved`,
+            `Unavailable`, `Faulted`, `Occupied`), or `Connected` or `Disconnected` for a
+            change of the kind `connectivity`
+        errorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The error code that the connector reported with the status; left out for a change of the kind `connectivity`
+        info:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: What the charge station said about the status, when it said something
+        vendorId:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The vendor of `vendorErrorCode`, when the charge station gave one
+        vendorErrorCode:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: The error code of the vendor, when the charge station gave one
+        stationTimestamp:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: The time that the charge station gave for the status, when it gave one
+        effectiveAt:
+          type: string
+          format: date-time
+          description: |
+            The time of the change, which orders the history: the time that the charge
+            station gave when it is at most 24 hours before and 5 minutes after the time the
+            manager received the status, else that time; for a connection, the time it
+            opened or closed
+        recordedAt:
+          type: string
+          format: date-time
+          description: When the manager recorded the change
+    StatusHistoryPage:
+      type: object
+      description: A page of the status history of a charge station, the newest first
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusHistoryEntry'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    AvailabilityReport:
+      type: object
+      description: |
+        How long a connector was in each state in a period. `unknownSeconds`,
+        `offlineSeconds` and the values of `statusSeconds` add up to `totalSeconds`
+      required:
+        - evseId
+        - connectorId
+        - from
+        - to
+        - totalSeconds
+        - unknownSeconds
+        - offlineSeconds
+        - statusSeconds
+        - availableSeconds
+        - occupiedSeconds
+        - availabilityPct
+        - occupancyPct
+      properties:
+        evseId:
+          type: integer
+          description: The EVSE of the connector; 0 for an OCPP 1.6 charge station
+        connectorId:
+          type: integer
+          description: The connector; 0 is the charge station as a whole
+        from:
+          type: string
+          format: date-time
+          description: The start of the period of the report, in whole seconds
+        to:
+          type: string
+          format: date-time
+          description: The end of the period of the report, in whole seconds and not later than the time of the report
+        totalSeconds:
+          type: integer
+          format: int64
+          description: The length of the period
+        unknownSeconds:
+          type: integer
+          format: int64
+          description: The time for which the history has no status of the connector - before its first change
+        offlineSeconds:
+          type: integer
+          format: int64
+          description: The time for which the charge station was not connected
+        statusSeconds:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+          description: The time in each status while the charge station was connected, by the name of the status; a status that the connector did not have is left out
+        availableSeconds:
+          type: integer
+          format: int64
+          description: The time for which the connector could be used or was in use
+        occupiedSeconds:
+          type: integer
+          format: int64
+          description: The time for which the connector was in use
+        availabilityPct:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            `availableSeconds` as a percentage of the time that is known (`totalSeconds`
+            without `unknownSeconds`), to two decimals; null when nothing is known
+        occupancyPct:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            `occupiedSeconds` as a percentage of the time that is known and for which the
+            charge station was connected (`totalSeconds` without `unknownSeconds` and
+            `offlineSeconds`), to two decimals; null when there is no such time
+    AvailabilityReports:
+      type: object
+      description: The availability of the connectors of a charge station in a period
+      required:
+        - reports
+      properties:
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailabilityReport'

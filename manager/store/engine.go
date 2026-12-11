@@ -46,4 +46,7 @@ type Engine interface {
 	TokenGroupStore
 	CdrStore
 	SessionRuleStore
+	MessageLogStore
+	StatusHistoryStore
+	PresenceStore
 }

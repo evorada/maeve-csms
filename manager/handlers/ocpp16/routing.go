@@ -23,6 +23,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -40,7 +41,9 @@ import (
 // works out the idle time of a transaction that ends. sessionService (may be nil) works
 // out what a transaction costs. sessionRules (may be nil) applies the session rules of the
 // orgs at authorization and to the transactions that run; the token group of the idTag
-// of a new transaction is recorded with it either way.
+// of a new transaction is recorded with it either way. statusRecorder (may be nil) stores
+// the statuses that the connectors report, with their history; without one the statuses
+// are stored and their events emitted, and no history is kept.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -57,7 +60,8 @@ func NewRouter(emitter transport.Emitter,
 	tariffSelector *tariffs.Selector,
 	analyzer *rating.Analyzer,
 	sessionService *sessions.Service,
-	sessionRules *sessionrules.Evaluator) transport.MessageHandler {
+	sessionRules *sessionrules.Evaluator,
+	statusRecorder *status.Recorder) transport.MessageHandler {
 
 	standardCallMaker := NewCallMaker(emitter)
 	// a nil evaluator is no checker at all, not a checker that is nil
@@ -66,6 +70,9 @@ func NewRouter(emitter transport.Emitter,
 		ruleChecker = sessionRules
 	}
 	commandKicker, _ := observer.(CommandKicker)
+	if statusRecorder == nil {
+		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: domainEvents, Tx: engine}
+	}
 
 	// these handlers process both the result and the error returned for their call
 	changeConfigurationResultHandler := ChangeConfigurationResultHandler{
@@ -113,10 +120,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp16/StatusNotification.json",
 				ResponseSchema: "ocpp16/StatusNotificationResponse.json",
 				Handler: StatusNotificationHandler{
-					Clock:          clk,
-					StatusStore:    engine,
-					Tx:             engine,
-					Events:         domainEvents,
+					Recorder:       statusRecorder,
 					CommandTracker: commandTracker,
 				},
 			},

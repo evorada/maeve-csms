@@ -22,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/templates"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"golang.org/x/exp/slog"
 )
 
@@ -50,6 +51,10 @@ type InternalDeps struct {
 	// Commands cancels the queued commands of a charge station that is transferred to
 	// another org. Without it (a storage engine that keeps no commands) none are.
 	Commands *commands.Service
+	// Usage answers the usage facts of the tenants through the control plane. Without it
+	// (a storage engine that keeps no presence ledger) a request for them is answered
+	// with 501.
+	Usage *usage.Service
 }
 
 // NewInternalHandler creates the handler of the internal listener. It serves the
@@ -87,6 +92,7 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 		Entitlements: d.Entitlements,
 		Commands:     d.Commands,
 		Inventory:    d.Engine,
+		Usage:        d.Usage,
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode

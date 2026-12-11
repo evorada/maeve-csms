@@ -28,3 +28,7 @@ func (s *Store) TouchStationLastSeen(context.Context, string, time.Time) error {
 func (s *Store) DisconnectStaleStations(context.Context, time.Time, time.Time) ([]string, error) {
 	return nil, fmt.Errorf("DisconnectStaleStations: %w", store.ErrNotImplemented)
 }
+
+func (s *Store) ListConnectedStationKeys(context.Context) ([]string, error) {
+	return nil, fmt.Errorf("ListConnectedStationKeys: %w", store.ErrNotImplemented)
+}

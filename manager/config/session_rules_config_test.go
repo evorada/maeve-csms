@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/thoughtworks/maeve-csms/manager/config"
-	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 )
@@ -20,8 +19,7 @@ import (
 // ruleHandlers returns the handlers of the OCPP 1.6 router that apply the session rules.
 func ruleHandlers(t *testing.T, settings *config.Config) (ocpp16.AuthorizeHandler, ocpp16.StartTransactionHandler, ocpp16.MeterValuesHandler) {
 	t.Helper()
-	router, ok := settings.Ocpp16Handler.(*handlers.Router)
-	require.True(t, ok)
+	router := routerOf(t, settings.Ocpp16Handler)
 	authorize, ok := router.CallRoutes["Authorize"].Handler.(ocpp16.AuthorizeHandler)
 	require.True(t, ok)
 	start, ok := router.CallRoutes["StartTransaction"].Handler.(ocpp16.StartTransactionHandler)

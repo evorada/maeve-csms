@@ -450,6 +450,70 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.DeleteSessionRuleEventsBefore(ctx, time.Now(), 10)
 			return err
 		},
+		"AppendMessageLog": func() error {
+			return s.AppendMessageLog(ctx, []*store.MessageLogEntry{{}})
+		},
+		"QueryMessageLog": func() error {
+			_, err := s.QueryMessageLog(ctx, store.MessageLogQuery{OrgId: "org001", StationKey: "cs001", Limit: 10})
+			return err
+		},
+		"GetMessageExchange": func() error {
+			_, err := s.GetMessageExchange(ctx, "org001", "cs001", "msg001", time.Now(), time.Minute)
+			return err
+		},
+		"EnsureMessageLogPartitions": func() error {
+			return s.EnsureMessageLogPartitions(ctx, time.Now(), 3)
+		},
+		"PruneMessageLog": func() error {
+			_, err := s.PruneMessageLog(ctx, time.Now())
+			return err
+		},
+		"DeleteMessageLogForOrg": func() error {
+			_, err := s.DeleteMessageLogForOrg(ctx, "org001")
+			return err
+		},
+		"AppendStatusHistory": func() error {
+			return s.AppendStatusHistory(ctx, &store.StatusHistoryEntry{})
+		},
+		"ListStatusHistory": func() error {
+			_, err := s.ListStatusHistory(ctx, store.StatusHistoryQuery{OrgId: "org001", StationKey: "cs001", Limit: 10})
+			return err
+		},
+		"LastStatusBefore": func() error {
+			_, err := s.LastStatusBefore(ctx, "org001", "cs001", store.StatusHistoryKindConnector, 0, 1, time.Now())
+			return err
+		},
+		"ListStatusHistoryRange": func() error {
+			_, err := s.ListStatusHistoryRange(ctx, "org001", "cs001", store.StatusHistoryKindConnector, 0, 1, time.Now().Add(-time.Hour), time.Now())
+			return err
+		},
+		"PruneStatusHistory": func() error {
+			_, err := s.PruneStatusHistory(ctx, time.Now())
+			return err
+		},
+		"DeleteStatusHistoryForOrg": func() error {
+			_, err := s.DeleteStatusHistoryForOrg(ctx, "org001")
+			return err
+		},
+		"TouchConnectorPresence": func() error {
+			return s.TouchConnectorPresence(ctx, "org001", "cs001", []store.ConnectorRef{{EvseId: 1, ConnectorId: 1, SubjectKey: "cs001#1"}}, time.Now())
+		},
+		"ListConnectorPresence": func() error {
+			_, err := s.ListConnectorPresence(ctx, "org001", time.Now())
+			return err
+		},
+		"PruneConnectorPresence": func() error {
+			_, err := s.PruneConnectorPresence(ctx, time.Now())
+			return err
+		},
+		"DeleteConnectorPresenceForOrg": func() error {
+			_, err := s.DeleteConnectorPresenceForOrg(ctx, "org001")
+			return err
+		},
+		"ListConnectedStationKeys": func() error {
+			_, err := s.ListConnectedStationKeys(ctx)
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

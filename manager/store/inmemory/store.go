@@ -103,10 +103,37 @@ type Store struct {
 	sessionRules          map[string]*store.SessionRule
 	sessionRuleEvents     map[string]*store.SessionRuleEvent
 	sessionRuleDedupeKeys map[string]string
+	// the newest entries of the message log, and the id of the last entry
+	messageLog    messageLogRing
+	messageLogSeq int64
+	// the status history by station key, in the order in which the entries were appended,
+	// and the id of the last entry
+	statusHistory    map[string][]*store.StatusHistoryEntry
+	statusHistorySeq int64
+	// the rows of the presence ledger by their key
+	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
 }
 
-func NewStore(clock clock.PassiveClock) *Store {
-	return &Store{
+// Option configures a Store.
+type Option func(*Store)
+
+// DefaultMessageLogCapacity is how many entries of the message log a Store keeps unless
+// WithMessageLogCapacity says otherwise.
+const DefaultMessageLogCapacity = 10_000
+
+// WithMessageLogCapacity sets how many entries of the message log the store keeps: once
+// it holds that many, each new entry replaces the oldest one. n must be at least 1.
+func WithMessageLogCapacity(n int) Option {
+	if n < 1 {
+		panic(fmt.Sprintf("inmemory: the message log capacity must be at least 1, got %d", n))
+	}
+	return func(s *Store) {
+		s.messageLog = messageLogRing{capacity: n}
+	}
+}
+
+func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
+	s := &Store{
 		clock:                            clock,
 		chargeStationAuth:                make(map[string]*store.ChargeStationAuth),
 		chargeStationSettings:            make(map[string]*store.ChargeStationSettings),
@@ -165,7 +192,14 @@ func NewStore(clock clock.PassiveClock) *Store {
 		sessionRules:                     make(map[string]*store.SessionRule),
 		sessionRuleEvents:                make(map[string]*store.SessionRuleEvent),
 		sessionRuleDedupeKeys:            make(map[string]string),
+		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
+		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
+		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *Store) SetFirmwareUpdateStatus(_ context.Context, chargeStationId string, status *store.FirmwareUpdateStatus) error {

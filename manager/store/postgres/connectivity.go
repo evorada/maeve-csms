@@ -61,3 +61,13 @@ func (s *Store) DisconnectStaleStations(ctx context.Context, seenBefore, now tim
 	slices.Sort(ids)
 	return ids, nil
 }
+
+// ListConnectedStationKeys reads the primary, where the statements above write: a replica
+// could still list a station that has just disconnected.
+func (s *Store) ListConnectedStationKeys(ctx context.Context) ([]string, error) {
+	keys, err := s.writeQueries(ctx).ListConnectedStationKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list connected stations: %w", err)
+	}
+	return keys, nil
+}

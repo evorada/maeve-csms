@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
 )
@@ -60,6 +61,9 @@ type Server struct {
 	Commands *commands.Service
 	// Inventory lists what the org of a tenant owns. Nil answers an inventory with 501.
 	Inventory store.InventoryStore
+	// Usage answers the usage facts of the org of a tenant. Nil, with a storage that
+	// keeps none, answers a request for them with 501.
+	Usage *usage.Service
 }
 
 var _ ServerInterface = (*Server)(nil)

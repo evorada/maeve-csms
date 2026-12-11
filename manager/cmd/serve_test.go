@@ -18,10 +18,15 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/status"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
+	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
 	"go.opentelemetry.io/otel/trace/noop"
 	"k8s.io/utils/clock"
 )
@@ -67,13 +72,19 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.CommandDispatcher = &commands.Dispatcher{Store: engine, Config: commands.Config{SweepInterval: 7 * time.Second}}
 		withAll.CdrSweeper = &cdrs.Sweeper{Transactions: engine, Interval: 45 * time.Second}
 		withAll.SessionRules = &sessionrules.Evaluator{Config: sessionrules.Config{TimeLimitInterval: 2 * time.Minute}}
+		withAll.MessageLog = &msglog.Maintenance{Store: engine, Clock: clock.RealClock{}, RetentionDays: 90, PrecreateDays: 3}
+		withAll.StatusHistory = &status.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
+		withAll.Presence = presence.NewTracker(engine, engine, noStations{}, clock.RealClock{}, presence.TrackerConfig{})
+		withAll.PresenceRollover = &presence.Rollover{Tracker: withAll.Presence, Stations: engine, Clock: clock.RealClock{}}
+		withAll.PresenceRetention = &presence.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
 			"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry",
 			connectivity.SweepJobName, events.RelayJobName, events.PurgeJobName,
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
-			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName,
+			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
+			status.PruneJobName, "presence-rollover", "presence-prune",
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -82,7 +93,9 @@ func TestBackgroundJobs(t *testing.T) {
 				events.RelayJobName: time.Second, events.PurgeJobName: time.Hour,
 				commands.SweepJobName: 7 * time.Second, commands.PurgeJobName: time.Hour,
 				cdrs.SweepJobName: 45 * time.Second, sessionrules.TimeLimitsJobName: 2 * time.Minute,
-				sessionrules.PurgeJobName: 24 * time.Hour,
+				sessionrules.PurgeJobName: 24 * time.Hour, msglog.JobName: time.Hour,
+				status.PruneJobName: 24 * time.Hour, presence.RolloverJobName: time.Minute,
+				presence.PruneJobName: time.Hour,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}
@@ -183,4 +196,98 @@ func TestWaitForStopReturnsNilWhenTheManagerIsAskedToStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("waitForStop did not return after the stop signal")
 	}
+}
+
+// noStations is a resolver of the presence ledger that knows no charge station.
+type noStations struct{}
+
+func (noStations) Resolve(context.Context, string) (string, []store.ConnectorRef, bool, error) {
+	return "", nil, false, nil
+}
+
+type oneOrg string
+
+func (o oneOrg) OrgIdForStationKey(context.Context, string) (string, error) {
+	return string(o), nil
+}
+
+func TestCloseMessageLogWritesTheFramesThatAreStillBuffered(t *testing.T) {
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	engine := inmemory.NewStore(clock.RealClock{})
+	// a batch that never fills and an interval that never ends: only closing writes
+	recorder := msglog.NewRecorder(msglog.RecorderConfig{
+		Enabled: true, MaxPayloadBytes: 1024, BufferSize: 10, BatchSize: 10, FlushInterval: time.Hour,
+	}, engine, oneOrg(orgId), clock.RealClock{})
+	go recorder.Run(context.Background())
+
+	recorder.ObserveFrame(context.Background(), tap.Frame{
+		At:          at,
+		Direction:   tap.DirectionIn,
+		OcppVersion: transport.OcppVersion16,
+		StationKey:  "cs001",
+		Message: &transport.Message{
+			MessageType:    transport.MessageTypeCall,
+			Action:         "Heartbeat",
+			MessageId:      "hb-1",
+			RequestPayload: []byte(`{}`),
+		},
+	})
+	closeMessageLog(recorder, 5*time.Second)
+
+	page, err := engine.QueryMessageLog(context.Background(), store.MessageLogQuery{
+		OrgId: orgId, StationKey: "cs001", From: at.Add(-time.Minute), To: at.Add(time.Minute), Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
+	assert.Equal(t, "hb-1", page.Entries[0].MessageId)
+}
+
+func TestCloseMessageLogWithoutARecorder(t *testing.T) {
+	assert.NotPanics(t, func() { closeMessageLog(nil, time.Second) })
+}
+
+// oneStation is a resolver of the presence ledger for which every charge station is an
+// active station of the org with one connector.
+type oneStation string
+
+func (o oneStation) Resolve(_ context.Context, stationKey string) (string, []store.ConnectorRef, bool, error) {
+	return string(o), []store.ConnectorRef{{EvseId: 1, ConnectorId: 1, SubjectKey: stationKey + "#1"}}, true, nil
+}
+
+func TestClosePresenceWritesTheSightingsThatAreStillBuffered(t *testing.T) {
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	engine := inmemory.NewStore(clock.RealClock{})
+
+	for name, run := range map[string]bool{"while the writer runs": true, "when the writer never ran": false} {
+		t.Run(name, func(t *testing.T) {
+			stationKey := "cs-" + map[bool]string{true: "running", false: "idle"}[run]
+			tracker := presence.NewTracker(engine, engine, oneStation(orgId), clock.RealClock{}, presence.TrackerConfig{})
+			if run {
+				go tracker.Run(context.Background())
+			}
+			before := time.Now()
+			tracker.Sight(stationKey)
+			closePresence(tracker, 5*time.Second)
+
+			// the row is of the day of the sighting: the day of before, or the next one
+			// when midnight fell in between
+			var subjects []string
+			for _, day := range []time.Time{before, before.AddDate(0, 0, 1)} {
+				rows, err := engine.ListConnectorPresence(context.Background(), orgId, day)
+				require.NoError(t, err)
+				for _, row := range rows {
+					if row.StationKey == stationKey {
+						subjects = append(subjects, row.SubjectKey)
+					}
+				}
+			}
+			assert.Equal(t, []string{stationKey + "#1"}, subjects)
+			assert.False(t, tracker.Tracking())
+		})
+	}
+}
+
+func TestClosePresenceWithoutATracker(t *testing.T) {
+	assert.NotPanics(t, func() { closePresence(nil, time.Second) })
 }

@@ -16,9 +16,14 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 )
 
 // BaseConfig provides the data structures that represent the configuration
@@ -40,6 +45,10 @@ type BaseConfig struct {
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
+	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
+	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
+	Presence                  PresenceConfig                  `mapstructure:"presence" toml:"presence"`
+	Usage                     UsageConfig                     `mapstructure:"usage" toml:"usage"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -175,6 +184,26 @@ var DefaultConfig = BaseConfig{
 		StopCommandTTL:    sessionrules.DefaultStopCommandTTL.String(),
 		TimeLimitInterval: sessionrules.DefaultTimeLimitInterval.String(),
 		EventRetention:    sessionrules.DefaultEventRetention.String(),
+	},
+	MessageLog: MessageLogConfig{
+		Enabled:         true,
+		MaxPayloadBytes: msglog.DefaultMaxPayloadBytes,
+		BufferSize:      msglog.DefaultBufferSize,
+		BatchSize:       msglog.DefaultBatchSize,
+		FlushInterval:   msglog.DefaultFlushInterval.String(),
+		RetentionDays:   msglog.DefaultRetentionDays,
+		PrecreateDays:   msglog.DefaultPrecreateDays,
+		MemoryCapacity:  inmemory.DefaultMessageLogCapacity,
+	},
+	StatusHistory: StatusHistoryConfig{
+		RetentionDays: status.DefaultRetentionDays,
+	},
+	Presence: PresenceConfig{
+		Throttle:      presence.DefaultThrottle.String(),
+		RetentionDays: presence.DefaultRetentionDays,
+	},
+	Usage: UsageConfig{
+		CompletenessLag: usage.DefaultCompletenessLag.String(),
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

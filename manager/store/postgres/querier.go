@@ -95,12 +95,14 @@ type Querier interface {
 	// completed_at. The subquery has an alias only for sqlc, which would find the columns
 	// ambiguous without it.
 	DeleteCompletedCommandsBefore(ctx context.Context, arg DeleteCompletedCommandsBeforeParams) (int64, error)
+	DeleteConnectorPresenceForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteDiagnosticsRequest(ctx context.Context, chargeStationID string) error
 	DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMessageParams) error
 	DeleteFirmwareUpdateRequest(ctx context.Context, chargeStationID string) error
 	DeleteLocalAuthListEntry(ctx context.Context, arg DeleteLocalAuthListEntryParams) error
 	DeleteLocation(ctx context.Context, id string) error
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
+	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
 	DeleteRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) error
@@ -110,6 +112,7 @@ type Querier interface {
 	// The oldest events of every org first. The subquery has an alias only for sqlc, which
 	// would find the columns ambiguous without it.
 	DeleteSessionRuleEventsBefore(ctx context.Context, arg DeleteSessionRuleEventsBeforeParams) (int64, error)
+	DeleteStatusHistoryForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteTenantHostnames(ctx context.Context, orgID pgtype.UUID) error
 	DeleteToken(ctx context.Context, arg DeleteTokenParams) error
 	DeleteTokenForOrg(ctx context.Context, arg DeleteTokenForOrgParams) error
@@ -175,6 +178,8 @@ type Querier interface {
 	GetLocation(ctx context.Context, id string) (Location, error)
 	GetLogRequest(ctx context.Context, chargeStationID string) (LogRequest, error)
 	GetLogStatus(ctx context.Context, chargeStationID string) (LogStatus, error)
+	// The frames of a message id within a time range (both ends in), the oldest first.
+	GetMessageExchange(ctx context.Context, arg GetMessageExchangeParams) ([]OcppMessageLog, error)
 	GetMeterValues(ctx context.Context, arg GetMeterValuesParams) ([]TransactionMeterValue, error)
 	GetMeterValuesByStationAndEvse(ctx context.Context, arg GetMeterValuesByStationAndEvseParams) ([]MeterValue, error)
 	// Party Details (by role + country_code + party_id)
@@ -210,12 +215,16 @@ type Querier interface {
 	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
+	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
 	// The insert stores nothing, and returns no row, when the rule has an event with the
 	// dedupe key already. Without a time the event gets the time of the database.
 	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
+	InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (InsertStatusHistoryRow, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
+	// The last change of one timeline before a time.
+	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
@@ -245,6 +254,11 @@ type Querier interface {
 	ListChargeStationSettings(ctx context.Context, arg ListChargeStationSettingsParams) ([]ChargeStationSetting, error)
 	ListChargeStationTriggers(ctx context.Context, arg ListChargeStationTriggersParams) ([]ChargeStationTrigger, error)
 	ListCommands(ctx context.Context, arg ListCommandsParams) ([]Command, error)
+	// The stations that are marked connected, ordered byte by byte.
+	ListConnectedStationKeys(ctx context.Context) ([]string, error)
+	// The rows of an org for a day, ordered byte by byte (COLLATE "C", as the other backends
+	// compare) so that the same rows always come in the same order.
+	ListConnectorPresence(ctx context.Context, arg ListConnectorPresenceParams) ([]ConnectorPresenceDay, error)
 	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ConnectorStatus, error)
 	ListDeviceReports(ctx context.Context, arg ListDeviceReportsParams) ([]DeviceReport, error)
 	ListDiagnosticsRequests(ctx context.Context, arg ListDiagnosticsRequestsParams) ([]DiagnosticsRequest, error)
@@ -289,6 +303,11 @@ type Querier interface {
 	// after_created and after_id, or the first page.
 	ListSessionRuleEvents(ctx context.Context, arg ListSessionRuleEventsParams) ([]SessionRuleEvent, error)
 	ListSessionRules(ctx context.Context, arg ListSessionRulesParams) ([]SessionRule, error)
+	// The changes of a station in a period, the newest first, after the cursor when there is
+	// one.
+	ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]ConnectorStatusHistory, error)
+	// The changes of one timeline in a period, the oldest first.
+	ListStatusHistoryRange(ctx context.Context, arg ListStatusHistoryRangeParams) ([]ConnectorStatusHistory, error)
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
 	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
@@ -329,12 +348,22 @@ type Querier interface {
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
 	MoveStationEvses(ctx context.Context, arg MoveStationEvsesParams) error
+	// The ids of a batch, taken from the sequence of the table before the batch is copied, so
+	// that the store can give each entry its id (COPY returns none).
+	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
+	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)
+	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
 	PurgePublishedOutboxEventsBatch(ctx context.Context, publishedAt pgtype.Timestamptz) (int64, error)
+	// The frames of a station in a time range, the newest first, after the cursor when there
+	// is one. An empty array of actions or message types selects all of them. The paired form
+	// (only the Calls, each with its reply) is written by hand in message_log.go: sqlc types
+	// the columns of a LEFT JOIN LATERAL as NOT NULL.
+	QueryMessageLog(ctx context.Context, arg QueryMessageLogParams) ([]OcppMessageLog, error)
 	// The optional filters are nullable parameters: NULL means "no filter". No org is every
 	// org.
 	QueryMeterValues(ctx context.Context, arg QueryMeterValuesParams) ([]MeterValue, error)
@@ -420,6 +449,11 @@ type Querier interface {
 	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
 	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
 	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
+	// One row for each connector of the arrays, for the UTC day of seen_at. A row that exists
+	// is widened: the earliest and the latest time that it was touched with, and the subject
+	// key of the latest. Touching again with the same values changes nothing, so several
+	// instances can write the same row in any order.
+	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another

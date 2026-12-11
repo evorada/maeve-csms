@@ -84,6 +84,18 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
+| message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
+| message_log   | buffer_size                 | int    | How many frames can wait to be written, e.g. `10000` (the default). A frame that finds the buffer full is dropped and counted. At least 1 |
+| message_log   | batch_size                  | int    | How many frames are written together at most, e.g. `500` (the default). At least 1 |
+| message_log   | flush_interval              | string | The longest time that a frame waits for its batch to fill, e.g. "250ms" (the default). Positive |
+| message_log   | retention_days              | int    | How many days of the OCPP message log are kept besides today, e.g. `90` (the default). At least 1. The hourly job `message-log-maintenance` drops the older days. See [the message log](#the-message-log). Not with Firestore storage |
+| message_log   | precreate_days              | int    | How many days after today get their partition of the message log ahead of time, e.g. `3` (the default). At least 1 |
+| message_log   | memory_capacity             | int    | How many messages the in-memory storage keeps (the newest), e.g. `10000` (the default). At least 1 |
+| status_history | retention_days              | int    | How many days of the history of the statuses of the connectors and of the connections of the charge stations are kept, e.g. `400` (the default). At least 1. The daily job `status-history-prune` deletes the older entries. See [the status history](#the-status-history). Not with Firestore storage |
+| presence      | throttle                    | string | How often, at most, an instance of the manager writes the sightings of one charge station to the presence ledger within a day, e.g. `"15m"` (the default). A positive duration. The first sighting of a UTC day is always written. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
+| presence      | retention_days              | int    | How many days of the presence ledger are kept besides today, e.g. `400` (the default). At least 1. The hourly job `presence-prune` deletes the older days. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
+| usage         | completeness_lag            | string | How long after the end of a UTC day the usage facts of that day are answered as complete, e.g. `"10m"` (the default). Longer than "5m10s", the time in which the presence ledger can still write a row of a day that has ended. See [the usage facts](#the-usage-facts) |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -371,7 +383,12 @@ The manager runs its periodic work as named jobs: `sync-settings`, `sync-certifi
 and `sync-triggers` (send what is pending to the charge stations, every `sync_interval`),
 `reservation-expiry`, `connectivity-sweep` (not with Firestore storage), `outbox-relay`
 (when the relay is enabled), `outbox-purge`, `commands-sweep`, `commands-purge` and
-`cdr-sweep` (these four not with Firestore storage). A job runs
+`cdr-sweep` (these four not with Firestore storage), `message-log-maintenance` (every
+hour, not with Firestore storage, see [the message log](#the-message-log)),
+`status-history-prune` (every 24 hours, not with Firestore storage, see
+[the status history](#the-status-history)), and `presence-rollover` (every minute; it has
+work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
+storage, see [the presence ledger](#the-presence-ledger). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -438,6 +455,353 @@ There are two storage implementations:
 #### In-memory
 
 There is no additional configuration for in-memory storage.
+
+#### The message log
+
+The message log is where the OCPP frames between the charge stations and the manager are
+kept, by org and station: every call, result and error that a charge station sends and
+that the manager sends to it, with either transport and both OCPP versions.
+
+Recording never holds up the handling of a frame: a frame is put in a buffer of
+`buffer_size` frames, and written in the background, at most `batch_size` together and at
+the latest `flush_interval` after it was seen. The log is best effort; nothing is written
+a second time:
+
+* a frame that finds the buffer full is dropped;
+* a batch that cannot be written (the database is down) is dropped;
+* when the manager stops, it writes what is buffered for at most 5 seconds.
+
+Each entry has the time at which the manager saw the frame (when it handed the frame to
+the transport, for a frame that it sent), the direction, the OCPP version, the action, the
+message id and the payload. The org is the one that owns the charge station when the frame
+is written; it is looked up once and then kept for 5 minutes for each station, so the
+frames of a station that moves to another org stay with its former org for that long. The
+frames of a station that is not registered yet (it waits to be approved, or it is not
+known at all) are kept under the org that it would belong to: the only org in single mode,
+the org whose key its station key starts with in multi mode. Without such an org the
+frames are not kept.
+
+Secrets are replaced by `"***"` before a frame is buffered, so they are never stored:
+
+| OCPP  | Message                         | What is replaced                                                      |
+|-------|---------------------------------|-----------------------------------------------------------------------|
+| 1.6   | `ChangeConfiguration` call      | `value` when `key` is `AuthorizationKey`                              |
+| 1.6   | `GetConfiguration` result       | `value` of every configuration key                                    |
+| 1.6   | `DataTransfer` result           | every `exiResponse` inside `data` (ISO 15118 certificates)            |
+| 2.0.1 | `SetVariables` call             | `attributeValue` of the variable `BasicAuthPassword`                  |
+| 2.0.1 | `GetVariables` result           | `attributeValue` of the variable `BasicAuthPassword`                  |
+| 2.0.1 | `NotifyReport` call             | `value` of every variable attribute                                   |
+| 2.0.1 | `SetNetworkProfile` call        | `apnPassword` of the APN, `password` and `key` of the VPN             |
+| 2.0.1 | `Get15118EVCertificate` result  | `exiResponse`                                                         |
+
+A payload of one of these messages that cannot be read is kept as
+`{"_redaction_failed":true}`. A payload that is larger than `max_payload_bytes` after
+that is kept as `{"_truncated":true,"bytes":<size>,"sha256":"<hash>"}` and its entry is
+marked as truncated. The tokens of the drivers (`idTag`, `idToken`) are stored as they are.
+
+The log of a charge station is read with `GET /api/v0/cs/{csId}/messages` (a list with
+filters, one page at a time, with `pair=true` each call with its answer) and
+`GET /api/v0/cs/{csId}/messages/{messageId}` (the messages of one exchange), both with the
+permission `cpms.station.read`. The identifiers of the tokens in the payloads (`idTag`,
+`parentIdTag`, `idToken`, `additionalIdToken`, `customerIdentifier`) are shown with only
+their last 4 characters, unless the caller also has the permission
+`cpms.message_log.read_sensitive`, which no other permission includes. A contract
+certificate and free text are shown as they are. `enabled = false` does not change what
+the API answers: it reads what the log holds. With Firestore storage both operations
+answer 501.
+
+The metrics of the recorder:
+
+| Metric                                  | Type      | Counts                                                                                   |
+|-----------------------------------------|-----------|------------------------------------------------------------------------------------------|
+| `maeve_message_log_dropped_total`       | counter   | Frames that were not written: the buffer was full, their batch could not be written, or the manager was stopping |
+| `maeve_message_log_unresolved_total`    | counter   | Frames that were not written because no org owns their charge station, or the org could not be looked up |
+| `maeve_message_log_invalid_total`       | counter   | Frames that were not written because the log cannot hold them (a payload that is not JSON, a station key over 80 characters) |
+| `maeve_message_log_write_errors_total`  | counter   | Batches that could not be written; their frames are also counted as dropped              |
+| `maeve_message_log_batch_seconds`       | histogram | The time to look up the orgs of a batch and to write it                                  |
+
+A loss is also logged, at most once a minute for each cause.
+
+With PostgreSQL storage it is the table `ocpp_message_log`, partitioned by the UTC day of
+a frame: each day is a table of its own, `ocpp_message_log_pYYYYMMDD`. PostgreSQL 14 or
+later is needed. At startup and then every hour, on one instance of the manager, the job
+`message-log-maintenance`:
+
+* creates the partitions of yesterday, today and the `precreate_days` days after today
+  that are missing. A frame of a day that has no partition gets one when it is written;
+* drops the partitions of the days before today minus `retention_days`: the day
+  `retention_days` days ago and the later ones are kept. A partition is first detached
+  concurrently, which lets the writes and the reads of the log go on but waits for the
+  transactions that started before it (a long `pg_dump`, for example), and then dropped.
+  A detach that was interrupted is finished by the next run.
+
+The run at startup must succeed, or the manager does not start. A table of a day that is
+no partition (one that was detached by hand) stops the creation of the partition of that
+day with an error: drop that table, or attach it again.
+
+With in-memory storage the log keeps the newest `memory_capacity` frames, and the job
+drops those of the days before the retention. Firestore storage has no message log:
+nothing is recorded.
+
+```toml
+[message_log]
+enabled = true
+max_payload_bytes = 131072
+buffer_size = 10000
+batch_size = 500
+flush_interval = "250ms"
+retention_days = 90
+precreate_days = 3
+memory_capacity = 10000
+```
+
+#### The status history
+
+The status history is where the changes of the statuses of the connectors and of the
+connections of the charge stations are kept, by org and station. The current status of a
+connector says what it is now; the history says what it was, and for how long.
+
+An entry is written:
+
+* when a connector reports a status (OCPP 1.6 `StatusNotification`) that differs from the
+  one before in its status, its error code or its vendor error code. A report that repeats
+  the status of the connector updates the current status and writes no entry. The entry
+  is written in the transaction that stores the current status and the
+  `connector.status_changed` event, so the three never differ. Connector 0 is the charge
+  station as a whole;
+* when a charge station connects or its connection ends, with the status `Connected` or
+  `Disconnected`, in the transaction of the change and of its event
+  (`station.connected`, `station.disconnected`). An event of the gateway that changes
+  nothing (the late event of an older connection, a sign of life) writes no entry. A
+  station that is found stale gets a `Disconnected` entry at the time of the sweep.
+
+Each entry has the time at which the manager recorded it and the time from which it holds:
+for a connector the time that the station gave, when it is at most 24 hours before and at
+most 5 minutes after the time of the manager, else the time of the manager (a station
+whose clock is wrong would otherwise put its statuses in another day); for a connection
+the time that the gateway gave. The time that the station gave is kept beside it as it
+was.
+
+The org of an entry is the one that owns the charge station when the entry is written,
+and the entry stays with that org: after a station moved to another org, the new org reads
+the entries that were written since. The org is looked up once and then kept for 5 minutes
+for each station, as for [the message log](#the-message-log). The entries of a station
+that is not registered yet are kept under the org that it would belong to; without such an
+org nothing is written, and the status of the connector is stored all the same.
+
+The history is read with `GET /api/v0/cs/{csId}/status-history`: the newest first, one
+page at a time, with the filters `kind` (`connector` or `connectivity`), `evseId`,
+`connectorId`, `from` and `to`. Without a period it is the last 7 days; a period is at
+most 366 days.
+
+`GET /api/v0/cs/{csId}/availability` answers for how long each connector was in each
+status in a period (the last 30 days without one, at most 366 days), in whole seconds:
+
+* `offlineSeconds`: the charge station was not connected;
+* `statusSeconds`: the time in each status while the station was connected. While the
+  station as a whole (connector 0) is `Unavailable` or `Faulted`, that is the status of
+  each of its connectors;
+* `unknownSeconds`: the time before the first entry of the connector;
+* `availabilityPct`: the time in which the connector could be used or was in use
+  (`Available`, `Preparing`, `Charging`, `SuspendedEV`, `SuspendedEVSE`, `Finishing`,
+  `Reserved`, `Occupied`) as a percentage of the time that is known;
+* `occupancyPct`: the time in which it was in use (the same without `Available` and
+  `Reserved`) as a percentage of the time that is known and in which the station was
+  connected.
+
+A percentage is `null` when there is no time to take it of. A period that reaches beyond
+now ends now. Without `connectorId` the answer has a report for each connector that has
+a current status, except connector 0.
+
+Both operations need the permission `cpms.station.read`, and answer 501 with Firestore
+storage, which has no status history: there the statuses of the connectors are stored and
+nothing else.
+
+The history starts with the first change after the manager was upgraded: a connector
+that has not changed its status since then has no entry, and its time is unknown. The
+OCPP 2.0.1 status notifications are not in the history yet.
+
+With PostgreSQL storage it is the table `connector_status_history`, which is not
+partitioned. Once a day, on one instance of the manager, the job `status-history-prune`
+deletes the entries that hold from a time more than `retention_days` days ago. It first
+runs 24 hours after an instance took the job. With a connector that keeps one status for
+longer than the retention, its last entry is deleted and that time becomes unknown.
+
+```toml
+[status_history]
+retention_days = 400
+```
+
+#### The presence ledger
+
+The presence ledger says on which days a connector was present: for each org, charge
+station, connector and UTC day on which the connector was registered to the org while its
+charge station was connected to the manager or talked to it, it has one row, with the
+first and the last time of that day at which the station was sighted. The usage of an org
+is counted from the ledger, and from nothing else. It is not a log of what a station did.
+
+The ledger only records. It is kept for every active charge station, whatever the status
+of its tenant, and nothing reads it to decide about a station, a connection or a session.
+
+A charge station is sighted:
+
+* by every OCPP frame that it sends, of both OCPP versions, whether
+  [the message log](#the-message-log) records or not;
+* when a gateway reports that the station connected (a connection that was recorded), and
+  with every sign of life that the gateway sends for the connection, every 2 minutes by
+  default;
+* by the job `presence-rollover`, when the station is marked connected: see below.
+
+What a sighting writes:
+
+* The time of a sighting is the time of the clock of the manager when it sees the frame
+  or the event. A time that the station reports (the meter values or the transaction that
+  it sends hours later, for example) and the time that a gateway gives to its event are
+  not used: nothing that a station sends puts it in another day.
+* Only an active charge station counts. One that is pending, decommissioned or not
+  registered writes nothing. Its connectors are the ones in the inventory of its org: the
+  connectors of its EVSEs in the asset model that are not `REMOVED`, each under its
+  subject key (`{station}#{evse}`, or `{station}#{evse}.{connector}` when the EVSE has
+  more than one connector). For a station that the asset model has no EVSE of, they are
+  the connectors that reported a status, each as an EVSE with one connector. A station
+  without a connector writes nothing.
+* The rows are written under the org that owns the charge station when it is sighted, and
+  stay with that org. The station and its connectors are read each time that a sighting
+  is written, in the transaction of the write; nothing is kept in between. A station that
+  moves to another org during a day has rows of that day with both orgs.
+* The first sighting of a UTC day writes the rows of that day at once. After it an
+  instance writes the sightings of a station at most once every `throttle`, which moves
+  `last_seen`. Each instance throttles on its own, and writing a row again only widens it
+  (`first_seen` is the earliest time, `last_seen` the latest): several instances and
+  repeated sightings do no harm.
+
+Sighting a station never waits and never fails: the station is put in a buffer of 10000
+sightings, which one writer empties. A sighting that finds the buffer full, or that waited
+more than 5 minutes to be written, is dropped and counted; one whose rows could not be
+written is counted too. In each case the next sighting of the station is written, without
+waiting for the throttle. A station that does not count is looked up again when its next
+sighting is due, one `throttle` later: a station that is approved, or gets its first
+connector, is in the ledger within that time. When the manager stops, the writer has 5
+seconds to write what the buffer holds.
+
+The job `presence-rollover` gives the stations that are connected their rows of a new
+day, so that a station that stays connected over midnight and says nothing is in the
+ledger of the new day without waiting for the next sign of life of its gateway. It runs
+every minute, on one instance of the manager, and has work to do on its first run (the
+instance may not have been running at midnight) and on the first run of each UTC day. The
+rows of a new day therefore exist about a minute after midnight UTC, plus the time to
+write them: one small transaction for each connected station. Their time is the time at
+which they are written, not midnight. A rollover that could not write every station is
+repeated on the next run. The stations are the ones that are marked connected at that
+moment: a station whose gateway vanished shortly before midnight stays marked until the
+sweep finds it stale (`connectivity.stale_after`), and gets its rows of the new day when
+the rollover runs before that.
+
+The rows of a day can change for a short time after the day has ended: a sighting of its
+last moment is written at most 5 minutes after midnight, by a write that takes at most 10
+seconds. Whoever reads a day as final waits that long: see
+[the usage facts](#the-usage-facts).
+
+The job `presence-prune` deletes the rows of the days before today minus
+`retention_days`, every hour on one instance: today and the `retention_days` days before
+it are kept.
+
+The metrics of the tracker:
+
+| Metric                              | Type    | Counts                                                                                       |
+|-------------------------------------|---------|----------------------------------------------------------------------------------------------|
+| `maeve_presence_writes_total`       | counter | Sightings that wrote the rows of the connectors of their charge station                      |
+| `maeve_presence_dropped_total`      | counter | Sightings that were not written: the buffer was full, they waited more than 5 minutes, or the manager was stopping |
+| `maeve_presence_write_errors_total` | counter | Sightings that were not written because the charge station or its connectors could not be looked up, or the rows could not be written |
+
+A loss is also logged, at most once a minute for each cause.
+
+The ledger starts with the first sighting after the manager was upgraded: the days before
+have no rows, and on the day of the upgrade `first_seen` is not earlier than the upgrade.
+
+With PostgreSQL storage it is the table `connector_presence_days`, which has a row for
+each connector and day, and is not partitioned. With in-memory storage the ledger is kept
+in memory. Firestore storage has no presence ledger: nothing is recorded, and the two
+jobs do not run.
+
+```toml
+[presence]
+throttle = "15m"
+retention_days = 400
+```
+
+#### The usage facts
+
+The usage of an org is what the platform bills it for. The platform reads it from the
+control plane, as facts: for a meter and a UTC day, one row for each subject that counts
+on that day, with its quantity.
+
+`GET /_control/v1/tenants/{orgId}/usage?meter=cpms.active_connectors&date=YYYY-MM-DD`
+(operation `getTenantUsage` of
+[`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)) answers them to a
+service of the platform that has the permission `cpms.tenant.manage`, for every tenant,
+whatever the org of its token. The meters are listed in the manifest
+(`GET /_control/v1/manifest`).
+
+The one meter is `cpms.active_connectors` (unit `connector-day`): one fact with the
+quantity 1 for each connector that [the presence ledger](#the-presence-ledger) has for
+the org and the day. What the ledger counts is therefore what is billed:
+
+* The subject key of a fact is the subject key of the connector in the ledger, which is
+  its id in the inventory of the org (`{station}#{evse}`, or
+  `{station}#{evse}.{connector}` when the EVSE has more than one connector). Its `attrs`
+  are `station` (the id of the charge station without the org key), `station_key`,
+  `evse_id`, `connector_id`, and `first_seen` and `last_seen` of the row of the ledger.
+* A connector is one fact, however many rows the ledger has with its subject key. When
+  the one connector of an EVSE is replaced by a connector with another id during a day,
+  the ledger has a row for each of the two with the subject key of the EVSE; they are
+  answered as one fact, with the earliest `first_seen`, the latest `last_seen` and the
+  ids of the row that was seen last.
+* A charge station that moved to another org during a day has rows of that day with both
+  orgs, and counts for both.
+* Only the rows of the org itself are answered, never those of the orgs below it.
+
+The platform reads a day more than once and compares what it got, so the answer is
+stable: the rows are ordered byte by byte by subject key, and the same rows at the same
+`as_of` are the same bytes.
+
+`complete` says whether the facts of the day are final. It is `true` once the day has
+ended (UTC) and `completeness_lag` has passed, and always `false` for today. Until then
+the rows can still change: a station that is sighted later in the day gets its rows, and
+`last_seen` moves. `completeness_lag` must be longer than 5 minutes and 10 seconds, the
+time after midnight in which the presence ledger can still write a row of the day that
+ended (see [the presence ledger](#the-presence-ledger)); the manager does not start with
+less. That time is measured by the clock of the instance that writes the row, and
+`complete` by the clock of the instance that answers: what the lag has above 5 minutes
+and 10 seconds, 4 minutes and 50 seconds by default, must cover the difference between
+the clocks of the instances. `as_of` is the time of the manager just before it read the
+ledger.
+
+With PostgreSQL storage the ledger is read in a transaction on the primary, also when a
+read replica is configured: a day that is answered as complete does not miss a row that
+the replica does not have yet. The tenant itself is looked up like everywhere else.
+
+Which days are answered:
+
+* today and the `retention_days` days of [`[presence]`](#the-presence-ledger) before it.
+  A day before them is answered with 410 and the error `expired_date`, whether the job
+  `presence-prune` already removed its rows or not;
+* not a day after today (UTC): 400 with the error `future_date`;
+* a day on which the ledger has no row of the org is answered with no rows. That is also
+  so for the days before the ledger existed (before the manager was upgraded), which are
+  complete and empty.
+
+A meter that the manifest does not list is answered with 400 and the error
+`unknown_meter`, an org that is not a tenant with 404. The status of the tenant is not
+looked at: a tenant that is suspended or cancelled gets the facts of the days on which
+its charge stations were served, like an active one.
+
+Firestore storage has no presence ledger: the usage is answered with 501.
+
+```toml
+[usage]
+completeness_lag = "10m"
+```
 
 ### Contract certificate validator
 

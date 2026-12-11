@@ -81,6 +81,13 @@ WHERE connected
   AND GREATEST(last_seen_at, last_connected_at, last_heartbeat) < sqlc.arg(seen_before)
 RETURNING charge_station_id;
 
+-- name: ListConnectedStationKeys :many
+-- The stations that are marked connected, ordered byte by byte.
+SELECT charge_station_id
+FROM charge_station_status
+WHERE connected
+ORDER BY charge_station_id COLLATE "C";
+
 -- name: UpsertConnectorStatus :exec
 INSERT INTO connector_status (
     charge_station_id,

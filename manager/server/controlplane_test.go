@@ -20,11 +20,13 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/controlplane"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/internalapi"
+	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
+	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"k8s.io/utils/clock"
 )
 
@@ -66,7 +68,7 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 	}
 	sort.Strings(specified)
 	require.Equal(t, specified, registered)
-	require.Len(t, registered, 9, "a new operation: check that the tests of the control plane cover it")
+	require.Len(t, registered, 10, "a new operation: check that the tests of the control plane cover it")
 
 	result := make([]controlPlaneRoute, 0, len(registered)+1)
 	for _, route := range registered {
@@ -78,6 +80,10 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 		// the inventory needs the type of the resources
 		if strings.HasSuffix(target, "/inventory") {
 			target += "?type=station"
+		}
+		// the usage needs the meter and the day
+		if strings.HasSuffix(target, "/usage") {
+			target += "?meter=" + usage.MeterActiveConnectors + "&date=" + time.Now().UTC().Format(time.DateOnly)
 		}
 		result = append(result, controlPlaneRoute{method: method, target: target})
 	}
@@ -134,6 +140,12 @@ func newMultiTenantInternalHandler(t *testing.T) (http.Handler, *testutil.Platfo
 		Engine:   engine,
 		Verifier: verifier,
 		Scoper:   scoperOf(resolver),
+		Usage: &usage.Service{
+			Presence:        engine,
+			Tx:              engine,
+			CompletenessLag: usage.DefaultCompletenessLag,
+			RetentionDays:   presence.DefaultRetentionDays,
+		},
 	})
 	return handler, platform, engine
 }
@@ -251,6 +263,66 @@ func TestControlPlaneServesTheInventoryOfTheOrgOfTheToken(t *testing.T) {
 
 	rr = send(handler, route, reader(testutil.PlatformOrgId))
 	assert.Equal(t, http.StatusNotFound, rr.Code, "an org that the token does not reach")
+}
+
+// The usage of a tenant on the internal listener: what the presence ledger of the storage
+// engine has for the org, read by a platform service that may manage tenants.
+func TestControlPlaneServesTheUsageOfATenant(t *testing.T) {
+	handler, platform, engine := newMultiTenantInternalHandler(t)
+	token := serviceToken(platform, "svc:billing", tenancy.PermTenantManage)
+	// a station of the tenant that is seen now, with its two connectors
+	seen := time.Now()
+	require.NoError(t, engine.TouchConnectorPresence(context.Background(), orgA, "aaaa.CP001", []store.ConnectorRef{
+		{EvseId: 1, ConnectorId: 1, SubjectKey: "aaaa.CP001#1"},
+		{EvseId: 2, ConnectorId: 1, SubjectKey: "aaaa.CP001#2"},
+	}, seen))
+	usageOf := func(orgId string, day time.Time) *httptest.ResponseRecorder {
+		return send(handler, controlPlaneRoute{http.MethodGet, controlplane.BasePath + "/tenants/" + orgId +
+			"/usage?meter=cpms.active_connectors&date=" + day.UTC().Format(time.DateOnly)}, token)
+	}
+
+	rr := usageOf(orgA, seen)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var report usage.Report
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &report))
+	assert.Equal(t, "cpms.active_connectors", report.Meter)
+	assert.Equal(t, seen.UTC().Format(time.DateOnly), report.Date)
+	assert.False(t, report.Complete, "the day has not ended, or only just")
+	assert.False(t, report.AsOf.Before(seen.Truncate(time.Second)))
+	require.Len(t, report.Rows, 2)
+	assert.Equal(t, "aaaa.CP001#1", report.Rows[0].SubjectKey)
+	assert.Equal(t, "aaaa.CP001#2", report.Rows[1].SubjectKey)
+	for _, row := range report.Rows {
+		assert.Equal(t, orgA, row.OrgId)
+		assert.EqualValues(t, 1, row.Quantity)
+		assert.Equal(t, "CP001", row.Attrs["station"])
+	}
+
+	// a day of last week is complete, and has no facts
+	rr = usageOf(orgA, seen.AddDate(0, 0, -7))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	report = usage.Report{}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &report))
+	assert.True(t, report.Complete)
+	assert.Empty(t, report.Rows)
+	assert.Contains(t, rr.Body.String(), `"rows":[]`)
+
+	assert.Equal(t, http.StatusNotFound, usageOf(testutil.PlatformOrgId, seen).Code, "an org that is not a tenant")
+	assert.Equal(t, http.StatusBadRequest, usageOf(orgA, seen.AddDate(0, 0, 2)).Code, "a day to come")
+	assert.Equal(t, http.StatusGone, usageOf(orgA, seen.AddDate(-2, 0, 0)).Code, "a day that is no longer kept")
+
+	// a manager whose storage engine keeps no presence ledger is not given what answers
+	// the usage
+	t.Run("a manager without usage facts", func(t *testing.T) {
+		platform, verifier := newPlatformVerifier(t)
+		resolver := &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine, DefaultOrgId: store.LegacyOrgId}
+		without := server.NewInternalHandler(server.InternalDeps{Resolver: resolver, Engine: engine, Verifier: verifier, Scoper: scoperOf(resolver)})
+		rr := send(without, controlPlaneRoute{http.MethodGet, controlplane.BasePath + "/tenants/" + orgA +
+			"/usage?meter=cpms.active_connectors&date=" + seen.UTC().Format(time.DateOnly)},
+			serviceToken(platform, "svc:billing", tenancy.PermTenantManage))
+		assert.Equal(t, http.StatusNotImplemented, rr.Code)
+		assert.JSONEq(t, `{"status":"Not Implemented","error":"not_implemented"}`, rr.Body.String())
+	})
 }
 
 func TestControlPlaneChangesWhatTheGatewayLookupsAnswer(t *testing.T) {

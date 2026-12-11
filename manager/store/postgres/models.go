@@ -318,6 +318,17 @@ type Command struct {
 	RedactPaths      []string           `db:"redact_paths" json:"redact_paths"`
 }
 
+type ConnectorPresenceDay struct {
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey  string             `db:"station_key" json:"station_key"`
+	EvseID      int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID int32              `db:"connector_id" json:"connector_id"`
+	SubjectKey  string             `db:"subject_key" json:"subject_key"`
+	Day         pgtype.Date        `db:"day" json:"day"`
+	FirstSeen   pgtype.Timestamptz `db:"first_seen" json:"first_seen"`
+	LastSeen    pgtype.Timestamptz `db:"last_seen" json:"last_seen"`
+}
+
 type ConnectorStatus struct {
 	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
 	ConnectorID          int32              `db:"connector_id" json:"connector_id"`
@@ -329,6 +340,23 @@ type ConnectorStatus struct {
 	VendorID             pgtype.Text        `db:"vendor_id" json:"vendor_id"`
 	CurrentTransactionID pgtype.Text        `db:"current_transaction_id" json:"current_transaction_id"`
 	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type ConnectorStatusHistory struct {
+	ID               int64              `db:"id" json:"id"`
+	OrgID            pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey       string             `db:"station_key" json:"station_key"`
+	EvseID           int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID      int32              `db:"connector_id" json:"connector_id"`
+	Kind             string             `db:"kind" json:"kind"`
+	Status           string             `db:"status" json:"status"`
+	ErrorCode        pgtype.Text        `db:"error_code" json:"error_code"`
+	Info             pgtype.Text        `db:"info" json:"info"`
+	VendorID         pgtype.Text        `db:"vendor_id" json:"vendor_id"`
+	VendorErrorCode  pgtype.Text        `db:"vendor_error_code" json:"vendor_error_code"`
+	StationTimestamp pgtype.Timestamptz `db:"station_timestamp" json:"station_timestamp"`
+	EffectiveAt      pgtype.Timestamptz `db:"effective_at" json:"effective_at"`
+	RecordedAt       pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
 }
 
 type DeviceReport struct {
@@ -470,6 +498,24 @@ type OcpiRegistration struct {
 	CreatedAt pgtype.Timestamp `db:"created_at" json:"created_at"`
 	UpdatedAt pgtype.Timestamp `db:"updated_at" json:"updated_at"`
 	OrgID     pgtype.UUID      `db:"org_id" json:"org_id"`
+}
+
+type OcppMessageLog struct {
+	ID               int64              `db:"id" json:"id"`
+	Ts               pgtype.Timestamptz `db:"ts" json:"ts"`
+	OrgID            pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey       string             `db:"station_key" json:"station_key"`
+	OcppVersion      string             `db:"ocpp_version" json:"ocpp_version"`
+	Direction        string             `db:"direction" json:"direction"`
+	MessageType      int16              `db:"message_type" json:"message_type"`
+	Action           string             `db:"action" json:"action"`
+	MessageID        string             `db:"message_id" json:"message_id"`
+	Payload          []byte             `db:"payload" json:"payload"`
+	ErrorCode        pgtype.Text        `db:"error_code" json:"error_code"`
+	ErrorDescription pgtype.Text        `db:"error_description" json:"error_description"`
+	PayloadBytes     int32              `db:"payload_bytes" json:"payload_bytes"`
+	Truncated        bool               `db:"truncated" json:"truncated"`
+	TraceID          pgtype.Text        `db:"trace_id" json:"trace_id"`
 }
 
 type OutboxEvent struct {

@@ -107,3 +107,17 @@ func latest(times ...*time.Time) *time.Time {
 	}
 	return newest
 }
+
+func (s *Store) ListConnectedStationKeys(_ context.Context) ([]string, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	keys := []string{}
+	for chargeStationId, stored := range s.chargeStationStatuses {
+		if stored.Connected {
+			keys = append(keys, chargeStationId)
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
+}

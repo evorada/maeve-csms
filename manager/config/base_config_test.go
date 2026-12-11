@@ -184,6 +184,26 @@ func TestParseConfig(t *testing.T) {
 			TimeLimitInterval: "2m",
 			EventRetention:    "720h",
 		},
+		MessageLog: config.MessageLogConfig{
+			Enabled:         false,
+			MaxPayloadBytes: 65536,
+			BufferSize:      5000,
+			BatchSize:       200,
+			FlushInterval:   "500ms",
+			RetentionDays:   30,
+			PrecreateDays:   5,
+			MemoryCapacity:  2000,
+		},
+		StatusHistory: config.StatusHistoryConfig{
+			RetentionDays: 120,
+		},
+		Presence: config.PresenceConfig{
+			Throttle:      "5m",
+			RetentionDays: 500,
+		},
+		Usage: config.UsageConfig{
+			CompletenessLag: "15m",
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

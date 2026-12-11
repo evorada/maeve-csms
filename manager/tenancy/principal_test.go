@@ -70,4 +70,6 @@ func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testi
 	}
 	assert.Equal(t, withoutTenantManage, tenancy.ManifestPermissions)
 	assert.Contains(t, tenancy.AllPermissions, tenancy.PermTenantManage)
+	// the platform can give the permission to read the tokens in the message log
+	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermMessageLogReadSensitive)
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/config"
-	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/money"
@@ -24,11 +23,8 @@ import (
 // OCPP 1.6 StopTransaction and of OCPP 2.0.1 TransactionEvent.
 func analyzersOf(t *testing.T, settings *config.Config) (*rating.Analyzer, *rating.Analyzer) {
 	t.Helper()
-	router16, ok := settings.Ocpp16Handler.(*handlers.Router)
-	require.True(t, ok)
+	router16, router201 := routerOf(t, settings.Ocpp16Handler), routerOf(t, settings.Ocpp201Handler)
 	stop, ok := router16.CallRoutes["StopTransaction"].Handler.(ocpp16.StopTransactionHandler)
-	require.True(t, ok)
-	router201, ok := settings.Ocpp201Handler.(*handlers.Router)
 	require.True(t, ok)
 	event, ok := router201.CallRoutes["TransactionEvent"].Handler.(ocpp201.TransactionEventHandler)
 	require.True(t, ok)
@@ -154,11 +150,9 @@ type ratedHandlers struct {
 
 func ratedHandlersOf(t *testing.T, settings *config.Config) ratedHandlers {
 	t.Helper()
-	router16, ok := settings.Ocpp16Handler.(*handlers.Router)
-	require.True(t, ok)
-	router201, ok := settings.Ocpp201Handler.(*handlers.Router)
-	require.True(t, ok)
+	router16, router201 := routerOf(t, settings.Ocpp16Handler), routerOf(t, settings.Ocpp201Handler)
 	var h ratedHandlers
+	var ok bool
 	h.start, ok = router16.CallRoutes["StartTransaction"].Handler.(ocpp16.StartTransactionHandler)
 	require.True(t, ok)
 	h.meter, ok = router16.CallRoutes["MeterValues"].Handler.(ocpp16.MeterValuesHandler)
