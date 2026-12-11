@@ -219,7 +219,7 @@ func (q *Queries) DeleteChargeStationTrigger(ctx context.Context, chargeStationI
 }
 
 const GetChargeStationAuth = `-- name: GetChargeStationAuth :one
-SELECT charge_station_id, security_profile, base64_sha256_password, invalid_username_allowed, created_at, updated_at, org_id, location_id, display_name, max_capacity_kw, allow_any_token, state, state_changed_at, state_reason, onboarding, pending_base64_sha256_password, shared_credentials FROM charge_stations WHERE charge_station_id = $1
+SELECT charge_station_id, security_profile, base64_sha256_password, invalid_username_allowed, created_at, updated_at, org_id, location_id, display_name, max_capacity_kw, allow_any_token, state, state_changed_at, state_reason, onboarding, pending_base64_sha256_password, shared_credentials, ocpp16_security_extension FROM charge_stations WHERE charge_station_id = $1
 `
 
 // Auth
@@ -244,6 +244,7 @@ func (q *Queries) GetChargeStationAuth(ctx context.Context, chargeStationID stri
 		&i.Onboarding,
 		&i.PendingBase64Sha256Password,
 		&i.SharedCredentials,
+		&i.Ocpp16SecurityExtension,
 	)
 	return i, err
 }
@@ -1086,7 +1087,7 @@ SET security_profile = EXCLUDED.security_profile,
     pending_base64_sha256_password = EXCLUDED.pending_base64_sha256_password,
     org_id = COALESCE($5::uuid, charge_stations.org_id),
     updated_at = NOW()
-RETURNING charge_station_id, security_profile, base64_sha256_password, invalid_username_allowed, created_at, updated_at, org_id, location_id, display_name, max_capacity_kw, allow_any_token, state, state_changed_at, state_reason, onboarding, pending_base64_sha256_password, shared_credentials
+RETURNING charge_station_id, security_profile, base64_sha256_password, invalid_username_allowed, created_at, updated_at, org_id, location_id, display_name, max_capacity_kw, allow_any_token, state, state_changed_at, state_reason, onboarding, pending_base64_sha256_password, shared_credentials, ocpp16_security_extension
 `
 
 type SetChargeStationAuthParams struct {
@@ -1128,6 +1129,7 @@ func (q *Queries) SetChargeStationAuth(ctx context.Context, arg SetChargeStation
 		&i.Onboarding,
 		&i.PendingBase64Sha256Password,
 		&i.SharedCredentials,
+		&i.Ocpp16SecurityExtension,
 	)
 	return i, err
 }
@@ -1522,6 +1524,29 @@ func (q *Queries) SetChargeStationTrigger(ctx context.Context, arg SetChargeStat
 		&i.ConnectorID,
 	)
 	return i, err
+}
+
+const SetOcpp16SecurityExtension = `-- name: SetOcpp16SecurityExtension :execrows
+
+UPDATE charge_stations
+SET ocpp16_security_extension = $2, updated_at = NOW()
+WHERE charge_station_id = $1
+`
+
+type SetOcpp16SecurityExtensionParams struct {
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+	Supported       pgtype.Bool `db:"supported" json:"supported"`
+}
+
+// SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
+// that is not registered. SetChargeStationAuth does not name the column, so what is
+// recorded here stays when the auth details of a charge station are set again.
+func (q *Queries) SetOcpp16SecurityExtension(ctx context.Context, arg SetOcpp16SecurityExtensionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, SetOcpp16SecurityExtension, arg.ChargeStationID, arg.Supported)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const SetStationLocation = `-- name: SetStationLocation :execrows

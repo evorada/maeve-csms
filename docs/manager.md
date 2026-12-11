@@ -357,6 +357,10 @@ signs the certificate that a charge station asks for with the CA of its tenant, 
 records it. A certificate of a charge station is revoked through the API
 (`POST /api/v0/cs/{csId}/issued-certificates/{serialNumber}/revoke`, see
 [the certificates of the charge stations](../manager/config/README.md#the-certificates-of-the-charge-stations)).
+An OCPP 1.6 charge station asks with a `SignCertificate` call of the OCPP 1.6 security
+extension, and gets its certificate in a `CertificateSigned` command of the command
+queue, or with the Plug & Charge `DataTransfer` messages: see
+[the certificate messages of OCPP 1.6](../manager/config/README.md#the-certificate-messages-of-ocpp-16).
 
 **Revoking.** `manager pki issuing-ca revoke --id <id>` says what a revocation would
 touch, and does it with `--yes`: the issuing CA and every tenant CA that it signed are

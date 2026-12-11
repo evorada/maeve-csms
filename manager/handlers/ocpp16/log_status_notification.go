@@ -19,6 +19,9 @@ type LogStatusNotificationHandler struct {
 	Clock         clock.PassiveClock
 	FirmwareStore store.FirmwareStore
 	EventStore    store.ChargeStationEventStore
+	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
+	// extension: only such a charge station sends this message.
+	Stations store.ChargeStationAuthStore
 }
 
 // logStatusEventData is the event data of a log status event
@@ -33,6 +36,8 @@ func (h LogStatusNotificationHandler) HandleCall(ctx context.Context, chargeStat
 	req := request.(*ocpp16.LogStatusNotificationJson)
 
 	span := trace.SpanFromContext(ctx)
+
+	markSecurityExtension(ctx, h.Stations, chargeStationId)
 
 	span.SetAttributes(attribute.String("log_status.status", string(req.Status)))
 	if req.RequestId != nil {

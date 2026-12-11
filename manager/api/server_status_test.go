@@ -60,6 +60,8 @@ func TestGetChargeStationStatusReturnsTheConnectivity(t *testing.T) {
 		"lastConnectedAt": "2026-11-27T10:00:00Z",
 		"lastSeenAt":      "2026-11-27T10:01:00Z",
 		"model":           "Model X",
+		// always there: null says that it is not known
+		"ocpp16SecurityExtension": nil,
 	}, getStatus(t, r, "cs001"))
 
 	_, err = engine.RecordStationDisconnected(ctx, "cs001", "conn-a", connectedAt.Add(2*time.Minute))

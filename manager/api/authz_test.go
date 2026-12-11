@@ -303,6 +303,7 @@ var wantPermissions = map[string]string{
 	"DELETE /trust-anchors/{anchorId}":                          tenancy.PermPkiManage,
 	"GET /cs/{csId}/issued-certificates":                        tenancy.PermStationRead,
 	"POST /cs/{csId}/issued-certificates/{serialNumber}/revoke": tenancy.PermPkiManage,
+	"PUT /cs/{csId}/ocpp16-security-extension":                  tenancy.PermStationWrite,
 }
 
 func TestEveryOperationHasPermission(t *testing.T) {
@@ -849,6 +850,7 @@ var refusedForSuspendedTenant = []string{
 	"POST /trust-anchors",
 	"DELETE /trust-anchors/{anchorId}",
 	"POST /cs/{csId}/issued-certificates/{serialNumber}/revoke",
+	"PUT /cs/{csId}/ocpp16-security-extension",
 }
 
 // writableForSuspendedTenant lists the operations with a write permission that a

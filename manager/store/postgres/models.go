@@ -148,6 +148,7 @@ type ChargeStation struct {
 	Onboarding                  []byte             `db:"onboarding" json:"onboarding"`
 	PendingBase64Sha256Password pgtype.Text        `db:"pending_base64_sha256_password" json:"pending_base64_sha256_password"`
 	SharedCredentials           bool               `db:"shared_credentials" json:"shared_credentials"`
+	Ocpp16SecurityExtension     pgtype.Bool        `db:"ocpp16_security_extension" json:"ocpp16_security_extension"`
 }
 
 type ChargeStationCertificate struct {

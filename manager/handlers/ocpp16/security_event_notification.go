@@ -19,12 +19,17 @@ import (
 type SecurityEventNotificationHandler struct {
 	Clock      clock.PassiveClock
 	EventStore store.ChargeStationEventStore
+	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
+	// extension: only such a charge station sends this message.
+	Stations store.ChargeStationAuthStore
 }
 
 func (s SecurityEventNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
 	req := request.(*ocpp16.SecurityEventNotificationJson)
 
 	span := trace.SpanFromContext(ctx)
+
+	markSecurityExtension(ctx, s.Stations, chargeStationId)
 
 	span.SetAttributes(attribute.String("security_event.timestamp", req.Timestamp), attribute.String("security_event.type", req.Type))
 	if req.TechInfo != nil {

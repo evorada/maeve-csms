@@ -61,7 +61,25 @@ func (s *Store) LookupChargeStationAuth(ctx context.Context, csId string) (*stor
 		OrgId:                  uuidString(cs.OrgID),
 
 		PendingBase64SHA256Password: fromNullableText(cs.PendingBase64Sha256Password),
+		Ocpp16SecurityExtension:     boolFromPg(cs.Ocpp16SecurityExtension),
 	}, nil
+}
+
+// SetOcpp16SecurityExtension records whether the charge station speaks the certificate
+// messages of the OCPP 1.6 security extension (nil: not known). A charge station that is
+// not registered is store.ErrNotFound: no row is created for it.
+func (s *Store) SetOcpp16SecurityExtension(ctx context.Context, csId string, supported *bool) error {
+	rows, err := s.writeQueries(ctx).SetOcpp16SecurityExtension(ctx, SetOcpp16SecurityExtensionParams{
+		ChargeStationID: csId,
+		Supported:       pgBool(supported),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to set the OCPP 1.6 security extension of charge station %s: %w", csId, err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("charge station %s: %w", csId, store.ErrNotFound)
+	}
+	return nil
 }
 
 // ChargeStationSettingsStore implementation

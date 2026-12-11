@@ -203,6 +203,8 @@ paths:
     $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates'
   /cs/{csId}/issued-certificates/{serialNumber}/revoke:
     $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates~1{serialNumber}~1revoke'
+  /cs/{csId}/ocpp16-security-extension:
+    $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1ocpp16-security-extension'
 components:
   securitySchemes:
     bearerAuth:
@@ -574,3 +576,7 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificatePage'
     IssuedCertificateRevocation:
       $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificateRevocation'
+    Ocpp16SecurityExtension:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Ocpp16SecurityExtension'
+    InstallCertificateCommands:
+      $ref: 'schemas/schemas.yaml#/components/schemas/InstallCertificateCommands'

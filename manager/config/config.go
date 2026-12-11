@@ -664,7 +664,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			analyzer,
 			c.Sessions,
 			c.SessionRules,
-			c.StatusRecorder)
+			c.StatusRecorder,
+			commandEnqueuer(c.Commands))
 		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, receivedObservers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {

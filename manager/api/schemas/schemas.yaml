@@ -1696,6 +1696,40 @@ components:
         serialNumber:
           type: string
           description: Charge station serial number
+        ocpp16SecurityExtension:
+          type: boolean
+          nullable: true
+          description: Whether the charge station speaks the certificate messages of the
+            security extension of OCPP 1.6 (`PUT /cs/{csId}/ocpp16-security-extension`).
+            `null` when that is not known, which is always so when the storage engine of
+            the manager does not record it; the manager then sends the Plug & Charge
+            `DataTransfer` messages, as for `false`.
+    Ocpp16SecurityExtension:
+      type: object
+      description: Whether a charge station speaks the certificate messages of the
+        security extension of OCPP 1.6
+      required:
+      - supported
+      properties:
+        supported:
+          type: boolean
+          nullable: true
+          description: '`true` when the charge station speaks them, `false` when it does
+            not, `null` when that is not known: the manager then records `true` when it
+            sees the charge station use the extension.'
+    InstallCertificateCommands:
+      type: object
+      description: The `InstallCertificate` commands that were queued for an OCPP 1.6
+        charge station that speaks the security extension
+      required:
+      - commands
+      properties:
+        commands:
+          type: array
+          description: One command for each root certificate of the central system or
+            of the manufacturer, in the order of the request
+          items:
+            $ref: '#/components/schemas/Command'
     ConnectorStatusResponse:
       type: object
       description: Current status of a connector

@@ -28,11 +28,23 @@ type ChargeStationAuth struct {
 	// of a charge station that is already registered as it is. Firestore does not
 	// store the org: it always reads as "".
 	OrgId string
+	// Ocpp16SecurityExtension says whether the charge station speaks the certificate
+	// messages of the OCPP 1.6 security extension (SignCertificate, CertificateSigned,
+	// InstallCertificate, ExtendedTriggerMessage): nil when that is not known. It is only
+	// read: SetChargeStationAuth ignores it and keeps what is stored, and
+	// SetOcpp16SecurityExtension changes it. Firestore does not store it: it always reads
+	// as nil.
+	Ocpp16SecurityExtension *bool
 }
 
 type ChargeStationAuthStore interface {
 	SetChargeStationAuth(ctx context.Context, chargeStationId string, auth *ChargeStationAuth) error
 	LookupChargeStationAuth(ctx context.Context, chargeStationId string) (*ChargeStationAuth, error)
+	// SetOcpp16SecurityExtension records whether an OCPP 1.6 charge station speaks the
+	// certificate messages of the security extension (nil: not known). It never creates a
+	// charge station: for one that is not registered it returns ErrNotFound and changes
+	// nothing. Firestore returns ErrNotImplemented.
+	SetOcpp16SecurityExtension(ctx context.Context, chargeStationId string, supported *bool) error
 }
 
 type ChargeStationSettingStatus string

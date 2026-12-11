@@ -1102,10 +1102,12 @@ stored with an event `pki.intermediate_rotated` in the same database transaction
 
 With the [`tenant_local` provider](#tenant-local-charge-station-certificate-provider) the
 manager signs the client certificate of a charge station with the CA of the tenant that
-owns the station, when the station asks for it (OCPP 2.0.1 `SignCertificate` with the
-certificate type `ChargingStationCertificate`). The gateway then accepts the certificate
-for that tenant only: it checks a client certificate against the trust anchors of the
-tenant of the station.
+owns the station, when the station asks for it: with an OCPP 2.0.1 `SignCertificate` for
+the certificate type `ChargingStationCertificate`, with the same request in a Plug &
+Charge `DataTransfer` of OCPP 1.6, or with the `SignCertificate` of the OCPP 1.6 security
+extension (see [the certificate messages of OCPP 1.6](#the-certificate-messages-of-ocpp-16)).
+The gateway then accepts the certificate for that tenant only: it checks a client
+certificate against the trust anchors of the tenant of the station.
 
 **What is checked.** The request is refused (the station is answered `Rejected`) unless:
 
@@ -1190,6 +1192,81 @@ start with `tenant_local`, and the two operations answer 501.
 | `reason`                    | `pki.certificate_revoked` only: why it was revoked |
 | `revoked_at`                | `pki.certificate_revoked` only: when |
 | `revoked_by`                | `pki.certificate_revoked` only: the subject of the caller, followed by `;act=` and whoever acted as it when somebody did |
+
+#### The certificate messages of OCPP 1.6
+
+An OCPP 1.6 charge station handles certificates in one of two ways: with the OCPP 2.0.1
+certificate messages inside `DataTransfer` messages of the vendor
+`org.openchargealliance.iso15118pnc` (ISO 15118 Plug & Charge), or with the messages of
+the security extension of OCPP 1.6 ("Improved security for OCPP 1.6-J"). The manager
+speaks both. Which one it uses to send a certificate or a trigger to a charge station
+depends on what it has recorded of the charge station.
+
+**The charge station asks for its certificate.** A `SignCertificate` call of the security
+extension is signed by the [charge station certificate provider](#charge-station-certificate-provider)
+of the manager as a certificate of the charge station operator, for the charge station of
+the connection: the request names no charge station, and with `tenant_local` its common
+name must be the id of that charge station (see
+[the certificates of the charge stations](#the-certificates-of-the-charge-stations)). A
+request that is not signed is answered `Rejected`, with one warning in the log, and
+nothing else happens. A request that is signed is answered `Accepted`, and once that
+answer is sent the certificate chain is queued for the charge station as a
+`CertificateSigned` command of the command queue (actor `system:sign-certificate`), in
+the org of the charge station: it is sent after the answer, when the charge station has
+no other command waiting for its answer, and its result (`GET /commands/{commandId}`,
+event `command.completed`) says whether the charge station installed it. The state of
+the tenant is never looked at, here or in the command queue: the charge station of a
+suspended tenant gets its certificate.
+
+The chain is never kept with the certificates that the certificate sync installs, so it
+is never sent a second time in a `DataTransfer`. OCPP 1.6 allows 10 000 characters for
+the chain: a chain that is longer, or that cannot be queued for another reason, is not
+delivered, and the manager logs an error with the charge station and the serial number
+of the certificate (never the request or the chain). With `tenant_local` that certificate
+is in the register all the same and can be revoked. The charge station asks again after
+its `CertSigningWaitMinimum`.
+
+The Plug & Charge `SignCertificate` in a `DataTransfer` works as before, for every charge
+station.
+
+**What the manager records.** For every charge station the manager records whether it
+speaks the security extension: yes, no, or not known. It is read as
+`ocpp16SecurityExtension` (`true`, `false` or `null`) of `GET /cs/{csId}/status`.
+
+* The manager records yes by itself, when nothing is recorded, as soon as the charge
+  station sends a message that only the security extension has (`SignCertificate`,
+  `SecurityEventNotification`, `SignedFirmwareStatusNotification`,
+  `LogStatusNotification`) or reports one of its configuration keys
+  (`CertificateStoreMaxLength`, `CertificateSignedMaxChainSize`) in the answer to a
+  `GetConfiguration`.
+* `PUT /cs/{csId}/ocpp16-security-extension` with `{"supported": true}`, `false` or
+  `null` (permission `cpms.station.write`, answers 204) sets it by hand. The manager
+  never changes a yes or a no: `false` switches the messages off for a charge station
+  that does not handle them well, and `null` lets the manager find out again. A charge
+  station outside the scope of the caller is answered with 404, and a suspended tenant
+  cannot change it (403, `tenant_suspended`).
+* Registering the charge station again, or changing its auth details, keeps the record.
+
+**What the manager sends.** Only for an OCPP 1.6 charge station with a yes:
+
+| Operation | With the security extension | Otherwise |
+|-----------|-----------------------------|-----------|
+| `POST /cs/{csId}/certificates` | A certificate of the type `CSMS` or `MF` becomes an `InstallCertificate` command (`CentralSystemRootCertificate`, `ManufacturerRootCertificate`), one for each certificate, and the answer is 202 with `{"commands": [...]}`. It is not kept for the certificate sync. A certificate with the status `Accepted` (installed already) and every certificate of another type (`V2G`, `MO`) is kept for the certificate sync as before, also in the same request; a request without a command is answered 200 | Every certificate is kept with the charge station, and the certificate sync sends what is not installed in a `DataTransfer` |
+| `POST /cs/{csId}/trigger` | `SignChargingStationCertificate` becomes an `ExtendedTriggerMessage` command for `SignChargePointCertificate`, which makes the charge station send its `SignCertificate`. Every other trigger is sent as before | `SignChargingStationCertificate` is a `TriggerMessage` in a `DataTransfer` |
+
+Every certificate of a request to `POST /cs/{csId}/certificates` is checked before
+anything is kept or queued: a certificate of more than 5500 characters cannot be sent in
+an `InstallCertificate` and is refused (400, `invalid_payload`). The commands are queued
+one after the other; if one cannot be queued, the ones before it stay queued.
+
+`GET /cs/{csId}/certificates` and `DELETE /cs/{csId}/certificate` become
+`GetInstalledCertificateIds` and `DeleteCertificate` commands for every OCPP 1.6 charge
+station, whatever is recorded.
+
+With Firestore there is no command queue and nothing is recorded: the `SignCertificate`
+of the security extension is answered `NotImplemented`, the record always reads `null`,
+the `PUT` operation answers 501, and every certificate and trigger goes in a
+`DataTransfer`, as before.
 
 #### The pki commands
 

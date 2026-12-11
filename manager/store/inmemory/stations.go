@@ -413,12 +413,17 @@ func (s *Store) CompleteApproval(_ context.Context, stationKey string, approval 
 	registered.UpdatedAt = now
 	registered.Onboarding = nil
 	registered.SharedCredentials = sharedCredentials
-	s.chargeStationAuth[stationKey] = &store.ChargeStationAuth{
+	approved := &store.ChargeStationAuth{
 		SecurityProfile:        auth.SecurityProfile,
 		Base64SHA256Password:   auth.Base64SHA256Password,
 		InvalidUsernameAllowed: auth.InvalidUsernameAllowed,
 		OrgId:                  s.orgIdForStation(stationKey),
 	}
+	if current := s.chargeStationAuth[stationKey]; current != nil {
+		// what the station showed of the OCPP 1.6 security extension while it waited stays
+		approved.Ocpp16SecurityExtension = clonePtr(current.Ocpp16SecurityExtension)
+	}
+	s.chargeStationAuth[stationKey] = approved
 	return nil
 }
 

@@ -152,6 +152,10 @@ func TestConfigureFirestoreStorage(t *testing.T) {
 	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {
 		assert.True(t, trackerOf(t, router16.CallRoutes[action].Handler) == nil, action)
 	}
+	// nor a queue for the certificate that answers a native SignCertificate call of an
+	// OCPP 1.6 charge station: the call is not routed (NotImplemented), as before
+	assert.NotContains(t, router16.CallRoutes, "SignCertificate")
+	assert.Contains(t, router16.CallRoutes, "DataTransfer", "the Plug & Charge messages are still routed")
 }
 
 // routerOf returns the router of an OCPP version: the handler of its frames, behind the
@@ -1705,6 +1709,16 @@ func TestConfigureCommands(t *testing.T) {
 		for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification"} {
 			assert.Same(t, settings.CommandTracker, trackerOf(t, router16.CallRoutes[action].Handler), action)
 		}
+
+		// the native SignCertificate call of the OCPP 1.6 charge stations is signed by the
+		// certificate provider of the manager, and its certificate goes through the queue
+		require.Contains(t, router16.CallRoutes, "SignCertificate")
+		signCertificate, ok := router16.CallRoutes["SignCertificate"].Handler.(ocpp16.SignCertificateHandler)
+		require.True(t, ok)
+		assert.Same(t, settings.Commands, signCertificate.Commands)
+		assert.Equal(t, settings.ChargeStationCertProviderService, signCertificate.Provider)
+		assert.Same(t, settings.Storage, signCertificate.Stations)
+		assert.Same(t, settings.TenantResolver, signCertificate.OrgResolver)
 	})
 
 	t.Run("overridden", func(t *testing.T) {

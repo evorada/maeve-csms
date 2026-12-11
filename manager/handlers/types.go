@@ -25,6 +25,18 @@ func (ch CallHandlerFunc) HandleCall(ctx context.Context, chargeStationId string
 	return ch(ctx, chargeStationId, request)
 }
 
+// AfterResponder is implemented by the CallHandlers that have something to do once their
+// CallResult is on its way to the charge station, such as sending a call of the CSMS that
+// the charge station must not see before the response.
+type AfterResponder interface {
+	// AfterResponse receives the charge station identifier, the request and the response
+	// that HandleCall returned for it, after the Router sent that response. It is not
+	// called when HandleCall failed or when the response could not be sent. Its ctx is
+	// not cancelled with the handling of the call. It has nothing to return: the charge
+	// station has its answer, and what fails here is for the handler to log.
+	AfterResponse(ctx context.Context, chargeStationId string, request ocpp.Request, response ocpp.Response)
+}
+
 // CallRoute is the configuration that is used by the Router for processing an OCPP Call.
 // In the Router this is indexed by the OCPP Action.
 type CallRoute struct {

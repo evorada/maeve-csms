@@ -461,6 +461,10 @@ type Querier interface {
 	SetLocation(ctx context.Context, arg SetLocationParams) (Location, error)
 	SetOcpiParty(ctx context.Context, arg SetOcpiPartyParams) (OcpiParty, error)
 	SetOcpiRegistration(ctx context.Context, arg SetOcpiRegistrationParams) (OcpiRegistration, error)
+	// SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
+	// that is not registered. SetChargeStationAuth does not name the column, so what is
+	// recorded here stays when the auth details of a charge station are set again.
+	SetOcpp16SecurityExtension(ctx context.Context, arg SetOcpp16SecurityExtensionParams) (int64, error)
 	SetRemoteStartTransactionRequest(ctx context.Context, arg SetRemoteStartTransactionRequestParams) (RemoteStartTransactionRequest, error)
 	SetRemoteStopTransactionRequest(ctx context.Context, arg SetRemoteStopTransactionRequestParams) (RemoteStopTransactionRequest, error)
 	// Reset Request

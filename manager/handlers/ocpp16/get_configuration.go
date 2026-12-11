@@ -16,6 +16,10 @@ import (
 
 type GetConfigurationHandler struct {
 	SettingsStore store.ChargeStationSettingsStore
+	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
+	// extension, when it reports one of the configuration keys of its certificate
+	// management.
+	Stations store.ChargeStationAuthStore
 }
 
 func (g GetConfigurationHandler) HandleCallResult(ctx context.Context, chargeStationId string, request ocpp.Request, response ocpp.Response, state any) error {
@@ -34,6 +38,14 @@ func (g GetConfigurationHandler) HandleCallResult(ctx context.Context, chargeSta
 			"chargeStationId", chargeStationId,
 			"unknownKeys", resp.UnknownKey,
 			"requestedKeys", req.Key)
+	}
+
+	for _, configKey := range resp.ConfigurationKey {
+		if configKey.Key == configurationKeyCertificateStoreMaxLength ||
+			configKey.Key == configurationKeyCertificateSignedMaxChainSize {
+			markSecurityExtension(ctx, g.Stations, chargeStationId)
+			break
+		}
 	}
 
 	// If configuration keys were returned, store them

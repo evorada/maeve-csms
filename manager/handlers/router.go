@@ -100,6 +100,9 @@ func (r Router) route(ctx context.Context, chargeStationId string, message *tran
 		if err != nil {
 			return fmt.Errorf("sending call response: %w", err)
 		}
+		if after, ok := route.Handler.(AfterResponder); ok {
+			r.afterResponse(ctx, after, chargeStationId, message, req, resp)
+		}
 	case transport.MessageTypeCallResult:
 		observed := r.observe(ctx, chargeStationId, message)
 		route, ok := r.CallResultRoutes[message.Action]
@@ -138,6 +141,23 @@ func (r Router) route(ctx context.Context, chargeStationId string, message *tran
 	}
 
 	return nil
+}
+
+// afterResponse tells the handler of a call that its response was sent. The handler runs
+// on the goroutine that sent the response, so what it sends to the charge station is sent
+// after the response. Its ctx outlives the handling of the call. A panic of the handler
+// is logged: the charge station has its answer, and the call is done.
+func (r Router) afterResponse(ctx context.Context, handler AfterResponder, chargeStationId string, message *transport.Message, req ocpp.Request, resp ocpp.Response) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("call handler panicked after its response was sent",
+				slog.String("chargeStationId", chargeStationId),
+				slog.String("action", message.Action),
+				slog.String("messageId", message.MessageId),
+				"panic", p)
+		}
+	}()
+	handler.AfterResponse(context.WithoutCancel(ctx), chargeStationId, req, resp)
 }
 
 // observe hands a CallResult or CallError to the Observer and reports whether it
