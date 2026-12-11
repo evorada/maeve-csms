@@ -286,6 +286,15 @@ func ConfigurePKICommands(ctx context.Context, cfg *BaseConfig) (*PKICommands, e
 	if err != nil {
 		return nil, err
 	}
+	// the tenant CAs of the commands are created with the validity of the certificates
+	// that tenant_local signs with them in the manager
+	var leafValidity time.Duration
+	if tenantLocal := signingTenantLocal(&cfg.ChargeStationCertProvider); tenantLocal != nil {
+		leafValidity, err = tenantLocalValidity(tenantLocal.TenantLocal, settings)
+		if err != nil {
+			return nil, err
+		}
+	}
 	tenantCacheTTL, err := time.ParseDuration(cfg.Tenancy.CacheTTL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse tenancy cache ttl: %s", err)
@@ -311,5 +320,6 @@ func ConfigurePKICommands(ctx context.Context, cfg *BaseConfig) (*PKICommands, e
 	}
 	settings.ConfigureTenantCAs(engine, getEventEmitter(&cfg.Events, cfg.Storage.Type, engine, resolver),
 		tenantCADefaultOrg(mode, cfg.Tenancy.DefaultOrgId))
+	settings.Provisioner.Config.LeafValidity = leafValidity
 	return &PKICommands{Storage: engine, PKI: settings}, nil
 }

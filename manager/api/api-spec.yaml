@@ -199,6 +199,10 @@ paths:
     $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors'
   /trust-anchors/{anchorId}:
     $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors~1{anchorId}'
+  /cs/{csId}/issued-certificates:
+    $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates'
+  /cs/{csId}/issued-certificates/{serialNumber}/revoke:
+    $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates~1{serialNumber}~1revoke'
 components:
   securitySchemes:
     bearerAuth:
@@ -562,3 +566,11 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorUpload'
     TrustAnchorList:
       $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorList'
+    RevocationReason:
+      $ref: 'schemas/schemas.yaml#/components/schemas/RevocationReason'
+    IssuedCertificate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificate'
+    IssuedCertificatePage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificatePage'
+    IssuedCertificateRevocation:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificateRevocation'

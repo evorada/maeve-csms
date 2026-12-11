@@ -47,8 +47,11 @@ func (s SignCertificateHandler) HandleCall(ctx context.Context, chargeStationId 
 
 		pemChain, err := s.ChargeStationCertificateProvider.ProvideCertificate(ctx, certType, req.Csr, chargeStationId)
 		if err != nil {
-			slog.Error("failed to sign certificate", "err", err)
-			span.AddEvent("failed to sign certificate", trace.WithAttributes(attribute.String("err", err.Error())))
+			// one line per refused request: a charge station that sends bad requests
+			// again and again must not flood the log with errors
+			slog.Warn("failed to sign certificate", "charge_station_id", chargeStationId,
+				"cert_type", string(certificateType), "err", err)
+			span.RecordError(err)
 		} else {
 			certId, err := GetCertificateId(pemChain)
 			if err != nil {

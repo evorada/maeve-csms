@@ -8888,6 +8888,164 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /cs/{csId}/issued-certificates:
+    get:
+      summary: List the certificates issued to a charge station
+      description: |
+        Lists the client certificates that the platform signed for the charge station with the
+        CA of its org, the newest first, one page at a time, with the ones that are revoked or
+        expired. `nextCursor` is the `cursor` of the next page, and `null` after the last
+        page. A certificate that another CA signed, for example one of a CA that the org
+        uploaded as a trust anchor, is not in the list.
+      operationId: listIssuedCertificates
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: limit
+          in: query
+          description: Maximum number of certificates to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of the certificates of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCertificatePage'
+        '400':
+          description: The limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The charge station is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep issued certificates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/issued-certificates/{serialNumber}/revoke:
+    post:
+      summary: Revoke a certificate issued to a charge station
+      description: |
+        Revokes a client certificate that the platform signed for the charge station. From
+        then on the charge station is refused when it connects with it, at the latest when
+        the gateway has read the trust of the org again (it keeps it for a short time). A
+        charge station that is connected with it stays connected until it disconnects: the
+        revocation does not close the connection. A revocation is final.
+      operationId: revokeIssuedCertificate
+      x-permission: cpms.pki.manage
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: serialNumber
+          in: path
+          description: The serial number of the certificate, in lowercase hex digits
+          required: true
+          schema:
+            type: string
+            pattern: ^[0-9a-f]{1,40}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuedCertificateRevocation'
+      responses:
+        '200':
+          description: The revoked certificate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCertificate'
+        '400':
+          description: The serial number is not lowercase hex digits, or the body cannot be read or breaks its schema
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The charge station is outside the scope of the caller, or the platform issued it no certificate with the serial number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The certificate is revoked already (error `already_revoked`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep issued certificates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -13943,3 +14101,97 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TrustAnchor'
+    RevocationReason:
+      type: string
+      description: |
+        Why a certificate is revoked, as the reasons of RFC 5280: its key is known to others
+        (`keyCompromise`), the charge station is not used any more (`cessationOfOperation`),
+        another certificate replaces it (`superseded`), or none of these (`unspecified`)
+      enum:
+        - keyCompromise
+        - cessationOfOperation
+        - superseded
+        - unspecified
+      x-enum-varnames:
+        - RevocationReasonKeyCompromise
+        - RevocationReasonCessationOfOperation
+        - RevocationReasonSuperseded
+        - RevocationReasonUnspecified
+    IssuedCertificate:
+      type: object
+      description: |
+        A client certificate that the platform signed for a charge station with the CA of its
+        org. The gateway refuses it while it is revoked and outside its validity
+      required:
+        - serialNumber
+        - chargeStationId
+        - issuerFingerprintSha256
+        - fingerprintSha256
+        - notBefore
+        - notAfter
+        - createdAt
+      properties:
+        serialNumber:
+          type: string
+          description: The serial number of the certificate, in lowercase hex digits without leading zeros
+        chargeStationId:
+          type: string
+          description: The charge station identifier, without the org key, which is the common name of the certificate
+        issuerFingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate of the CA that signed it, as 64 lowercase hex digits; the `fingerprintSha256` of a trust anchor of the org
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate
+        createdAt:
+          type: string
+          format: date-time
+          description: When the certificate was issued
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the certificate was revoked; left out when it is not revoked
+        revocationReason:
+          allOf:
+            - $ref: '#/components/schemas/RevocationReason'
+          nullable: true
+          x-omitempty: true
+          description: Why the certificate was revoked; left out when it is not revoked
+        revokedBy:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: Who revoked the certificate; left out when it is not revoked
+    IssuedCertificatePage:
+      type: object
+      description: A page of the certificates issued to a charge station
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IssuedCertificate'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    IssuedCertificateRevocation:
+      type: object
+      description: The revocation of a certificate issued to a charge station
+      required:
+        - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'

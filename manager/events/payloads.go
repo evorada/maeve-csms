@@ -467,3 +467,51 @@ type PkiIntermediateRotatedData struct {
 	NotAfter          time.Time `json:"not_after"`
 	Reason            string    `json:"reason"`
 }
+
+// PkiCertificateIssuedData is the payload of pki.certificate_issued: the station PKI of an
+// org signed a certificate for one of its charge stations, with the CA of the org (the
+// charge station certificate provider tenant_local). It is emitted in the org of the CA,
+// in the database transaction that records the certificate in the register of the issued
+// certificates, before the certificate is handed to the charge station: a certificate that
+// is not recorded is never handed out.
+//
+// StationKey and StationId are the charge station that asked for it, SerialNumber the
+// serial number of the certificate in lowercase hex without leading zeros, and
+// IssuerFingerprintSHA256 the SHA-256 of the certificate of the CA that signed it: the
+// two together name the certificate in the revoked certificates of the org.
+// FingerprintSHA256 is the SHA-256 of the certificate itself, NotBefore and NotAfter its
+// validity. The certificate is not in the event.
+type PkiCertificateIssuedData struct {
+	OrgId                   string    `json:"org_id"`
+	StationKey              string    `json:"station_key"`
+	StationId               string    `json:"station_id"`
+	SerialNumber            string    `json:"serial_number"`
+	IssuerFingerprintSHA256 string    `json:"issuer_fingerprint_sha256"`
+	FingerprintSHA256       string    `json:"fingerprint_sha256"`
+	NotBefore               time.Time `json:"not_before"`
+	NotAfter                time.Time `json:"not_after"`
+}
+
+// PkiCertificateRevokedData is the payload of pki.certificate_revoked: a certificate that
+// the station PKI of an org issued to one of its charge stations was revoked. It is
+// emitted in the org of the certificate, in the database transaction that records the
+// revocation. The gateway refuses the certificate when the charge station connects again,
+// once it has read the trust of the org again; a connection that is open is not closed.
+//
+// The fields that name the certificate are those of pki.certificate_issued. Reason is why
+// it was revoked ("keyCompromise", "cessationOfOperation", "superseded", "unspecified"),
+// RevokedAt when, and RevokedBy who: the subject of the caller, followed by ";act=" and
+// whoever acted as the subject when somebody did.
+type PkiCertificateRevokedData struct {
+	OrgId                   string    `json:"org_id"`
+	StationKey              string    `json:"station_key"`
+	StationId               string    `json:"station_id"`
+	SerialNumber            string    `json:"serial_number"`
+	IssuerFingerprintSHA256 string    `json:"issuer_fingerprint_sha256"`
+	FingerprintSHA256       string    `json:"fingerprint_sha256"`
+	NotBefore               time.Time `json:"not_before"`
+	NotAfter                time.Time `json:"not_after"`
+	Reason                  string    `json:"reason"`
+	RevokedAt               time.Time `json:"revoked_at"`
+	RevokedBy               string    `json:"revoked_by"`
+}

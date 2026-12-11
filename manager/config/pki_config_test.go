@@ -747,3 +747,31 @@ func TestConfigurePKICommandsNeedsPostgres(t *testing.T) {
 	_, err = config.ConfigurePKICommands(context.Background(), cfg)
 	require.Error(t, err)
 }
+
+// The pki commands create the CAs of the tenants for the validity of the certificates that
+// tenant_local signs, as the manager does, and refuse what the manager refuses.
+func TestConfigurePKICommandsRefuseTheValidityOfTenantLocal(t *testing.T) {
+	cfg := newTestConfig(t)
+	require.NoError(t, cfg.Load(strings.NewReader(`[storage]
+type = "postgres"
+[storage.postgres]
+host = "127.0.0.1"
+port = 1
+database = "none"
+user = "none"
+password = "none"
+ssl_mode = "disable"
+[pki]
+key_backend = "file"
+file_key_dir = `+strconv.Quote(t.TempDir())+`
+intermediate_validity = "8760h"
+rotate_before = "720h"
+[charge_station_cert_provider]
+type = "tenant_local"
+`)))
+	// the default validity of a year is as long as the CAs
+	commands, err := config.ConfigurePKICommands(context.Background(), cfg)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "charge_station_cert_provider tenant_local validity (8760h) must be shorter than pki intermediate_validity (8760h0m0s)")
+	assert.Nil(t, commands)
+}

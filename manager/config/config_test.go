@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/onboarding"
+	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
@@ -366,6 +369,153 @@ func TestConfigureDefaultChargeStationCertProvider(t *testing.T) {
 	settings, err := config.Configure(context.TODO(), cfg)
 	require.NoError(t, err)
 	require.NotNil(t, settings.ChargeStationCertProviderService)
+}
+
+// tenant_local signs with the CAs of the tenants, which it gives the validity of its
+// certificates. What it needs is checked when the manager starts, not at the first
+// request; a Vault that cannot be reached is not.
+func TestConfigureTenantLocalChargeStationCertProvider(t *testing.T) {
+	fileKeys := func(t *testing.T) string {
+		return "[pki]\nkey_backend = \"file\"\nfile_key_dir = " + strconv.Quote(t.TempDir()) + "\n"
+	}
+	newConfig := func(t *testing.T, toml string) *config.BaseConfig {
+		t.Helper()
+		cfg := newTestConfig(t)
+		cfg.ContractCertValidator.Ocsp.RootCertProvider.File.FileNames = []string{"testdata/root_ca.pem"}
+		require.NoError(t, cfg.Load(strings.NewReader(toml)))
+		return cfg
+	}
+	tenantLocal := func(t *testing.T, settings *config.Config) *services.TenantLocalChargeStationCertificateProvider {
+		t.Helper()
+		provider := settings.ChargeStationCertProviderService
+		if delegating, ok := provider.(*services.DelegatingChargeStationCertificateProvider); ok {
+			provider = delegating.CSOChargeStationCertificateProvider
+		}
+		require.IsType(t, &services.TenantLocalChargeStationCertificateProvider{}, provider)
+		return provider.(*services.TenantLocalChargeStationCertificateProvider)
+	}
+	opcp := &config.ChargeStationCertProviderConfig{
+		Type: "opcp",
+		Opcp: &config.OpcpChargeStationCertProviderConfig{
+			Url: "http://localhost:8080",
+			HttpAuth: config.HttpAuthConfig{
+				Type:     "env_token",
+				EnvToken: &config.EnvHttpTokenConfig{EnvVar: "TEST_OPCP_TOKEN"},
+			},
+		},
+	}
+
+	t.Run("with its validity", func(t *testing.T) {
+		cfg := newConfig(t, fileKeys(t)+"[charge_station_cert_provider]\ntype = \"tenant_local\"\n[charge_station_cert_provider.tenant_local]\nvalidity = \"2160h\"\n")
+		settings, err := config.Configure(context.TODO(), cfg)
+		require.NoError(t, err)
+
+		provider := tenantLocal(t, settings)
+		assert.Equal(t, 2160*time.Hour, provider.Validity)
+		assert.Equal(t, 2160*time.Hour, settings.PKI.Provisioner.Config.LeafValidity, "the CAs are created for the validity")
+		assert.Same(t, settings.PKI.Provisioner, provider.CAs)
+		assert.Same(t, settings.PKI.Keys, provider.Keys)
+		assert.Same(t, settings.TenantResolver, provider.Stations)
+		assert.Same(t, settings.TenantConfig, provider.OrgNames)
+		assert.Equal(t, []string{"Thoughtworks"}, provider.FallbackOrgNames, "[api] org_name, as the gateway")
+		assert.NotNil(t, provider.Trust)
+		assert.NotNil(t, provider.Certs)
+		assert.NotNil(t, provider.Tx)
+	})
+
+	t.Run("a year without its section", func(t *testing.T) {
+		cfg := newConfig(t, fileKeys(t)+"[charge_station_cert_provider]\ntype = \"tenant_local\"\n")
+		settings, err := config.Configure(context.TODO(), cfg)
+		require.NoError(t, err)
+		assert.Equal(t, 8760*time.Hour, tenantLocal(t, settings).Validity)
+		assert.Equal(t, 8760*time.Hour, settings.PKI.Provisioner.Config.LeafValidity)
+	})
+
+	t.Run("as the cso provider of delegating", func(t *testing.T) {
+		t.Setenv("TEST_OPCP_TOKEN", "test-token")
+		cfg := newConfig(t, fileKeys(t))
+		cfg.ChargeStationCertProvider = config.ChargeStationCertProviderConfig{
+			Type: "delegating",
+			Delegating: &config.DelegatingChargeStationCertProviderConfig{
+				V2G: opcp,
+				CSO: &config.ChargeStationCertProviderConfig{
+					Type:        "tenant_local",
+					TenantLocal: &config.TenantLocalChargeStationCertProviderConfig{Validity: "720h"},
+				},
+			},
+		}
+		settings, err := config.Configure(context.TODO(), cfg)
+		require.NoError(t, err)
+		assert.Equal(t, 720*time.Hour, tenantLocal(t, settings).Validity)
+		assert.Equal(t, 720*time.Hour, settings.PKI.Provisioner.Config.LeafValidity)
+	})
+
+	t.Run("a Vault that cannot be reached", func(t *testing.T) {
+		token := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(token, []byte("token"), 0o600))
+		cfg := newConfig(t, "[vault]\naddress = \"http://127.0.0.1:1\"\nservice_account_token_file = "+strconv.Quote(token)+
+			"\n[charge_station_cert_provider]\ntype = \"tenant_local\"\n")
+		settings, err := config.Configure(context.TODO(), cfg)
+		require.NoError(t, err, "the requests fail, not the start")
+		tenantLocal(t, settings)
+	})
+
+	refusals := map[string]struct {
+		toml   string
+		change func(cfg *config.BaseConfig)
+		err    string
+	}{
+		"without a key backend": {
+			toml: "[charge_station_cert_provider]\ntype = \"tenant_local\"\n",
+			err:  `charge station certificate provider "tenant_local" needs a key backend that creates the keys of the tenant CAs`,
+		},
+		"a validity as long as the CAs": {
+			toml: "intermediate_validity = \"17520h\"\n[charge_station_cert_provider]\ntype = \"tenant_local\"\n[charge_station_cert_provider.tenant_local]\nvalidity = \"17520h\"\n",
+			err:  "charge_station_cert_provider tenant_local validity (17520h) must be shorter than pki intermediate_validity (17520h0m0s)",
+		},
+		"a validity that is no duration": {
+			toml: "[charge_station_cert_provider]\ntype = \"tenant_local\"\n[charge_station_cert_provider.tenant_local]\nvalidity = \"a year\"\n",
+			err:  "failed to parse charge_station_cert_provider tenant_local validity",
+		},
+		"a validity of zero": {
+			toml: "[charge_station_cert_provider]\ntype = \"tenant_local\"\n[charge_station_cert_provider.tenant_local]\nvalidity = \"0s\"\n",
+			err:  "charge_station_cert_provider tenant_local validity must be positive",
+		},
+		"the v2g provider of delegating": {
+			change: func(cfg *config.BaseConfig) {
+				cfg.ChargeStationCertProvider = config.ChargeStationCertProviderConfig{
+					Type: "delegating",
+					Delegating: &config.DelegatingChargeStationCertProviderConfig{
+						V2G: &config.ChargeStationCertProviderConfig{Type: "tenant_local"},
+						CSO: &config.ChargeStationCertProviderConfig{Type: "default"},
+					},
+				}
+			},
+			err: `charge station certificate provider "tenant_local" signs the certificates of the charge stations only: it cannot be the v2g provider of "delegating"`,
+		},
+		"the firestore storage": {
+			toml: "[storage]\ntype = \"firestore\"\nfirestore.project_id = \"test-project-id\"\n[charge_station_cert_provider]\ntype = \"tenant_local\"\n",
+			err:  `charge station certificate provider "tenant_local" needs a storage that keeps the station PKI: the firestore storage keeps none`,
+		},
+	}
+	for name, tc := range refusals {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("FIRESTORE_EMULATOR_HOST", "localhost:8080")
+			toml := tc.toml
+			if name != "without a key backend" {
+				// the keys first: the TOML of a case may go on in [pki]
+				toml = fileKeys(t) + toml
+			}
+			cfg := newConfig(t, toml)
+			if tc.change != nil {
+				tc.change(cfg)
+			}
+			settings, err := config.Configure(context.TODO(), cfg)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.err)
+			assert.Nil(t, settings)
+		})
+	}
 }
 
 func TestConfigureReservationExpiryInterval(t *testing.T) {

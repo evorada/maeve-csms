@@ -38,7 +38,7 @@ Configuration is defined in TOML.
 | api.auth.dev  | org_id                      | string | "dev" mode: org (UUID) of the caller. Default: `default_org_id` of `[tenancy]` |
 | api.auth.dev  | org_scope                   | string | "dev" mode: "self" or "subtree" (default)                             |
 | api.auth.dev  | perms                       | array of strings | "dev" mode: permissions of the caller. Default: all permissions |
-| api           | org_name                    | string | Deprecated, single-tenant mode only: the organization name in the client certificates that the admin pages issue. With `[tenancy] mode = "multi"` the first `accepted_cert_org_names` of the tenant config is used, and this value only for a charge station whose tenant has none |
+| api           | org_name                    | string | Deprecated, single-tenant mode only: the organization name in the client certificates that the admin pages issue. With `[tenancy] mode = "multi"` the first `accepted_cert_org_names` of the tenant config is used, and this value only for a charge station whose tenant has none. The [`tenant_local` provider](#tenant-local-charge-station-certificate-provider) accepts it in the certificate request of a charge station whose org is no tenant, as the gateway accepts its `--org-name` |
 | ocpp          | heartbeat_interval          | string | Frequency to request charge station heartbeat messages at, e.g. "5m". A tenant can set its own with `heartbeat_interval_s` of its config (see below) |
 | ocpp          | ocpp16_enabled              | bool   | Is OCPP 1.6 support enabled, e.g. "true"?                            |
 | ocpp          | ocpp201_enabled             | bool   | Is OCPP 2.0.1 support enabled, e.g. "true"?                          |
@@ -1008,6 +1008,11 @@ next request for the tenant. With `auto_provision = false` none of this happens,
 tenant gets its CA when it is asked for (`manager pki tenant-ca ensure`). The CAs that
 exist are renewed whatever `auto_provision` says.
 
+Whatever `auto_provision` says, a tenant that has no CA gets it when a charge station of
+the tenant asks for its certificate and the
+[`tenant_local` provider](#tenant-local-charge-station-certificate-provider) signs it:
+the CA is created in that request, before the certificate is signed.
+
 Several instances of the manager never create two CAs for a tenant: a generation is
 created under a lock of the tenant in the database, and the CA and its event are stored
 in one transaction. A creation that failed half way is finished by the next one with the
@@ -1025,9 +1030,10 @@ A run creates 500 CAs at most; the rest is done by the next runs. A tenant for w
 fails is logged and tried again by the next run, and does not stop the others. A CA
 whose certificate ends with the issuing CA cannot get a longer one from that issuing CA:
 it is renewed when another issuing CA is active, and the job warns about it until then.
-No CA is created under an issuing CA that ends within a year, the validity of the
-certificate of a charge station: activate its successor before that. For the same reason
-none is created when `intermediate_validity` is a year or less.
+No CA is created under an issuing CA that ends within the validity of the certificate of
+a charge station (`[charge_station_cert_provider.tenant_local] validity`, a year by
+default): activate its successor before that. For the same reason the manager does not
+start when `intermediate_validity` is not longer than that validity.
 
 **Revocation** is an action of the platform, made with the
 [pki commands](#the-pki-commands). A revoked CA of a tenant is no trust anchor any more:
@@ -1050,6 +1056,99 @@ stored with an event `pki.intermediate_rotated` in the same database transaction
 | `fingerprint_sha256` | The SHA-256 fingerprint of its certificate, in lowercase hex |
 | `not_after`          | When its certificate ends |
 | `reason`             | Why the tenant got it: `created` (its first CA), `expiring`, `issuing_ca_changed`, `revoked` or `manual` (a command) |
+
+#### The certificates of the charge stations
+
+With the [`tenant_local` provider](#tenant-local-charge-station-certificate-provider) the
+manager signs the client certificate of a charge station with the CA of the tenant that
+owns the station, when the station asks for it (OCPP 2.0.1 `SignCertificate` with the
+certificate type `ChargingStationCertificate`). The gateway then accepts the certificate
+for that tenant only: it checks a client certificate against the trust anchors of the
+tenant of the station.
+
+**What is checked.** The request is refused (the station is answered `Rejected`) unless:
+
+* it is one certificate signing request (PKCS #10, one PEM block `CERTIFICATE REQUEST`)
+  whose signature verifies with its own key, an ECDSA key on P-256 or P-384 or an RSA key
+  of 2048 bits or more;
+* it has exactly one common name, and that is the id of the charge station, byte for
+  byte: the id with which the station connects, never with the org key of the tenant in
+  front of it;
+* one of its organizations (`O`) is accepted, as the gateway checks it: one of the
+  `accepted_cert_org_names` of the [tenant config](#tenant-config), anything when that
+  list is empty or the tenant was never sent a config, and `[api] org_name` for a charge
+  station whose org is no tenant (always so in single-tenant mode) or whose tenant config
+  cannot be read. Give `[api] org_name` of the manager and `--org-name` of the gateway
+  the same name.
+
+The certificate has the subject of the request (the attributes that a certificate name
+usually has, with its one common name) and its public key, and nothing else of the
+request: no extension, no alternative name, no key usage of the request. It is never a
+CA. Its key usage is digital signature (and key encipherment for an RSA key), its
+extended key usages TLS client and server authentication, and it is valid from five
+minutes before it was signed for `validity`, never longer than the CA that signed it.
+The station is given the certificate, the CA of its tenant and the issuing CA, never the
+root.
+
+The state of a tenant is never looked at: a charge station of a suspended or cancelled
+tenant gets its certificate, so that it keeps charging. A tenant without a CA gets one in
+the request (see [the CAs of the tenants](#the-cas-of-the-tenants)); without a key backend
+that works or without an active issuing CA the request is refused, and the manager logs
+one warning for it with the reason. There is no limit to the certificates that a charge
+station can ask for.
+
+**The register.** Every certificate is recorded before it is handed out, by its serial
+number and the fingerprint of the CA that signed it, with its own fingerprint, the
+charge station and its validity; a certificate that cannot be recorded is not handed
+out. The certificate is also stored in the certificate table that the gateway looks up
+when a proxy in front of it terminates TLS. Both are written with the event below in one
+database transaction.
+
+**List and revoke.** The API (`/api/v0`) lists the certificates of a charge station and
+revokes one:
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /cs/{csId}/issued-certificates?limit=&cursor=` | `cpms.station.read` | The certificates of the charge station, the newest first, with the revoked and the expired ones, one page at a time (`limit` 1 to 200, 50 by default; `nextCursor` is the `cursor` of the next page and `null` after the last one): `serialNumber`, `chargeStationId` (without the org key), `issuerFingerprintSha256`, `fingerprintSha256`, `notBefore`, `notAfter`, `createdAt`, and for a revoked one `revokedAt`, `revocationReason` and `revokedBy` |
+| `POST /cs/{csId}/issued-certificates/{serialNumber}/revoke` | `cpms.pki.manage` | Revokes the certificate with the serial number (lowercase hex digits; leading zeros are ignored). The body is `{"reason": "..."}` with `keyCompromise`, `cessationOfOperation`, `superseded` or `unspecified`. Answers 200 with the certificate |
+
+A charge station outside the scope of the caller, and a serial number that the platform
+did not issue to that charge station (also one of another charge station of the same
+org), is answered with 404. A certificate that is revoked already is answered with 409
+and the error `already_revoked`; a revocation cannot be undone. A tenant that is
+suspended lists its certificates and cannot revoke one (403, `tenant_suspended`), as for
+its trust anchors. The manager logs every revocation with the org, the charge station,
+the serial number, the reason and the caller, who is also recorded as `revokedBy`.
+
+A revoked certificate is refused when the charge station connects with it, once the
+gateway has read the trust of the tenant again (`--trust-cache-ttl` of the gateway, 60
+seconds by default). A charge station that is connected with it stays connected until it
+disconnects: a revocation closes no connection. The CAs of the tenants are revoked by the
+platform with the [pki commands](#the-pki-commands), not through this API.
+
+The register is only kept in PostgreSQL and in memory: with Firestore the manager does not
+start with `tenant_local`, and the two operations answer 501.
+
+**The events.** Both are stored in the transaction of the change (resource
+`urn:cpms:<org_id>:station_certificate/<serial_number>`):
+
+* `pki.certificate_issued` (subject `cpms.pki.certificate_issued.<org_id>`), for every
+  certificate that `tenant_local` signs; the actor is the charge station;
+* `pki.certificate_revoked` (subject `cpms.pki.certificate_revoked.<org_id>`), for every
+  revocation; the actor is the caller.
+
+| Field                       | Description |
+|-----------------------------|-------------|
+| `org_id`                    | The org of the certificate |
+| `station_key`               | The charge station, with the org key of its tenant in multi-tenant mode |
+| `station_id`                | The id of the charge station, the common name of the certificate |
+| `serial_number`             | The serial number of the certificate, in lowercase hex without leading zeros |
+| `issuer_fingerprint_sha256` | The SHA-256 fingerprint of the CA that signed it, in lowercase hex |
+| `fingerprint_sha256`        | The SHA-256 fingerprint of the certificate, in lowercase hex |
+| `not_before`, `not_after`   | Its validity |
+| `reason`                    | `pki.certificate_revoked` only: why it was revoked |
+| `revoked_at`                | `pki.certificate_revoked` only: when |
+| `revoked_by`                | `pki.certificate_revoked` only: the subject of the caller, followed by `;act=` and whoever acted as it when somebody did |
 
 #### The pki commands
 
@@ -1109,9 +1208,10 @@ There is no additional configuration for the default contract certificate provid
 
 ### Charge station certificate provider
 
-There are four charge station certificate provider implementations:
+There are five charge station certificate provider implementations:
 * [`opcp`](#opcp-charge-station-certificate-provider) - charge station certificates are issued using the EST service from the Open Plug&Charge Protocol (OPCP)
 * [`local`](#local-charge-station-certificate-provider) - charge station certificates are issued using a CA implemented by the CSMS
+* [`tenant_local`](#tenant-local-charge-station-certificate-provider) - the certificates of the charge stations are signed with the CA of the tenant of each station, and recorded so that they can be revoked
 * [`delegating`](#delegating-charge-station-certificate-provider) - supports different charge station certificate providers for issuing V2G and CSO certificates
 * [`default`](#default-charge-station-certificate-provider) - returns an error for all requests
 
@@ -1128,6 +1228,42 @@ There are four charge station certificate provider implementations:
 |------|------------------------------|-------------------------------------------------------------------------------------|
 | cert | [LocalSource](#local-source) | The source that provides the signing certificate, must be a PEM encoded certificate |
 | key  | [LocalSource](#local-source) | The source that provides the signing key, must be a PEM encoded private key         |
+
+#### Tenant local charge station certificate provider
+
+Signs the certificates of the charge stations (not the V2G certificates) with the CA of
+the tenant of each station, which it creates when the tenant has none, as
+[the certificates of the charge stations](#the-certificates-of-the-charge-stations)
+describes.
+
+| Key      | Type     | Default   | Description |
+|----------|----------|-----------|-------------|
+| validity | duration | `"8760h"` | How long a certificate is valid; never longer than the CA that signs it. The CAs of the tenants are created for it: it must be shorter than `[pki] intermediate_validity` |
+
+The manager does not start with `tenant_local` when the storage is Firestore (it keeps no
+station PKI), when no `[pki] key_backend` creates keys (`vault-transit` with a
+`[vault] address`, or `file` for development), when `validity` is not shorter than
+`[pki] intermediate_validity`, or when it is the `v2g` provider of `delegating`. A Vault
+that cannot be reached at the start does not stop it: the certificate requests are
+refused until Vault answers. The other providers are not changed by any of this.
+
+A deployment that signs the certificates of the charge stations with the CAs of its
+tenants and gets the V2G certificates from a certificate pool:
+
+```toml
+[charge_station_cert_provider]
+type = "delegating"
+
+[charge_station_cert_provider.delegating.v2g]
+type = "opcp"
+# url and auth of the OPCP service
+
+[charge_station_cert_provider.delegating.cso]
+type = "tenant_local"
+
+[charge_station_cert_provider.delegating.cso.tenant_local]
+validity = "8760h"
+```
 
 #### Delegating charge station certificate provider
 

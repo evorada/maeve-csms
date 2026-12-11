@@ -259,7 +259,9 @@ func TestManifest(t *testing.T) {
 		"cpms.cdr.corrected",
 		"cpms.tariff.updated",
 		"cpms.session.rule_triggered",
-		"cpms.pki.intermediate_rotated"
+		"cpms.pki.intermediate_rotated",
+		"cpms.pki.certificate_issued",
+		"cpms.pki.certificate_revoked"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))

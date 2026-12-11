@@ -239,7 +239,16 @@ read the config file of the manager and need its database.
    until they end, and no certificate of a charge station stops working.
 
 Plan the next issuing CA in time: no tenant CA is created under an issuing CA that ends
-within a year, and a tenant CA never outlives the issuing CA that signed it.
+within the validity of the certificate of a charge station
+(`[charge_station_cert_provider.tenant_local] validity`, a year by default), and a tenant
+CA never outlives the issuing CA that signed it.
+
+**Signing the certificates of the charge stations.** Once an issuing CA is active, the
+[`tenant_local` provider](../manager/config/README.md#tenant-local-charge-station-certificate-provider)
+signs the certificate that a charge station asks for with the CA of its tenant, and
+records it. A certificate of a charge station is revoked through the API
+(`POST /api/v0/cs/{csId}/issued-certificates/{serialNumber}/revoke`, see
+[the certificates of the charge stations](../manager/config/README.md#the-certificates-of-the-charge-stations)).
 
 **Revoking.** `manager pki issuing-ca revoke --id <id>` says what a revocation would
 touch, and does it with `--yes`: the issuing CA and every tenant CA that it signed are

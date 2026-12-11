@@ -5099,3 +5099,97 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TrustAnchor'
+    RevocationReason:
+      type: string
+      description: |
+        Why a certificate is revoked, as the reasons of RFC 5280: its key is known to others
+        (`keyCompromise`), the charge station is not used any more (`cessationOfOperation`),
+        another certificate replaces it (`superseded`), or none of these (`unspecified`)
+      enum:
+      - keyCompromise
+      - cessationOfOperation
+      - superseded
+      - unspecified
+      x-enum-varnames:
+      - RevocationReasonKeyCompromise
+      - RevocationReasonCessationOfOperation
+      - RevocationReasonSuperseded
+      - RevocationReasonUnspecified
+    IssuedCertificate:
+      type: object
+      description: |
+        A client certificate that the platform signed for a charge station with the CA of its
+        org. The gateway refuses it while it is revoked and outside its validity
+      required:
+      - serialNumber
+      - chargeStationId
+      - issuerFingerprintSha256
+      - fingerprintSha256
+      - notBefore
+      - notAfter
+      - createdAt
+      properties:
+        serialNumber:
+          type: string
+          description: The serial number of the certificate, in lowercase hex digits without leading zeros
+        chargeStationId:
+          type: string
+          description: The charge station identifier, without the org key, which is the common name of the certificate
+        issuerFingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate of the CA that signed it, as 64 lowercase hex digits; the `fingerprintSha256` of a trust anchor of the org
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate
+        createdAt:
+          type: string
+          format: date-time
+          description: When the certificate was issued
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the certificate was revoked; left out when it is not revoked
+        revocationReason:
+          allOf:
+          - $ref: '#/components/schemas/RevocationReason'
+          nullable: true
+          x-omitempty: true
+          description: Why the certificate was revoked; left out when it is not revoked
+        revokedBy:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: Who revoked the certificate; left out when it is not revoked
+    IssuedCertificatePage:
+      type: object
+      description: A page of the certificates issued to a charge station
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IssuedCertificate'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    IssuedCertificateRevocation:
+      type: object
+      description: The revocation of a certificate issued to a charge station
+      required:
+      - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'
