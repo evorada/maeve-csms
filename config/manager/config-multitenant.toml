@@ -88,6 +88,38 @@ ssl_mode = "disable"
 run_migrations = true
 migrations_path = "file:///migrations"
 
+# The files of the orgs (firmware images, diagnostics and logs of the charge stations)
+# are off by default. To keep them, the manager needs a bucket that exists (it never
+# creates one) and three secrets, which are never written into this file: each key below
+# takes a reference, "file:/absolute/path" (a file that a Vault agent renders),
+# "env:NAME" (an environment variable) or "vault-kv://<mount>/<path>#<key>" (a secret of
+# the Vault of [vault]). See "The file store" in manager/config/README.md.
+#
+# [files]
+# enabled = true
+# public_base_url = "https://files.example.com"
+# signing_key = "file:/vault/secrets/maeve-files-signing-key"
+#
+# [files.retention]
+# diagnostics = "720h"
+# log = "720h"
+#
+# [files.s3]
+# endpoint = "minio.minio.svc:9000"
+# public_endpoint = "files-s3.example.com"
+# bucket = "maeve-files"
+# access_key_id = "file:/vault/secrets/maeve-files-s3-access-key-id"
+# secret_access_key = "file:/vault/secrets/maeve-files-s3-secret-access-key"
+#
+# Without an object store, for development only (the files are lost when the manager
+# stops):
+#
+# [files]
+# enabled = true
+# backend = "memory"
+# public_base_url = "http://files.localhost"
+# signing_key = "env:MAEVE_FILES_SIGNING_KEY"
+
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a
 # session has no price.

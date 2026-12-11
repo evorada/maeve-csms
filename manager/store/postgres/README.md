@@ -298,6 +298,26 @@ lock at a time, so that the work always finds connections in the pool. Like the 
 the message log, it needs connections that reach PostgreSQL directly or through a pooler
 in session mode: a pooler in transaction mode does not keep the locks of a session.
 
+### Files
+
+The files that the manager keeps for the orgs (firmware images, and the diagnostics and
+logs of the charge stations) are in two tables. `files` has what is known about a file:
+its org, kind, status, name, size, SHA-256, expiry, and the key under which its content
+is in the object store. The content itself is never in the database. The key starts with
+the id of the org and is unique. A row is not deleted when its content is: it gets the
+status `deleted` and stays. `file_credentials` has the logins with which a charge
+station transfers one file over FTP or FTPS: one for a file and a command, used once,
+before it expires. Only the SHA-256 of a password is stored, and nothing of it once the
+credential was used or revoked.
+
+The status of a file only changes from the status that the writer has read (a compare
+and swap in `UpdateFile`), so that of an upload, a delete and the retention one wins.
+The job `files-retention` finds the files whose time is over through the partial index
+on `expires_at`, and deletes the credentials that expired more than 7 days ago. Lookups
+and changes read from the primary also when a read replica is configured; the list of
+the files of an org reads from the replica. See
+[the configuration](../../config/README.md#the-file-store).
+
 ## Troubleshooting
 
 ### Connection Issues

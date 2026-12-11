@@ -403,6 +403,43 @@ type DisplayMessage struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type File struct {
+	ID             pgtype.UUID        `db:"id" json:"id"`
+	OrgID          pgtype.UUID        `db:"org_id" json:"org_id"`
+	Kind           string             `db:"kind" json:"kind"`
+	Status         string             `db:"status" json:"status"`
+	ObjectKey      string             `db:"object_key" json:"object_key"`
+	FileName       string             `db:"file_name" json:"file_name"`
+	ContentType    pgtype.Text        `db:"content_type" json:"content_type"`
+	SizeBytes      pgtype.Int8        `db:"size_bytes" json:"size_bytes"`
+	Sha256         pgtype.Text        `db:"sha256" json:"sha256"`
+	Metadata       []byte             `db:"metadata" json:"metadata"`
+	StationKey     pgtype.Text        `db:"station_key" json:"station_key"`
+	CommandID      pgtype.UUID        `db:"command_id" json:"command_id"`
+	UploadProtocol pgtype.Text        `db:"upload_protocol" json:"upload_protocol"`
+	CreatedBy      pgtype.Text        `db:"created_by" json:"created_by"`
+	Jti            pgtype.Text        `db:"jti" json:"jti"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UploadedAt     pgtype.Timestamptz `db:"uploaded_at" json:"uploaded_at"`
+	ExpiresAt      pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	DeletedAt      pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+}
+
+type FileCredential struct {
+	ID         pgtype.UUID        `db:"id" json:"id"`
+	FileID     pgtype.UUID        `db:"file_id" json:"file_id"`
+	OrgID      pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey pgtype.Text        `db:"station_key" json:"station_key"`
+	CommandID  pgtype.UUID        `db:"command_id" json:"command_id"`
+	Purpose    string             `db:"purpose" json:"purpose"`
+	Protocol   string             `db:"protocol" json:"protocol"`
+	Username   string             `db:"username" json:"username"`
+	SecretHash pgtype.Text        `db:"secret_hash" json:"secret_hash"`
+	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	UsedAt     pgtype.Timestamptz `db:"used_at" json:"used_at"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
 type FirmwareUpdateRequest struct {
 	ChargeStationID    string             `db:"charge_station_id" json:"charge_station_id"`
 	Location           string             `db:"location" json:"location"`

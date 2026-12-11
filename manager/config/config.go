@@ -20,6 +20,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
@@ -189,6 +190,10 @@ type Config struct {
 	// CAs into signers and creates the keys of new tenant CAs, and the connection to
 	// Vault, which whoever starts the manager runs when there is one.
 	PKI *PKI
+	// Files keeps the firmware images of the operators and the uploads of the charge
+	// stations, and deletes those whose time is over. It is nil unless [files] is
+	// enabled.
+	Files *files.Service
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -600,6 +605,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	c.PresenceRollover = getPresenceRollover(c.Presence, c.Storage)
 	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
 	c.Usage = getUsageService(usageCompletenessLag, &cfg.Presence, cfg.Storage.Type, c.Storage)
+	// off by default: nothing is read then, no secret either
+	c.Files, err = getFilesService(ctx, &cfg.Files, cfg.Storage.Type, c.Storage, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
 	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
 	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
 

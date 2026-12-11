@@ -15,6 +15,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
@@ -52,6 +53,7 @@ type BaseConfig struct {
 	Usage                     UsageConfig                     `mapstructure:"usage" toml:"usage"`
 	Vault                     VaultConfig                     `mapstructure:"vault" toml:"vault"`
 	PKI                       PKIConfig                       `mapstructure:"pki" toml:"pki"`
+	Files                     FilesConfig                     `mapstructure:"files" toml:"files"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -225,6 +227,34 @@ var DefaultConfig = BaseConfig{
 		IntermediateValidity: "43800h",
 		RotateBefore:         "4380h",
 		AutoProvision:        true,
+	},
+	// off: nothing of the section is read. The references name the files that a Vault
+	// agent renders; nothing secret is in the configuration itself.
+	Files: FilesConfig{ // #nosec G101 -- the names of files, not credentials
+		Enabled:    false,
+		Backend:    filesBackendS3,
+		SigningKey: "file:/vault/secrets/maeve-files-signing-key",
+		MaxUploadBytes: FilesMaxUploadBytesConfig{
+			Firmware: 512 << 20,
+			Station:  100 << 20,
+		},
+		DownloadMode:       string(files.URLModePresigned),
+		OperatorUploadMode: string(files.URLModePresigned),
+		OperatorURLTTL:     "15m",
+		Retention: FilesRetentionConfig{
+			Diagnostics: "720h",
+			Log:         "720h",
+			Firmware:    "0s",
+			Pending:     "48h",
+		},
+		S3: FilesS3Config{ // #nosec G101 -- the names of files, not credentials
+			UseSSL:          true,
+			PublicUseSSL:    true,
+			Region:          "us-east-1",
+			PathStyle:       true,
+			AccessKeyID:     "file:/vault/secrets/maeve-files-s3-access-key-id",
+			SecretAccessKey: "file:/vault/secrets/maeve-files-s3-secret-access-key",
+		},
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

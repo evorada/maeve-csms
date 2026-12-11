@@ -17,6 +17,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	// the tests of this package have a helper with the name of the package
+	filesvc "github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
@@ -80,6 +82,7 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.PresenceRetention = &presence.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
 		withAll.PKI = &config.PKI{Keys: &pki.MultiKeyManager{Create: &pki.FileKeyManager{Dir: t.TempDir()}}}
 		withAll.PKI.ConfigureTenantCAs(engine, nil, "")
+		withAll.Files = &filesvc.Service{Store: engine, Objects: filesvc.NewMemoryObjectStore(), Tenants: engine, Clock: clock.RealClock{}}
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
@@ -87,7 +90,7 @@ func TestBackgroundJobs(t *testing.T) {
 			connectivity.SweepJobName, events.RelayJobName, events.PurgeJobName,
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
 			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
-			status.PruneJobName, "presence-rollover", "presence-prune", "pki-rotate",
+			status.PruneJobName, "presence-rollover", "presence-prune", "pki-rotate", "files-retention",
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -99,6 +102,7 @@ func TestBackgroundJobs(t *testing.T) {
 				sessionrules.PurgeJobName: 24 * time.Hour, msglog.JobName: time.Hour,
 				status.PruneJobName: 24 * time.Hour, presence.RolloverJobName: time.Minute,
 				presence.PruneJobName: time.Hour, pki.RotateJobName: time.Hour,
+				filesvc.RetentionJobName: time.Hour,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}

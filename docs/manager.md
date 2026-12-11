@@ -270,6 +270,72 @@ manager renews the token of its login for as long as Vault allows and logs in ag
 before it ends, so a short `token_ttl` costs nothing. Vault records every signature in
 its audit log when an audit device is enabled.
 
+## The object store of the files
+
+With `[files] enabled = true` the manager keeps the firmware images of the operators and
+the diagnostics and log files of the charge stations in a bucket of an S3 object store
+(MinIO), and what it knows about them in its PostgreSQL storage. The settings and the
+rules (who may use a file, how long it is kept) are described with
+[the configuration](../manager/config/README.md#the-file-store). The manager only uses
+what the infrastructure provides:
+
+* **A bucket**, private (no anonymous access). The manager never creates one and does
+  not start when the object store says that the bucket of `[files.s3] bucket` is not
+  there.
+* **An access key** for that bucket and nothing else. The calls of the manager need
+  this policy (with `key_prefix = "prod/"` the second resource can be
+  `arn:aws:s3:::maeve-files/prod/*`):
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["s3:ListBucket"],
+        "Resource": ["arn:aws:s3:::maeve-files"]
+      },
+      {
+        "Effect": "Allow",
+        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+        "Resource": ["arn:aws:s3:::maeve-files/*"]
+      }
+    ]
+  }
+  ```
+
+  `s3:ListBucket` is what lets the manager ask whether the bucket is there, and what
+  makes the object store answer "not found" instead of "access denied" for an object
+  that does not exist.
+* **Two ways to the object store**: `[files.s3] endpoint` is where the manager reaches
+  it inside the deployment, `public_endpoint` where the charge stations and the
+  operators do, because the pre-signed URLs that the manager hands out name that host.
+  Both lead to the same bucket. A pre-signed URL is signed for its host: a proxy in
+  front of the object store must pass the `Host` header and the path on unchanged.
+* **Conditional writes**: the object store must honour `If-None-Match: *` on
+  `PutObject` and `CompleteMultipartUpload`, which is how a file is written once.
+* **The secrets** (the signing key of the file endpoints, the id and the secret of the
+  access key), which never are in the configuration file. They are rendered into the
+  pod as files (the defaults of `[files]` name `/vault/secrets/maeve-files-signing-key`,
+  `/vault/secrets/maeve-files-s3-access-key-id` and
+  `/vault/secrets/maeve-files-s3-secret-access-key`), given in environment variables,
+  or read from a key/value engine (version 2) of the Vault of `[vault]`. For the last
+  the policy of the manager in Vault needs, for a secret at `secret/maeve/files`:
+
+  ```hcl
+  path "secret/data/maeve/files" {
+    capabilities = ["read"]
+  }
+  ```
+
+  The manager reads the secrets when it starts and not again: a secret is rotated by
+  changing it where it is kept and restarting the manager. With a reference to Vault
+  the manager needs Vault at its start; with rendered files it does not.
+
+A charge station that is told to download firmware, or to upload its diagnostics, gets a
+URL that carries its own short-lived permission (a pre-signed URL, or a token of the file
+endpoint of the manager). It never gets the access key, and the URL is for one file.
+
 ## Setting up an issuing CA
 
 The manager creates and renews the CAs of the tenants by itself, as

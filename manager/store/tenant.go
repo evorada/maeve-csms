@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type TenantStatus string
@@ -60,6 +63,25 @@ type Tenant struct {
 // OrgPathLabel returns the ltree label for an org: lowercase hex UUID without hyphens.
 func OrgPathLabel(orgId string) string {
 	return strings.ToLower(strings.ReplaceAll(orgId, "-", ""))
+}
+
+// OrgIdFromPathLabel is the inverse of OrgPathLabel: it returns the org id of an ltree
+// label, as a UUID in its canonical form. A label that OrgPathLabel does not make of a
+// UUID (not 32 lowercase hex digits) is an error.
+func OrgIdFromPathLabel(label string) (string, error) {
+	if len(label) != 32 {
+		return "", fmt.Errorf("path label %q is not the label of an org: not 32 hex digits", label)
+	}
+	for _, c := range []byte(label) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", fmt.Errorf("path label %q is not the label of an org: not lowercase hex", label)
+		}
+	}
+	id, err := uuid.Parse(label)
+	if err != nil {
+		return "", fmt.Errorf("path label %q is not the label of an org: %w", label, err)
+	}
+	return id.String(), nil
 }
 
 // NormalizeHost lowercases, strips a ":port" suffix and a trailing dot.

@@ -50,4 +50,5 @@ type Engine interface {
 	StatusHistoryStore
 	PresenceStore
 	TrustStore
+	FileStore
 }

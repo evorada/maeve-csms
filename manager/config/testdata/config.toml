@@ -104,6 +104,37 @@ rotate_before = "2160h"
 auto_provision = false
 ca_organization = "Example Charging"
 
+[files]
+enabled = true
+backend = "s3"
+public_base_url = "https://files.example.com"
+signing_key = "vault-kv://secret/manager/files#signing_key"
+download_mode = "endpoint"
+operator_upload_mode = "endpoint"
+operator_url_ttl = "10m"
+
+[files.max_upload_bytes]
+firmware = 268435456
+station = 52428800
+
+[files.retention]
+diagnostics = "168h"
+log = "336h"
+firmware = "8760h"
+pending = "24h"
+
+[files.s3]
+endpoint = "minio.minio.svc:9000"
+use_ssl = false
+public_endpoint = "files-s3.example.com"
+public_use_ssl = false
+region = "eu-west-1"
+bucket = "station-files"
+path_style = false
+key_prefix = "eu/"
+access_key_id = "env:FILES_S3_ACCESS_KEY_ID"
+secret_access_key = "file:/run/secrets/files-s3-secret-access-key"
+
 [commands]
 response_timeout = "45s"
 connect_dispatch_delay = "2s"

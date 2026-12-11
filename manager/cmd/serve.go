@@ -320,8 +320,8 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
 // of the CDRs, the time limits and purge of the session rules, the maintenance of the
 // message log, the prune of the status history, the rollover and prune of the presence
-// ledger and the renewal of the tenant CAs are left out when the storage or the
-// configuration has no use for them.
+// ledger, the renewal of the tenant CAs and the retention of the files are left out when
+// the storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -371,6 +371,11 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// replaced or that were revoked; only where the manager can create their keys
 	if job, ok := settings.PKI.RotateJob(); ok {
 		jobList = append(jobList, job)
+	}
+	// the uploads of the charge stations that are older than their retention, and the
+	// files whose upload never came; only when the file service is on
+	if settings.Files != nil {
+		jobList = append(jobList, settings.Files.Job())
 	}
 	return jobList
 }

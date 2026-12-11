@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/exp/slog"
+	"k8s.io/utils/clock"
+
+	"github.com/thoughtworks/maeve-csms/manager/files"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+)
+
+// filesBucketCheckTimeout bounds the question to the object store whether the bucket of the
+// files exists, when the manager starts.
+var filesBucketCheckTimeout = 15 * time.Second
+
+// FilesConfig configures the file service: where the firmware images of the operators and
+// the uploads of the charge stations (diagnostics, logs) are kept, how they travel and how
+// long they are kept. It is off by default.
+//
+// Nothing secret is written into this section. The signing key and the access key of the
+// object store are named by a reference each, which the manager reads when it starts:
+// "file:/path" (a file that a Vault agent renders), "env:NAME" or
+// "vault-kv://<mount>/<path>#<key>" (read from Vault, see [vault]).
+type FilesConfig struct {
+	// Enabled turns the file service on. Off, nothing of this section is read.
+	Enabled bool `mapstructure:"enabled" toml:"enabled"`
+	// Backend is where the content of the files is kept: "s3" (an S3 object store, as
+	// MinIO is one) or "memory" (in the memory of the manager, for development and tests).
+	Backend string `mapstructure:"backend" toml:"backend"`
+	// PublicBaseURL is the URL under which the charge stations and the operators reach
+	// the file endpoints of the manager, without a slash at its end.
+	PublicBaseURL string `mapstructure:"public_base_url" toml:"public_base_url"`
+	// SigningKey is the reference to the key that signs the tokens in the URLs of the
+	// file endpoints: at least 32 bytes.
+	SigningKey string `mapstructure:"signing_key" toml:"signing_key"`
+	// MaxUploadBytes are the size limits of the files.
+	MaxUploadBytes FilesMaxUploadBytesConfig `mapstructure:"max_upload_bytes" toml:"max_upload_bytes"`
+	// DownloadMode is how the URL of an HTTPS download is made: "presigned" (signed by
+	// the object store, which then serves the download) or "endpoint" (through the
+	// manager). OperatorUploadMode is the same for the upload of an operator.
+	DownloadMode       string `mapstructure:"download_mode" toml:"download_mode"`
+	OperatorUploadMode string `mapstructure:"operator_upload_mode" toml:"operator_upload_mode"`
+	// OperatorURLTTL is how long the upload URL of an operator is valid.
+	OperatorURLTTL string `mapstructure:"operator_url_ttl" toml:"operator_url_ttl"`
+	// Retention says how long the files are kept.
+	Retention FilesRetentionConfig `mapstructure:"retention" toml:"retention"`
+	// S3 is the object store of the backend "s3".
+	S3 FilesS3Config `mapstructure:"s3" toml:"s3"`
+}
+
+// FilesMaxUploadBytesConfig are the size limits of the files, in bytes.
+type FilesMaxUploadBytesConfig struct {
+	// Firmware is the most bytes of a firmware image.
+	Firmware int64 `mapstructure:"firmware" toml:"firmware"`
+	// Station is the most bytes of a file that a charge station uploads.
+	Station int64 `mapstructure:"station" toml:"station"`
+}
+
+// FilesRetentionConfig says how long the files of each kind are kept after their upload;
+// "0s" keeps them until they are deleted by hand. Pending is how long a file may wait for
+// its upload.
+type FilesRetentionConfig struct {
+	Diagnostics string `mapstructure:"diagnostics" toml:"diagnostics"`
+	Log         string `mapstructure:"log" toml:"log"`
+	Firmware    string `mapstructure:"firmware" toml:"firmware"`
+	Pending     string `mapstructure:"pending" toml:"pending"`
+}
+
+// FilesS3Config says where the bucket of the files is. The manager never creates the
+// bucket.
+type FilesS3Config struct {
+	// Endpoint is the host and the port under which the manager reaches the object
+	// store, without a scheme, and UseSSL whether it does so over TLS.
+	Endpoint string `mapstructure:"endpoint" toml:"endpoint"`
+	UseSSL   bool   `mapstructure:"use_ssl" toml:"use_ssl"`
+	// PublicEndpoint is the host under which the charge stations and the browsers of
+	// the operators reach the object store, and PublicUseSSL whether they do so over
+	// TLS: the pre-signed URLs are made for it.
+	PublicEndpoint string `mapstructure:"public_endpoint" toml:"public_endpoint"`
+	PublicUseSSL   bool   `mapstructure:"public_use_ssl" toml:"public_use_ssl"`
+	Region         string `mapstructure:"region" toml:"region"`
+	Bucket         string `mapstructure:"bucket" toml:"bucket"`
+	// PathStyle puts the bucket into the path of a URL, as MinIO expects it.
+	PathStyle bool `mapstructure:"path_style" toml:"path_style"`
+	// KeyPrefix starts every object key, e.g. "maeve/": empty, or path segments that
+	// each end with a slash.
+	KeyPrefix string `mapstructure:"key_prefix" toml:"key_prefix"`
+	// AccessKeyID and SecretAccessKey are the references to the access key.
+	AccessKeyID     string `mapstructure:"access_key_id" toml:"access_key_id"`
+	SecretAccessKey string `mapstructure:"secret_access_key" toml:"secret_access_key"`
+}
+
+// The backends of the file service.
+const (
+	filesBackendS3     = "s3"
+	filesBackendMemory = "memory"
+)
+
+// parseFilesURLMode reads a setting that says how a URL is made.
+func parseFilesURLMode(key, value string) (files.URLMode, error) {
+	switch mode := files.URLMode(value); mode {
+	case files.URLModePresigned, files.URLModeEndpoint:
+		return mode, nil
+	}
+	return "", fmt.Errorf(`%s must be "presigned" or "endpoint": %q`, key, value)
+}
+
+// parseFilesConfig checks the settings of [files] that are not secrets and not the object
+// store, and returns them as the file service takes them, without the signing key. An
+// error names the key in the TOML file.
+func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
+	var parsed files.Config
+	var err error
+
+	if cfg.Backend != filesBackendS3 && cfg.Backend != filesBackendMemory {
+		return parsed, fmt.Errorf(`files.backend must be "s3" or "memory": %q`, cfg.Backend)
+	}
+	if err = files.ValidPublicBaseURL(cfg.PublicBaseURL); err != nil {
+		return parsed, fmt.Errorf("files.public_base_url %w (it is the URL under which the charge stations reach the file endpoints, e.g. https://files.example.com)", err)
+	}
+	if strings.HasSuffix(cfg.PublicBaseURL, "/") {
+		return parsed, errors.New("files.public_base_url must not end with a slash")
+	}
+	parsed.PublicBaseURL = cfg.PublicBaseURL
+
+	for _, limit := range []struct {
+		key   string
+		value int64
+		into  *int64
+	}{
+		{"files.max_upload_bytes.firmware", cfg.MaxUploadBytes.Firmware, &parsed.MaxFirmwareBytes},
+		{"files.max_upload_bytes.station", cfg.MaxUploadBytes.Station, &parsed.MaxStationUploadBytes},
+	} {
+		if limit.value < 1 || limit.value > files.MaxObjectSize {
+			return parsed, fmt.Errorf("%s must be between 1 and %d bytes: %d", limit.key, files.MaxObjectSize, limit.value)
+		}
+		*limit.into = limit.value
+	}
+
+	if parsed.DownloadMode, err = parseFilesURLMode("files.download_mode", cfg.DownloadMode); err != nil {
+		return parsed, err
+	}
+	if parsed.OperatorUploadMode, err = parseFilesURLMode("files.operator_upload_mode", cfg.OperatorUploadMode); err != nil {
+		return parsed, err
+	}
+
+	if parsed.OperatorURLTTL, err = parsePositiveDuration("files.operator_url_ttl", cfg.OperatorURLTTL, false); err != nil {
+		return parsed, err
+	}
+	if parsed.OperatorURLTTL > files.MaxURLLifetime {
+		return parsed, fmt.Errorf("files.operator_url_ttl must be %s at most: %s", files.MaxURLLifetime, cfg.OperatorURLTTL)
+	}
+	for _, retention := range []struct {
+		key       string
+		value     string
+		allowZero bool
+		into      *time.Duration
+	}{
+		{"files.retention.diagnostics", cfg.Retention.Diagnostics, true, &parsed.Retention.Diagnostics},
+		{"files.retention.log", cfg.Retention.Log, true, &parsed.Retention.Log},
+		{"files.retention.firmware", cfg.Retention.Firmware, true, &parsed.Retention.Firmware},
+		// a file that waits for its upload for ever would never be cleaned up
+		{"files.retention.pending", cfg.Retention.Pending, false, &parsed.Retention.Pending},
+	} {
+		if *retention.into, err = parsePositiveDuration(retention.key, retention.value, retention.allowZero); err != nil {
+			return parsed, err
+		}
+	}
+	if parsed.OperatorURLTTL > parsed.Retention.Pending {
+		return parsed, fmt.Errorf("files.operator_url_ttl (%s) must not be longer than files.retention.pending (%s): an upload URL would outlive its file",
+			cfg.OperatorURLTTL, cfg.Retention.Pending)
+	}
+
+	if !files.ValidKeyPrefix(cfg.S3.KeyPrefix) {
+		return parsed, fmt.Errorf(`files.s3.key_prefix must be empty or path segments of letters, digits, ".", "_" and "-" that each end with a slash, e.g. "maeve/": %q`, cfg.S3.KeyPrefix)
+	}
+	parsed.KeyPrefix = cfg.S3.KeyPrefix
+	return parsed, nil
+}
+
+// resolveFilesSecret reads the secret that the reference of a key of [files] names. A
+// reference to Vault needs the connection of [vault]. An error names the key, and the
+// reference when it is one, never the secret.
+func resolveFilesSecret(ctx context.Context, key, ref string, vault *pki.VaultClient) (files.Secret, error) {
+	if ref == "" {
+		return nil, fmt.Errorf(`%s is required: a reference "file:/path", "env:NAME" or "vault-kv://<mount>/<path>#<key>" to the secret`, key)
+	}
+	// not a nil client in an interface that is not nil
+	var reader files.KVReader
+	if vault != nil {
+		reader = vault
+	}
+	if files.IsVaultSecretReference(ref) && vault == nil {
+		return nil, fmt.Errorf("%s is a vault-kv:// reference, which is read from Vault: set vault.address (the [vault] section), or use a file: or env: reference", key)
+	}
+	secret, err := files.ResolveSecret(ctx, ref, reader)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	return secret, nil
+}
+
+// checkS3Endpoint checks a host of the object store: a host with or without a port, and
+// nothing else.
+func checkS3Endpoint(key, sslKey, endpoint string) error {
+	switch {
+	case endpoint == "":
+		return fmt.Errorf(`%s is required with files.backend "s3"`, key)
+	case strings.Contains(endpoint, "://"):
+		return fmt.Errorf("%s must be a host and a port without a scheme, e.g. minio.minio.svc:9000 (%s says whether TLS is used): %q", key, sslKey, endpoint)
+	case strings.ContainsAny(endpoint, "/?#@ "):
+		return fmt.Errorf("%s must be a host and a port, without a path, a query or credentials: %q", key, endpoint)
+	}
+	return nil
+}
+
+// getFilesObjectStore creates the object store of the files. With the backend "s3" it reads
+// the access key and asks the object store whether the bucket exists: a bucket that does
+// not exist, and an access key that the object store refuses, stop the manager. An object
+// store that does not answer does not: the manager starts, and files cannot be stored or
+// read until the object store is back.
+func getFilesObjectStore(ctx context.Context, cfg *FilesConfig, vault *pki.VaultClient) (files.ObjectStore, error) {
+	if cfg.Backend == filesBackendMemory {
+		slog.Warn("the content of the files is kept in the memory of the manager (files.backend \"memory\"): it is lost when the manager stops, and each replica has its own; use it for development only")
+		return files.NewMemoryObjectStore(), nil
+	}
+
+	s3 := &cfg.S3
+	if err := checkS3Endpoint("files.s3.endpoint", "files.s3.use_ssl", s3.Endpoint); err != nil {
+		return nil, err
+	}
+	if err := checkS3Endpoint("files.s3.public_endpoint", "files.s3.public_use_ssl", s3.PublicEndpoint); err != nil {
+		return nil, err
+	}
+	switch {
+	case s3.Bucket == "":
+		return nil, errors.New(`files.s3.bucket is required with files.backend "s3" (the manager never creates the bucket)`)
+	case s3.Region == "":
+		return nil, errors.New(`files.s3.region is required with files.backend "s3" (MinIO takes "us-east-1")`)
+	}
+	accessKeyID, err := resolveFilesSecret(ctx, "files.s3.access_key_id", s3.AccessKeyID, vault)
+	if err != nil {
+		return nil, err
+	}
+	secretAccessKey, err := resolveFilesSecret(ctx, "files.s3.secret_access_key", s3.SecretAccessKey, vault)
+	if err != nil {
+		return nil, err
+	}
+
+	objects, err := files.NewMinioObjectStore(files.S3Config{
+		Endpoint:       s3.Endpoint,
+		UseSSL:         s3.UseSSL,
+		PublicEndpoint: s3.PublicEndpoint,
+		PublicUseSSL:   s3.PublicUseSSL,
+		Region:         s3.Region,
+		Bucket:         s3.Bucket,
+		PathStyle:      s3.PathStyle,
+	}, files.Credentials{AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey})
+	if err != nil {
+		return nil, fmt.Errorf("files.s3: %w", err)
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, filesBucketCheckTimeout)
+	defer cancel()
+	err = objects.CheckBucket(checkCtx)
+	switch {
+	case err == nil:
+	case errors.Is(err, files.ErrObjectStoreUnreachable):
+		// like a Vault that cannot be reached: it does not keep the manager, and with it
+		// the charge stations, from starting
+		slog.Error("the object store of the files cannot be reached: the manager starts, and files cannot be stored or read until it can be; the bucket was not checked",
+			"endpoint", s3.Endpoint, "bucket", s3.Bucket, "err", err)
+	default:
+		return nil, fmt.Errorf("files.s3: %w", err)
+	}
+	if !s3.PublicUseSSL {
+		slog.Warn("the pre-signed URLs of the files are plain HTTP (files.s3.public_use_ssl is false): whoever sees one on its way can use it, and the content is sent in the clear",
+			"public_endpoint", s3.PublicEndpoint)
+	}
+	slog.Info("the files are kept in an S3 object store", "endpoint", s3.Endpoint, "use_ssl", s3.UseSSL,
+		"public_endpoint", s3.PublicEndpoint, "bucket", s3.Bucket, "key_prefix", s3.KeyPrefix)
+	return objects, nil
+}
+
+// getFilesService creates the file service, or none when [files] is not enabled: nothing
+// of the section is checked then and no secret is read. Enabled, it needs a storage that
+// keeps the records of the files, which the Firestore storage does not.
+func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Service, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	if storageType == "firestore" {
+		return nil, errors.New("files.enabled needs a storage that keeps the records of the files: the firestore storage keeps none (use the postgres storage, or turn files.enabled off)")
+	}
+	settings, err := parseFilesConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	settings.SigningKey, err = resolveFilesSecret(ctx, "files.signing_key", cfg.SigningKey, vault)
+	if err != nil {
+		return nil, err
+	}
+	if len(settings.SigningKey) < files.MinSigningKeyLength {
+		return nil, fmt.Errorf("files.signing_key names a key that is too short: it must have at least %d bytes", files.MinSigningKeyLength)
+	}
+	objects, err := getFilesObjectStore(ctx, cfg, vault)
+	if err != nil {
+		return nil, err
+	}
+	service, err := files.NewService(engine, objects, engine, clock.RealClock{}, settings)
+	if err != nil {
+		return nil, err
+	}
+
+	if strings.HasPrefix(strings.ToLower(cfg.PublicBaseURL), "http://") {
+		slog.Warn("the file endpoints are announced over plain HTTP (files.public_base_url): the tokens in their URLs, and the files, are sent in the clear",
+			"public_base_url", cfg.PublicBaseURL)
+	}
+	if storageType == "in_memory" {
+		slog.Warn("the records of the files are kept in the memory of the manager (storage type \"in_memory\"): they are lost when the manager stops, and with them the way to the content of the files")
+	}
+	slog.Info("the file service is on", "backend", cfg.Backend, "public_base_url", cfg.PublicBaseURL,
+		"download_mode", cfg.DownloadMode, "operator_upload_mode", cfg.OperatorUploadMode)
+	return service, nil
+}

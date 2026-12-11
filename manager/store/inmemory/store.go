@@ -119,6 +119,13 @@ type Store struct {
 	trustAnchors       map[string]*store.TrustAnchor
 	issuedCertificates map[issuedCertificateKey]*store.IssuedCertificate
 	tenantCALocks      map[string]chan struct{}
+	// the file records by the canonical text of their id, the id of the file that has an
+	// object key, the file credentials by the canonical text of their id, and the id of
+	// the credential that has a user name
+	files                   map[string]*store.FileRecord
+	fileObjectKeys          map[string]string
+	fileCredentials         map[string]*store.FileCredential
+	fileCredentialUsernames map[string]string
 }
 
 // Option configures a Store.
@@ -206,6 +213,10 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		trustAnchors:                     make(map[string]*store.TrustAnchor),
 		issuedCertificates:               make(map[issuedCertificateKey]*store.IssuedCertificate),
 		tenantCALocks:                    make(map[string]chan struct{}),
+		files:                            make(map[string]*store.FileRecord),
+		fileObjectKeys:                   make(map[string]string),
+		fileCredentials:                  make(map[string]*store.FileCredential),
+		fileCredentialUsernames:          make(map[string]string),
 	}
 	for _, opt := range opts {
 		opt(s)

@@ -118,6 +118,29 @@ Configuration is defined in TOML.
 | pki           | rotate_before               | string | How long before the end of its certificate a tenant CA gets its next one, e.g. `"4380h"` (the default, half a year). A positive duration, shorter than `intermediate_validity` |
 | pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed. See [the CAs of the tenants](#the-cas-of-the-tenants) |
 | pki           | ca_organization             | string | The organization (`O`) in the subject of the certificates of the tenant CAs, e.g. `"Example Charging"`: 64 characters at most. Empty (the default): the subject has no organization |
+| files         | enabled                     | bool   | Whether the manager keeps files: the firmware images that operators upload and the diagnostics and logs that charge stations upload. Default `false`: nothing of the section is read or checked, and no secret is read. See [the file store](#the-file-store). Not with Firestore storage: the manager does not start with both |
+| files         | backend                     | string | Where the content of the files is: "s3" (the default; a bucket of an S3 object store such as MinIO, see `[files.s3]`) or "memory" (the memory of the manager, for development: lost when the manager stops) |
+| files         | public_base_url             | string | The URL under which the charge stations and the operators reach the file endpoints of the manager, e.g. `"https://files.example.com"`: an http or https URL without credentials, query or fragment and without a slash at its end. Required. The manager warns at its start when it is not an `https` URL |
+| files         | signing_key                 | string | A [secret reference](#the-file-store) to the key that signs the tokens in the URLs of the file endpoints: at least 32 bytes. Default `"file:/vault/secrets/maeve-files-signing-key"` |
+| files         | download_mode               | string | How the URL of an HTTPS download is made: "presigned" (the default; a URL that the object store signed, so the download goes to the object store) or "endpoint" (a URL of the manager with a token, so the download goes through the manager). The "memory" backend always uses the endpoint |
+| files         | operator_upload_mode        | string | How an operator uploads a firmware image: "presigned" (the default; a `PUT` to a URL that the object store signed) or "endpoint" (to the manager). The "memory" backend always uses the endpoint |
+| files         | operator_url_ttl            | string | How long the upload URL of an operator is valid, e.g. `"15m"` (the default). Positive, 168 hours at most, and not longer than `retention.pending` |
+| files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
+| files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
+| files.retention | diagnostics               | string | How long a diagnostics file is kept after its upload, e.g. `"720h"` (the default, 30 days). `"0s"` keeps the files until they are deleted through the manager |
+| files.retention | log                       | string | How long a log file is kept after its upload, e.g. `"720h"` (the default). `"0s"` keeps the files |
+| files.retention | firmware                  | string | How long a firmware image is kept after its upload. Default `"0s"`: firmware is kept until it is deleted through the manager |
+| files.retention | pending                   | string | How long a file may wait for its upload before it is given up and deleted, e.g. `"48h"` (the default). Positive |
+| files.s3      | endpoint                    | string | Host and port at which the manager reaches the object store, without a scheme, e.g. `"minio.minio.svc:9000"`. Required with the "s3" backend |
+| files.s3      | use_ssl                     | bool   | Whether the manager talks TLS to `endpoint`. Default `true` |
+| files.s3      | public_endpoint             | string | Host and port under which the charge stations and the operators reach the object store, without a scheme, e.g. `"files-s3.example.com"`: the pre-signed URLs are made for it. Required with the "s3" backend, also when it is the same as `endpoint` |
+| files.s3      | public_use_ssl              | bool   | Whether the pre-signed URLs are `https` URLs. Default `true`; the manager warns at its start when it is `false` |
+| files.s3      | region                      | string | The region of the bucket. Default `"us-east-1"`, which MinIO takes |
+| files.s3      | bucket                      | string | The bucket of the files. Required with the "s3" backend. It must exist: the manager never creates a bucket, and does not start when the object store answers that there is none |
+| files.s3      | path_style                  | bool   | Whether the bucket is in the path of a URL (`https://host/bucket/key`, the default `true`, as MinIO has it) or in the name of the host (`https://bucket.host/key`) |
+| files.s3      | key_prefix                  | string | What every object key starts with, e.g. `"prod/"`, for a bucket that is shared: path segments of letters, digits, `.`, `_` and `-`, each ended by a slash. Default `""`: none |
+| files.s3      | access_key_id               | string | A [secret reference](#the-file-store) to the id of the access key of the object store. Default `"file:/vault/secrets/maeve-files-s3-access-key-id"` |
+| files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -447,9 +470,10 @@ hour, not with Firestore storage, see [the message log](#the-message-log)),
 `status-history-prune` (every 24 hours, not with Firestore storage, see
 [the status history](#the-status-history)), `presence-rollover` (every minute; it has
 work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
-storage, see [the presence ledger](#the-presence-ledger), and `pki-rotate` (every hour,
+storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every hour,
 only with a `[pki] key_backend` that creates keys, see
-[the CAs of the tenants](#the-cas-of-the-tenants)). A job runs
+[the CAs of the tenants](#the-cas-of-the-tenants)), and `files-retention` (every hour,
+only with `[files] enabled`, see [the file store](#the-file-store)). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -956,6 +980,10 @@ after twice the time of the try before, a minute at most. Until a login succeeds
 needs a key in Vault fails with an error for its caller, and everything else goes on: the
 charge stations stay connected and are served.
 
+There is one exception, and it is a choice of the configuration: a secret of
+[the file store](#the-file-store) that is given as a `vault-kv://` reference is read from
+Vault while the manager starts, and a manager that cannot read it does not start.
+
 Every request to Vault takes `request_timeout` at most, and so does a signature or the
 creation of a key as a whole, the login that it may need included. The manager sends a
 request once: when a signature fails or is not answered in time, its caller gets the
@@ -1294,6 +1322,126 @@ that is not zero.
 
 How an issuing CA is set up with these commands is described in
 [the manager overview](../../docs/manager.md#setting-up-an-issuing-ca).
+
+#### The file store
+
+With `[files] enabled = true` the manager keeps files for the orgs: the firmware images
+that operators upload, and the diagnostics and log files that charge stations upload.
+The content of a file is an object in a bucket of an S3 object store (MinIO); what is
+known about it (its org, kind, name, size, SHA-256, status and expiry) is a row in the
+PostgreSQL storage. The Firestore storage keeps no such rows: with it and
+`enabled = true` the manager does not start.
+
+The section sets up the store and its rules. The endpoints that serve the URLs below and
+the commands that hand a file to a charge station are other parts of the manager, which
+use it. With `enabled = false` (the default) nothing of the section is read, no secret
+is read, no connection is made and no job runs.
+
+```toml
+[files]
+enabled = true
+public_base_url = "https://files.example.com"
+
+[files.s3]
+endpoint = "minio.minio.svc:9000"
+public_endpoint = "files-s3.example.com"
+bucket = "maeve-files"
+```
+
+**Secrets.** Nothing secret is written into the TOML file. `signing_key`,
+`s3.access_key_id` and `s3.secret_access_key` are references that say where the secret
+is, in one of three forms:
+
+| Reference | Where the secret is |
+|-----------|---------------------|
+| `file:/absolute/path` | The content of a file, e.g. one that the Vault Agent or the Vault Secrets Operator renders into the pod (the defaults name `/vault/secrets/maeve-files-...`). One line break at the end of the file (`\n` or `\r\n`) is not part of the secret, because rendered files end with one; nothing else is trimmed. The file has 64 KiB at most |
+| `env:NAME` | The value of the environment variable `NAME` |
+| `vault-kv://<mount>/<path>#<key>` | The key `<key>` of the secret at `<path>` in the key/value engine (version 2) that is mounted at `<mount>`, e.g. `vault-kv://secret/maeve/files#signing_key`. It is read through the connection of [`[vault]`](#the-keys-of-the-station-pki), with the same login: the policy of the manager must allow `read` on `<mount>/data/<path>`. Without `[vault] address` such a reference is refused at startup, with an error that names the key of `[files]` |
+
+The secrets are read once, when the manager starts: to rotate one, change it where it is
+kept and restart the manager. A reference that cannot be read (no such file, a variable
+that is not set, no such secret or key in Vault, a Vault that does not answer or refuses,
+an empty value) stops the manager at its start with an error that names the key of
+`[files]` and the reference, never the value. A value that is not one of the three forms
+is refused without being repeated, so that a secret that was written into the file by
+mistake does not end up in the log. The signing key must have at least 32 bytes, e.g.
+`openssl rand -base64 48`. Whoever has it can make upload and download URLs for every
+file; a new key ends every URL of the file endpoints that was handed out before.
+
+**The bucket.** The manager never creates a bucket and never changes the settings of
+one. At its start it asks the object store whether the bucket is there:
+
+* a bucket that is not there, and an access key that the object store refuses, stop the
+  manager with an error that names `files.s3`;
+* an object store that does not answer within 15 seconds, or that answers with a server
+  error (a status from 500 on, as a proxy gives when the object store behind it is
+  down), does not: the manager starts and logs an error, the charge stations are
+  served, and the calls of the file store fail until the object store answers again.
+
+The access key needs to read, write and delete the objects of the bucket, to abort
+multipart uploads and to list the bucket, and nothing else (see
+[the manager overview](../../docs/manager.md#the-object-store-of-the-files)). Every
+object key starts with `key_prefix` and the id of the org that owns the file:
+
+```
+{key_prefix}{org id}/{kind}/{yyyy}/{mm}/{file id}/{file name}
+```
+
+`{kind}` is `firmware`, `diagnostics` or `log`, and the year and the month are those of
+the creation of the file in UTC. Of the name that somebody gave the file only letters,
+digits, `.`, `_` and `-` are kept (100 characters at most, no dots at its start and
+never two in a row); the key is never made from a path that a caller or a charge station
+sent.
+
+An object is written once: the manager and the pre-signed upload URLs write with
+`If-None-Match: *`, so that content that is there is never replaced. The object store
+must honour that header on `PutObject` and `CompleteMultipartUpload` (MinIO and AWS S3
+do); with one that ignores it, a second upload to the same pre-signed URL would replace
+the first for as long as the URL is valid. The manager sends content in parts of 8 MiB
+and holds one part in memory at a time, so an upload through the manager costs 8 MiB of
+memory while it runs, whatever its size.
+
+**URLs.** A file is uploaded and downloaded with a URL that is valid for a limited time
+and for that one file:
+
+* the endpoint of the manager, `{public_base_url}/u/{token}` for an upload and
+  `{public_base_url}/d/{token}` for a download. The token names the file, the direction
+  and the end of its lifetime, is signed with `signing_key` (HMAC-SHA-256) and has 63
+  characters at most;
+* a pre-signed URL of the object store at `s3.public_endpoint`, for the downloads when
+  `download_mode = "presigned"` and for the upload of an operator when
+  `operator_upload_mode = "presigned"`. A charge station always uploads through the
+  manager, which stops an upload at `max_upload_bytes.station`. A download falls back
+  to the endpoint of the manager when the pre-signed URL is longer than the charge
+  station can take.
+
+Such a URL is a secret for as long as it is valid: the manager logs none.
+
+**Who may use a file.** A file belongs to one org. Only callers whose scope includes
+that org manage it (complete its upload, delete it). Firmware can also be used by the
+orgs below its owner in the tenant tree, so that an operator shares its firmware with
+its customers by owning it: their charge stations can be told to download it. An org
+next to the owner, and an org above it, never can, and diagnostics and logs never leave
+their org. The file store never looks at the status of a tenant: the files of a
+suspended tenant are kept and expire like all others, and its charge stations keep
+uploading and downloading.
+
+**Uploads.** The upload of a firmware image is announced first, with its name and,
+when they are known, its size and SHA-256; the file is `pending` until the content is
+there and was checked. The manager reads the content, counts it and computes its
+SHA-256: content that is empty, larger than `max_upload_bytes`, or not what was
+announced fails the upload, and what arrived is deleted. A file takes one upload; one
+that failed takes no second, and a new upload is announced instead.
+
+**Retention.** The job `files-retention` runs every hour. It deletes the content of
+the files whose `retention` is over (counted from the upload) and of the files that
+waited for their upload longer than `retention.pending`, and marks their rows deleted;
+the rows are kept. Firmware has no retention by default. A change of a retention holds
+for the files that are uploaded after it. A file that cannot be deleted (the object
+store does not answer) is logged with the failed run and tried again by the next one.
+An object that is written with a pre-signed upload URL after its file was deleted, which
+the URL allows until its lifetime ends, is not found by the job: keep `operator_url_ttl`
+short.
 
 ### Contract certificate validator
 
