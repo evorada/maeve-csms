@@ -23,6 +23,8 @@ type Querier interface {
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
 	ClaimUnpublishedOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
+	ClearActivePlatformIssuingCA(ctx context.Context, id pgtype.UUID) error
+	ClearSigningIntermediate(ctx context.Context, arg ClearSigningIntermediateParams) error
 	// The approved station becomes active with the auth details of its approval; its pending
 	// password and its onboarding are cleared.
 	CompleteChargeStationApproval(ctx context.Context, arg CompleteChargeStationApprovalParams) error
@@ -119,6 +121,8 @@ type Querier interface {
 	// The tokens of the group leave it (ON DELETE SET NULL).
 	DeleteTokenGroup(ctx context.Context, id pgtype.UUID) error
 	DeleteUnlockConnectorRequest(ctx context.Context, chargeStationID string) error
+	// Only a CA certificate that the org uploaded is deleted: an intermediate stays.
+	DeleteUploadedTrustAnchor(ctx context.Context, arg DeleteUploadedTrustAnchorParams) (int64, error)
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
@@ -131,6 +135,7 @@ type Querier interface {
 	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
 	// the order of their bytes on every server.
 	FindPrefixTokenGroup(ctx context.Context, arg FindPrefixTokenGroupParams) (TokenGroup, error)
+	GetActivePlatformIssuingCA(ctx context.Context) (PlatformIssuingCa, error)
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
@@ -173,6 +178,7 @@ type Querier interface {
 	GetDisplayMessage(ctx context.Context, arg GetDisplayMessageParams) (DisplayMessage, error)
 	GetFirmwareUpdateRequest(ctx context.Context, chargeStationID string) (FirmwareUpdateRequest, error)
 	GetFirmwareUpdateStatus(ctx context.Context, chargeStationID string) (FirmwareUpdateStatus, error)
+	GetIssuedCertificate(ctx context.Context, arg GetIssuedCertificateParams) (IssuedStationCertificate, error)
 	GetLocalAuthListEntries(ctx context.Context, chargeStationID string) ([]LocalAuthListEntry, error)
 	GetLocalListVersion(ctx context.Context, chargeStationID string) (int32, error)
 	GetLocation(ctx context.Context, id string) (Location, error)
@@ -186,6 +192,11 @@ type Querier interface {
 	GetOcpiParty(ctx context.Context, arg GetOcpiPartyParams) (OcpiParty, error)
 	// Registrations (by token)
 	GetOcpiRegistration(ctx context.Context, token string) (OcpiRegistration, error)
+	GetPlatformIssuingCA(ctx context.Context, id pgtype.UUID) (PlatformIssuingCa, error)
+	// The issuing CA of a new intermediate is read with a lock that a revocation of the CA
+	// waits for: either the revocation is seen here, or it sees the intermediate when it has
+	// been stored.
+	GetPlatformIssuingCAForShare(ctx context.Context, id pgtype.UUID) (PlatformIssuingCa, error)
 	GetPublishFirmwareStatus(ctx context.Context, chargeStationID string) (PublishFirmwareStatus, error)
 	GetRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) (RemoteStartTransactionRequest, error)
 	GetRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) (RemoteStopTransactionRequest, error)
@@ -193,6 +204,7 @@ type Querier interface {
 	GetReservationByConnector(ctx context.Context, arg GetReservationByConnectorParams) (Reservation, error)
 	GetResetRequest(ctx context.Context, chargeStationID string) (ResetRequest, error)
 	GetSessionRule(ctx context.Context, id pgtype.UUID) (SessionRule, error)
+	GetSigningIntermediate(ctx context.Context, orgID pgtype.UUID) (TenantTrustAnchor, error)
 	// The tariff reads return the tariff with its current version.
 	GetTariff(ctx context.Context, id pgtype.UUID) (GetTariffRow, error)
 	GetTariffByOcpiId(ctx context.Context, arg GetTariffByOcpiIdParams) (GetTariffByOcpiIdRow, error)
@@ -209,20 +221,34 @@ type Querier interface {
 	GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup, error)
 	// Transactions are identified by (charge_station_id, id): ids are only unique per station.
 	GetTransaction(ctx context.Context, arg GetTransactionParams) (Transaction, error)
+	GetTrustAnchor(ctx context.Context, arg GetTrustAnchorParams) (TenantTrustAnchor, error)
+	// The issuer of a certificate that is recorded is read with a lock that a revocation of
+	// the anchor waits for: once the revocation is stored, no certificate is recorded under
+	// the anchor any more.
+	GetTrustAnchorByFingerprintForShare(ctx context.Context, arg GetTrustAnchorByFingerprintForShareParams) (TenantTrustAnchor, error)
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
 	GetVariableMonitoring(ctx context.Context, arg GetVariableMonitoringParams) (VariableMonitoring, error)
 	HasSentCommand(ctx context.Context, stationKey string) (bool, error)
 	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
+	InsertIssuedCertificate(ctx context.Context, arg InsertIssuedCertificateParams) (IssuedStationCertificate, error)
 	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
+	// The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
+	// register of the issued charge station certificates. Every query of the anchors and of
+	// the issued certificates of a tenant names the org; the three that do not
+	// (ListTrustAnchorsByIssuingCA, ListSigningIntermediatesExpiringBefore,
+	// ListOrgsWithoutSigningIntermediate) are for the platform, which rotates and revokes the
+	// intermediates of every org.
+	InsertPlatformIssuingCA(ctx context.Context, arg InsertPlatformIssuingCAParams) (PlatformIssuingCa, error)
 	// The insert stores nothing, and returns no row, when the rule has an event with the
 	// dedupe key already. Without a time the event gets the time of the database.
 	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
 	InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (InsertStatusHistoryRow, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
+	InsertTrustAnchor(ctx context.Context, arg InsertTrustAnchorParams) (TenantTrustAnchor, error)
 	// The last change of one timeline before a time.
 	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
@@ -286,6 +312,9 @@ type Querier interface {
 	ListInventoryStations(ctx context.Context, arg ListInventoryStationsParams) ([]ListInventoryStationsRow, error)
 	// The id of a token is {country_code}*{party_id}*{uid} (store.TokenInventoryId).
 	ListInventoryTokens(ctx context.Context, arg ListInventoryTokensParams) ([]ListInventoryTokensRow, error)
+	// The certificates of an org, or of one of its charge stations, the newest first, then by
+	// serial number, the last first.
+	ListIssuedCertificates(ctx context.Context, arg ListIssuedCertificatesParams) ([]IssuedStationCertificate, error)
 	ListLocations(ctx context.Context, arg ListLocationsParams) ([]Location, error)
 	ListLogRequests(ctx context.Context, arg ListLogRequestsParams) ([]LogRequest, error)
 	ListOcpiPartiesForRole(ctx context.Context, role string) ([]OcpiParty, error)
@@ -294,15 +323,26 @@ type Querier interface {
 	// after the transaction with after_station and after_id. A station key is never empty, so
 	// two empty strings give the first page. idx_transactions_open holds these rows in this order.
 	ListOpenTransactions(ctx context.Context, arg ListOpenTransactionsParams) ([]Transaction, error)
+	// The orgs that have platform intermediates and none that signs: the signing one was
+	// revoked and has not been replaced. The first page is told apart because the nil UUID is
+	// the id of an org.
+	ListOrgsWithoutSigningIntermediate(ctx context.Context, arg ListOrgsWithoutSigningIntermediateParams) ([]pgtype.UUID, error)
 	ListOverdueSentCommands(ctx context.Context, arg ListOverdueSentCommandsParams) ([]Command, error)
+	ListPlatformIssuingCAs(ctx context.Context) ([]PlatformIssuingCa, error)
 	ListPublishedOutboxEvents(ctx context.Context, arg ListPublishedOutboxEventsParams) ([]OutboxEvent, error)
 	ListQueuedStationKeys(ctx context.Context, arg ListQueuedStationKeysParams) ([]string, error)
 	ListRemoteStartTransactionRequests(ctx context.Context, arg ListRemoteStartTransactionRequestsParams) ([]RemoteStartTransactionRequest, error)
 	ListRemoteStopTransactionRequests(ctx context.Context, arg ListRemoteStopTransactionRequestsParams) ([]RemoteStopTransactionRequest, error)
+	// The revoked certificates of an org that are still valid at a time: a certificate is
+	// valid up to and including its not_after.
+	ListRevokedCertificates(ctx context.Context, arg ListRevokedCertificatesParams) ([]IssuedStationCertificate, error)
 	// A page of the events of the orgs, the newest first: the page after the event with
 	// after_created and after_id, or the first page.
 	ListSessionRuleEvents(ctx context.Context, arg ListSessionRuleEventsParams) ([]SessionRuleEvent, error)
 	ListSessionRules(ctx context.Context, arg ListSessionRulesParams) ([]SessionRule, error)
+	// The signing intermediates of every org whose validity ends before a time, the one that
+	// ends first first.
+	ListSigningIntermediatesExpiringBefore(ctx context.Context, arg ListSigningIntermediatesExpiringBeforeParams) ([]TenantTrustAnchor, error)
 	// The changes of a station in a period, the newest first, after the cursor when there is
 	// one.
 	ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]ConnectorStatusHistory, error)
@@ -322,6 +362,9 @@ type Querier interface {
 	ListTransactions(ctx context.Context) ([]Transaction, error)
 	// The transactions of a charge station, of the given orgs: no org is every org.
 	ListTransactionsFiltered(ctx context.Context, arg ListTransactionsFilteredParams) ([]Transaction, error)
+	ListTrustAnchors(ctx context.Context, orgID pgtype.UUID) ([]TenantTrustAnchor, error)
+	// The intermediates of every org that an issuing CA signed, by id.
+	ListTrustAnchorsByIssuingCA(ctx context.Context, arg ListTrustAnchorsByIssuingCAParams) ([]TenantTrustAnchor, error)
 	ListVariableMonitoring(ctx context.Context, arg ListVariableMonitoringParams) ([]VariableMonitoring, error)
 	// The default tariff of a location, with the row locked until the transaction ends.
 	LockAssetLocationDefaultTariff(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
@@ -333,6 +376,12 @@ type Querier interface {
 	// its pending stations are counted and created one connection at a time. lock_class is
 	// a constant of the store that names this lock (see LockStationCommands).
 	LockOrgOnboarding(ctx context.Context, arg LockOrgOnboardingParams) error
+	// Taken before the signing intermediate of an org changes, so that two changes of an org
+	// happen one after the other.
+	LockPlatformIntermediates(ctx context.Context, orgID pgtype.UUID) ([]pgtype.UUID, error)
+	// Taken before the active issuing CA changes, so that two changes happen one after the
+	// other. It does not stop the foreign key check of a new intermediate.
+	LockPlatformIssuingCAs(ctx context.Context) ([]pgtype.UUID, error)
 	// Serialises the claims of one station until the transaction ends. The two-key form of
 	// the advisory lock has a key space of its own, apart from the one-key locks (such as
 	// the outbox relay lock); lock_class is a constant of the store that names this lock.
@@ -387,6 +436,10 @@ type Querier interface {
 	RemoveStationEvses(ctx context.Context, stationKey string) error
 	// A deleted tariff takes no new name: no row is changed.
 	RenameTariff(ctx context.Context, arg RenameTariffParams) (int64, error)
+	RevokeIssuedCertificate(ctx context.Context, arg RevokeIssuedCertificateParams) (int64, error)
+	RevokePlatformIssuingCA(ctx context.Context, arg RevokePlatformIssuingCAParams) (int64, error)
+	RevokeTrustAnchor(ctx context.Context, arg RevokeTrustAnchorParams) (int64, error)
+	SetActivePlatformIssuingCA(ctx context.Context, id pgtype.UUID) (int64, error)
 	SetCertificate(ctx context.Context, arg SetCertificateParams) (Certificate, error)
 	// SetChargeStationAuth without an org (NULL) registers a new charge station in the
 	// legacy org and leaves the org of a charge station that is already there as it is.
@@ -408,12 +461,17 @@ type Querier interface {
 	SetLocation(ctx context.Context, arg SetLocationParams) (Location, error)
 	SetOcpiParty(ctx context.Context, arg SetOcpiPartyParams) (OcpiParty, error)
 	SetOcpiRegistration(ctx context.Context, arg SetOcpiRegistrationParams) (OcpiRegistration, error)
+	// SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
+	// that is not registered. SetChargeStationAuth does not name the column, so what is
+	// recorded here stays when the auth details of a charge station are set again.
+	SetOcpp16SecurityExtension(ctx context.Context, arg SetOcpp16SecurityExtensionParams) (int64, error)
 	SetRemoteStartTransactionRequest(ctx context.Context, arg SetRemoteStartTransactionRequestParams) (RemoteStartTransactionRequest, error)
 	SetRemoteStopTransactionRequest(ctx context.Context, arg SetRemoteStopTransactionRequestParams) (RemoteStopTransactionRequest, error)
 	// Reset Request
 	SetResetRequest(ctx context.Context, arg SetResetRequestParams) (ResetRequest, error)
 	// The command that was sent for an event; no row is affected when there is no such event.
 	SetSessionRuleEventCommand(ctx context.Context, arg SetSessionRuleEventCommandParams) (int64, error)
+	SetSigningIntermediate(ctx context.Context, arg SetSigningIntermediateParams) (int64, error)
 	SetStationLocation(ctx context.Context, arg SetStationLocationParams) (int64, error)
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
 	// The tokens of the org with the UID, of every party, go into the group (NULL: into no

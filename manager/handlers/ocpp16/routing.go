@@ -43,7 +43,11 @@ import (
 // orgs at authorization and to the transactions that run; the token group of the idTag
 // of a new transaction is recorded with it either way. statusRecorder (may be nil) stores
 // the statuses that the connectors report, with their history; without one the statuses
-// are stored and their events emitted, and no history is kept.
+// are stored and their events emitted, and no history is kept. commandEnqueuer (may be
+// nil) queues the CertificateSigned command that answers a SignCertificate call of the
+// OCPP 1.6 security extension; without one that call is not routed (the charge station
+// gets NotImplemented) and the charge stations ask for their certificates with the Plug &
+// Charge DataTransfer messages only.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -61,7 +65,8 @@ func NewRouter(emitter transport.Emitter,
 	analyzer *rating.Analyzer,
 	sessionService *sessions.Service,
 	sessionRules *sessionrules.Evaluator,
-	statusRecorder *status.Recorder) transport.MessageHandler {
+	statusRecorder *status.Recorder,
+	commandEnqueuer CommandEnqueuer) transport.MessageHandler {
 
 	standardCallMaker := NewCallMaker(emitter)
 	// a nil evaluator is no checker at all, not a checker that is nil
@@ -83,7 +88,7 @@ func NewRouter(emitter transport.Emitter,
 		Store: engine,
 	}
 
-	return &handlers.Router{
+	router := &handlers.Router{
 		Emitter:     emitter,
 		SchemaFS:    schemaFS,
 		OcppVersion: transport.OcppVersion16,
@@ -193,6 +198,7 @@ func NewRouter(emitter transport.Emitter,
 				Handler: SecurityEventNotificationHandler{
 					Clock:      clk,
 					EventStore: engine,
+					Stations:   engine,
 				},
 			},
 			"DiagnosticsStatusNotification": {
@@ -217,6 +223,7 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp16/SignedFirmwareStatusNotificationResponse.json",
 				Handler: SignedFirmwareStatusNotificationHandler{
 					FirmwareStore: engine,
+					Stations:      engine,
 				},
 			},
 			"LogStatusNotification": {
@@ -227,6 +234,7 @@ func NewRouter(emitter transport.Emitter,
 					Clock:         clk,
 					FirmwareStore: engine,
 					EventStore:    engine,
+					Stations:      engine,
 				},
 			},
 			"DataTransfer": {
@@ -438,6 +446,7 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp16/GetConfigurationResponse.json",
 				Handler: GetConfigurationHandler{
 					SettingsStore: engine,
+					Stations:      engine,
 				},
 			},
 			"RemoteStartTransaction": {
@@ -568,6 +577,24 @@ func NewRouter(emitter transport.Emitter,
 			},
 		},
 	}
+
+	if commandEnqueuer != nil {
+		// the native SignCertificate call of the security extension: its certificate goes
+		// back in a CertificateSigned command, so it needs the command queue
+		router.CallRoutes["SignCertificate"] = handlers.CallRoute{
+			NewRequest:     func() ocpp.Request { return new(ocpp16.SignCertificateJson) },
+			RequestSchema:  "ocpp16/SignCertificate.json",
+			ResponseSchema: "ocpp16/SignCertificateResponse.json",
+			Handler: SignCertificateHandler{
+				Provider:    chargeStationCertProvider,
+				Commands:    commandEnqueuer,
+				Stations:    engine,
+				OrgResolver: orgResolver,
+			},
+		}
+	}
+
+	return router
 }
 
 func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
@@ -599,6 +626,8 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp16.DeleteCertificateJson{}):          "DeleteCertificate",
 			reflect.TypeOf(&ocpp16.GetInstalledCertificateIdsJson{}): "GetInstalledCertificateIds",
 			reflect.TypeOf(&ocpp16.GetLogJson{}):                     "GetLog",
+			reflect.TypeOf(&ocpp16.CertificateSignedJson{}):          "CertificateSigned",
+			reflect.TypeOf(&ocpp16.InstallCertificateJson{}):         "InstallCertificate",
 		},
 	}
 }

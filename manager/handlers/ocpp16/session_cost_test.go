@@ -553,7 +553,7 @@ func TestNewRouterGivesTheSessionServiceToTheHandlers(t *testing.T) {
 	service := &sessions.Service{Transactions: engine}
 
 	router, ok := handlers.NewRouter(&FakeEmitter{}, clockAt(t, "2026-11-28T10:00:00Z"), engine, events.NopEmitter{},
-		&tenancy.Resolver{Stations: engine}, nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, service, nil, nil).(*msghandlers.Router)
+		&tenancy.Resolver{Stations: engine}, nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, service, nil, nil, nil).(*msghandlers.Router)
 	require.True(t, ok)
 
 	stop, ok := router.CallRoutes["StopTransaction"].Handler.(handlers.StopTransactionHandler)

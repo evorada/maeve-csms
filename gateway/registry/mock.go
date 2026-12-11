@@ -9,10 +9,12 @@ import (
 )
 
 // MockRegistry is a registry for tests. ChargeStations is keyed by the normalized
-// host + "/" + client id: use Add to fill it. Make it with NewMockRegistry.
+// host + "/" + client id: use Add to fill it. Trust is keyed by org id; an org that is not
+// in it has no trust (nil). Make it with NewMockRegistry.
 type MockRegistry struct {
 	ChargeStations map[string]*ChargeStation
 	Certificates   map[string]*x509.Certificate
+	Trust          map[string]*TenantTrust
 
 	onboarding *mockOnboarding
 }
@@ -32,6 +34,7 @@ func NewMockRegistry() *MockRegistry {
 	return &MockRegistry{
 		ChargeStations: make(map[string]*ChargeStation),
 		Certificates:   make(map[string]*x509.Certificate),
+		Trust:          make(map[string]*TenantTrust),
 		onboarding:     &mockOnboarding{},
 	}
 }
@@ -54,6 +57,10 @@ func (m MockRegistry) LookupChargeStation(_ context.Context, host, clientId stri
 
 func (m MockRegistry) LookupCertificate(_ context.Context, certHash string) (*x509.Certificate, error) {
 	return m.Certificates[certHash], nil
+}
+
+func (m MockRegistry) LookupTrust(_ context.Context, orgId string) (*TenantTrust, error) {
+	return m.Trust[orgId], nil
 }
 
 func mockKey(host, clientId string) string {

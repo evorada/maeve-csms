@@ -66,6 +66,16 @@ func (r *countingRegistry) LookupCertificate(ctx context.Context, certHash strin
 	return r.MockRegistry.LookupCertificate(ctx, certHash)
 }
 
+func (r *countingRegistry) LookupTrust(ctx context.Context, orgId string) (*TenantTrust, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookups = append(r.lookups, "trust/"+orgId)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.MockRegistry.LookupTrust(ctx, orgId)
+}
+
 func (r *countingRegistry) setError(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -377,6 +387,199 @@ func TestCachingRegistryIsSafeForConcurrentUse(t *testing.T) {
 				cs, err := reg.LookupChargeStation(ctx, host, "CP001")
 				assert.NoError(t, err)
 				assert.Equal(t, host == "a.example", cs != nil)
+				if j%50 == 0 {
+					clock.Advance(time.Second)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestCachingRegistryKeepsTheTrustOfAnOrgForTheTrustTTL(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	ca := newTestCA(t, "CA")
+	fingerprint := CertificateFingerprint(ca)
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{ca}, nil)
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = time.Minute
+
+	first, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	require.Same(t, inner.Trust["org-a"], first)
+	assert.Equal(t, 1, inner.count())
+
+	// a certificate is revoked: not seen until the time of the trust is over
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{ca}, []RevokedCertificate{{IssuerFingerprint: fingerprint, SerialNumber: "1f"}})
+
+	// longer than the answers about charge stations are kept
+	clock.Advance(time.Minute - time.Nanosecond)
+	kept, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	assert.Same(t, first, kept, "every connection of the org shares the trust that is kept")
+	assert.False(t, kept.IsRevoked(fingerprint, "1f"))
+	assert.Equal(t, 1, inner.count())
+
+	clock.Advance(time.Nanosecond)
+	fresh, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	assert.True(t, fresh.IsRevoked(fingerprint, "1f"), "a revocation is seen after the trust TTL at the latest")
+	assert.Equal(t, 2, inner.count())
+}
+
+func TestCachingRegistryKeepsTheTrustByOrg(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{newTestCA(t, "CA of A")}, nil)
+	inner.Trust["org-b"] = NewTenantTrust("org-b", []*x509.Certificate{newTestCA(t, "CA of B")}, nil)
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = time.Minute
+
+	for i := 0; i < 2; i++ {
+		for _, orgId := range []string{"org-a", "org-b"} {
+			trust, err := reg.LookupTrust(ctx, orgId)
+			require.NoError(t, err)
+			assert.Same(t, inner.Trust[orgId], trust)
+			assert.Equal(t, orgId, trust.OrgId())
+		}
+	}
+	assert.Equal(t, []string{"trust/org-a", "trust/org-b"}, inner.lookups)
+
+	// an org id in another case is another org for the cache: it asks, and never answers
+	// with the trust of the org that it keeps
+	trust, err := reg.LookupTrust(ctx, "ORG-A")
+	require.NoError(t, err)
+	assert.Nil(t, trust)
+	assert.Equal(t, 3, inner.count())
+}
+
+// "No trust" is an answer of the manager too: it is kept like a trust.
+func TestCachingRegistryKeepsTheAnswerThatAnOrgHasNoTrust(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = time.Minute
+
+	for i := 0; i < 3; i++ {
+		trust, err := reg.LookupTrust(ctx, "org-a")
+		require.NoError(t, err)
+		assert.Nil(t, trust)
+	}
+	assert.Equal(t, 1, inner.count())
+
+	// the org gets an anchor: seen when the time of the answer is over
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{newTestCA(t, "CA")}, nil)
+	clock.Advance(time.Minute)
+	trust, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	assert.True(t, trust.HasAnchors())
+	assert.Equal(t, 2, inner.count())
+}
+
+// A lookup that fails is not kept, and a trust whose time is over is never used in its
+// place: without the trust of the org no certificate is accepted.
+func TestCachingRegistryDoesNotKeepTrustErrors(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{newTestCA(t, "CA")}, nil)
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = time.Minute
+
+	failure := errors.New("the manager does not answer")
+	inner.setError(failure)
+	for i := 0; i < 2; i++ {
+		trust, err := reg.LookupTrust(ctx, "org-a")
+		assert.ErrorIs(t, err, failure)
+		assert.Nil(t, trust)
+	}
+	assert.Equal(t, 2, inner.count(), "every lookup asks again")
+
+	inner.setError(nil)
+	trust, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	require.NotNil(t, trust)
+	assert.Equal(t, 3, inner.count())
+
+	// the manager fails again: the trust is used until its time is over, and not after
+	inner.setError(failure)
+	clock.Advance(time.Minute - time.Nanosecond)
+	kept, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	assert.Same(t, trust, kept)
+	assert.Equal(t, 3, inner.count())
+
+	clock.Advance(time.Nanosecond)
+	stale, err := reg.LookupTrust(ctx, "org-a")
+	assert.ErrorIs(t, err, failure)
+	assert.Nil(t, stale)
+	assert.Equal(t, 4, inner.count())
+}
+
+func TestCachingRegistryWithoutATrustTTLAlwaysAsksForTheTrust(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{newTestCA(t, "CA")}, nil)
+	// the TTLs of the charge stations do not keep a trust
+	reg := newCachingRegistry(inner, clock)
+
+	for i := 0; i < 3; i++ {
+		trust, err := reg.LookupTrust(ctx, "org-a")
+		require.NoError(t, err)
+		assert.Same(t, inner.Trust["org-a"], trust)
+	}
+	assert.Equal(t, 3, inner.count())
+	assert.Empty(t, reg.trust)
+}
+
+func TestCachingRegistryDropsATrustWhoseTimeIsOver(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = time.Minute
+
+	for _, orgId := range []string{"org-a", "org-b", "org-c"} {
+		_, err := reg.LookupTrust(ctx, orgId)
+		require.NoError(t, err)
+	}
+	assert.Len(t, reg.trust, 3)
+
+	// the lookup of one org drops what is kept for orgs that nobody asks for any more
+	clock.Advance(2 * time.Minute)
+	_, err := reg.LookupTrust(ctx, "org-a")
+	require.NoError(t, err)
+	assert.Len(t, reg.trust, 1)
+	assert.Contains(t, reg.trust, "org-a")
+}
+
+func TestCachingRegistryTrustIsSafeForConcurrentUse(t *testing.T) {
+	ctx := context.Background()
+	clock := newFakeClock()
+	inner := newCountingRegistry()
+	ca := newTestCA(t, "CA")
+	inner.Trust["org-a"] = NewTenantTrust("org-a", []*x509.Certificate{ca}, []RevokedCertificate{{IssuerFingerprint: CertificateFingerprint(ca), SerialNumber: "1"}})
+	reg := newCachingRegistry(inner, clock)
+	reg.TrustTTL = 5 * time.Second
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			orgs := []string{"org-a", "org-b", "org-c"}
+			for j := 0; j < 200; j++ {
+				orgId := orgs[(i+j)%len(orgs)]
+				trust, err := reg.LookupTrust(ctx, orgId)
+				assert.NoError(t, err)
+				assert.Equal(t, orgId == "org-a", trust.HasAnchors())
+				assert.Equal(t, orgId == "org-a", trust.IsRevoked(CertificateFingerprint(ca), "1"))
+				_ = trust.Roots()
 				if j%50 == 0 {
 					clock.Advance(time.Second)
 				}

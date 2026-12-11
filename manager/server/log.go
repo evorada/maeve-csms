@@ -17,12 +17,18 @@ type logEntry struct {
 	// principal is the caller that the request was authenticated as, nil when it was
 	// not authenticated. It is set by logPrincipal, after the entry was created.
 	principal *tenancy.Principal
+	// clientIdentity is the identity of the client certificate that the request was let
+	// through with, "" for none. It is set by RequireClientIdentity.
+	clientIdentity string
 }
 
 func (l *logEntry) Write(status, bytes int, header http.Header, elapsed time.Duration, extra interface{}) {
 	attrs := []any{slog.String("remote_addr", l.remoteAddr), slog.Int("status", status), slog.Int("bytes", bytes), slog.Duration("duration", elapsed)}
 	if p := l.principal; p != nil {
 		attrs = append(attrs, slog.String("sub", p.Subject), slog.String("act", p.Actor), slog.String("org", p.OrgId), slog.String("jti", p.Jti))
+	}
+	if l.clientIdentity != "" {
+		attrs = append(attrs, slog.String("client_identity", l.clientIdentity))
 	}
 	slog.Info(fmt.Sprintf("%s %s", l.method, l.path), attrs...)
 }

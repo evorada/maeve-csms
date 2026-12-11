@@ -217,6 +217,26 @@ func TestResolveStationInMultiMode(t *testing.T) {
 	})
 }
 
+// StationIdFromKey gives back the id that ResolveStation made the station key of.
+func TestStationIdFromKey(t *testing.T) {
+	ctx := context.Background()
+	multi, _, _, _ := newMultiResolver(t)
+	single := &tenancy.Resolver{Mode: tenancy.ModeSingle, DefaultOrgId: defaultOrg}
+
+	for _, stationId := range []string{"CP001", "cp.001", "bbbb.CP001", "a.b.c"} {
+		res, err := multi.ResolveStation(ctx, "a.example", stationId)
+		require.NoError(t, err)
+		assert.Equal(t, stationId, multi.StationIdFromKey(res.StationKey), "multi mode, %s", stationId)
+
+		res, err = single.ResolveStation(ctx, "a.example", stationId)
+		require.NoError(t, err)
+		assert.Equal(t, stationId, single.StationIdFromKey(res.StationKey), "single mode, %s", stationId)
+	}
+	// a key without an org key is the id in both modes
+	assert.Equal(t, "CP001", multi.StationIdFromKey("CP001"))
+	assert.Equal(t, "aaaa.CP001", single.StationIdFromKey("aaaa.CP001"), "single mode never cuts an org key")
+}
+
 func TestResolveStationWithUnknownHost(t *testing.T) {
 	resolver, tenants, _, _ := newMultiResolver(t)
 

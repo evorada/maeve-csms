@@ -197,6 +197,18 @@ func (r *Resolver) OrgIdForStation(ctx context.Context, chargeStationId string) 
 	return r.defaultOrgId(), nil
 }
 
+// StationIdFromKey returns the id that a charge station presents (the id of the URL it
+// connects to, without an org key) for its station key: the inverse of ResolveStation. In
+// multi mode the key is "{org key}.{station id}" and the id is the part after the first
+// "."; in single mode the key is the id, also when the id has a ".".
+func (r *Resolver) StationIdFromKey(stationKey string) string {
+	if !r.multi() {
+		return stationKey
+	}
+	_, stationId, _ := SplitStationKey(stationKey)
+	return stationId
+}
+
 // StationOrgId returns the org in the auth details of a charge station, or fallback
 // when the station is not known (nil) or has no org. The legacy org counts as no org.
 func StationOrgId(auth *store.ChargeStationAuth, fallback string) string {

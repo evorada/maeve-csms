@@ -22,7 +22,13 @@
 // generator cdr.created, in the transaction that stores the CDR, and cdr.corrected, in
 // the transaction that stores the CDRs of a correction. The session rules emit
 // session.rule_triggered, in the transaction that records the trigger of a rule, in the
-// org of the rule; its resource is the rule.
+// org of the rule; its resource is the rule. The station PKI emits
+// pki.intermediate_rotated, in the transaction that stores a new signing intermediate of
+// the CA of an org; its resource is the intermediate as a trust anchor of the org. It
+// emits pki.certificate_issued in the transaction that records a certificate that the CA
+// of an org signed for a charge station, and the API pki.certificate_revoked in the
+// transaction that records its revocation; their resource is the certificate, by its
+// serial number.
 //
 // # The envelope
 //

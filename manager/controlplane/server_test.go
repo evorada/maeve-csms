@@ -236,6 +236,7 @@ func TestManifest(t *testing.T) {
 	assert.NotContains(t, manifest.Permissions, tenancy.PermTenantManage)
 	assert.Contains(t, manifest.Permissions, tenancy.PermStationWrite)
 	assert.Contains(t, manifest.Permissions, "cpms.cdr.write")
+	assert.Contains(t, manifest.Permissions, "cpms.pki.manage")
 	// the types of the domain events with the product, as the type of their CloudEvents
 	assert.JSONEq(t, `[
 		"cpms.station.registered",
@@ -257,7 +258,10 @@ func TestManifest(t *testing.T) {
 		"cpms.cdr.created",
 		"cpms.cdr.corrected",
 		"cpms.tariff.updated",
-		"cpms.session.rule_triggered"
+		"cpms.session.rule_triggered",
+		"cpms.pki.intermediate_rotated",
+		"cpms.pki.certificate_issued",
+		"cpms.pki.certificate_revoked"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))

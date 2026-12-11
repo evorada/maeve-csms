@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"go.mozilla.org/pkcs7"
 	"go.opentelemetry.io/otel/codes"
@@ -358,41 +359,13 @@ func readSigningCertificate(ctx context.Context, certificateSource LocalSource) 
 	return certificate, nil
 }
 
+// readPrivateKey returns the first private key of the PEM text of the source.
 func readPrivateKey(ctx context.Context, privateKeySource LocalSource) (crypto.PrivateKey, error) {
 	pemPrivateKey, err := privateKeySource.GetData(ctx)
 	if err != nil {
-		return "", fmt.Errorf("reading private key: %v", err)
+		return nil, fmt.Errorf("reading private key: %v", err)
 	}
-
-	var privateKey crypto.PrivateKey
-	block, r := pem.Decode([]byte(pemPrivateKey))
-	for privateKey == nil && block != nil {
-		if block.Type == "PRIVATE KEY" {
-			privateKey, err = x509.ParsePKCS8PrivateKey(block.Bytes)
-			if err != nil {
-				return "", fmt.Errorf("cannot parse private key: %v", err)
-			}
-		}
-		if block.Type == "RSA PRIVATE KEY" {
-			privateKey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-			if err != nil {
-				return "", fmt.Errorf("cannot parse rsa private key: %v", err)
-			}
-		}
-		if block.Type == "EC PRIVATE KEY" {
-			privateKey, err = x509.ParseECPrivateKey(block.Bytes)
-			if err != nil {
-				return "", fmt.Errorf("cannot parse ec private key: %v", err)
-			}
-		}
-		block, r = pem.Decode(r)
-	}
-
-	if privateKey == nil {
-		return "", fmt.Errorf("no private key")
-	}
-
-	return privateKey, nil
+	return pki.ParsePrivateKeyPEM(pemPrivateKey)
 }
 
 func readCsr(pemEncodedCSR string) (*x509.CertificateRequest, error) {

@@ -13,6 +13,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // GetInstalledCertificates asks the charge station which certificates it has installed.
@@ -83,6 +84,19 @@ func ocpp16CertificateUse(certificateType *GetInstalledCertificatesParamsCertifi
 	}
 }
 
+// InstallChargeStationCertificates keeps the certificates with the charge station, where
+// the certificate sync finds what is not yet installed and sends it: to an OCPP 1.6
+// charge station in Plug & Charge DataTransfer messages.
+//
+// An OCPP 1.6 charge station that speaks the security extension (see
+// nativeCertificateMessages) gets its root certificates of the central system and of the
+// manufacturer in InstallCertificate messages instead: one command for each, on behalf of
+// the caller with the permission of the operation, and the answer is the commands (202).
+// Such a certificate is not kept with the charge station, or the sync would send it
+// again in a DataTransfer message. Only what the sync would send is queued: a
+// certificate that the caller gives as installed (Accepted) is kept as before, and so is
+// every certificate of another type. Every certificate is checked before anything is
+// kept or queued.
 func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(ChargeStationInstallCertificates)
 	if err := render.Bind(r, req); err != nil {
@@ -90,8 +104,14 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 		return
 	}
 
+	native, ok := s.nativeCertificateMessages(w, r, csId)
+	if !ok {
+		return
+	}
+
 	var certs []*store.ChargeStationInstallCertificate
-	for _, cert := range req.Certificates {
+	var installs []*ocpp16.InstallCertificateJson
+	for i, cert := range req.Certificates {
 		certId, err := handlers.GetCertificateId(cert.Certificate)
 		if err != nil {
 			_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("invalid certificate: %w", err)))
@@ -103,6 +123,18 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 			status = store.CertificateInstallationStatus(*cert.Status)
 		}
 
+		if native && status != store.CertificateInstallationAccepted {
+			if certificateUse, ok := ocpp16RootCertificateUse(cert.Type); ok {
+				install := &ocpp16.InstallCertificateJson{CertificateType: certificateUse, Certificate: cert.Certificate}
+				if err := s.checkCommandPayload(transport.OcppVersion16, "InstallCertificate", install); err != nil {
+					renderEnqueueError(w, r, fmt.Errorf("certificate %d: %w", i+1, err))
+					return
+				}
+				installs = append(installs, install)
+				continue
+			}
+		}
+
 		certs = append(certs, &store.ChargeStationInstallCertificate{
 			CertificateType:               store.CertificateType(cert.Type),
 			CertificateId:                 certId,
@@ -111,13 +143,49 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 		})
 	}
 
-	err := s.store.UpdateChargeStationInstallCertificates(r.Context(), csId, &store.ChargeStationInstallCertificates{
-		ChargeStationId: csId,
-		Certificates:    certs,
-	})
-	if err != nil {
-		_ = render.Render(w, r, ErrInternalError(err))
+	if len(certs) > 0 || len(installs) == 0 {
+		err := s.store.UpdateChargeStationInstallCertificates(r.Context(), csId, &store.ChargeStationInstallCertificates{
+			ChargeStationId: csId,
+			Certificates:    certs,
+		})
+		if err != nil {
+			_ = render.Render(w, r, ErrInternalError(err))
+			return
+		}
+	}
+	if len(installs) == 0 {
 		return
+	}
+
+	resp := InstallCertificateCommands{Commands: make([]Command, 0, len(installs))}
+	for _, install := range installs {
+		cmd := s.enqueueWithPermission(w, r, csId, tenancy.PermStationWrite, "InstallCertificate", install)
+		if cmd == nil {
+			return
+		}
+		queued, err := s.apiCommand(cmd)
+		if err != nil {
+			renderCommandStoreError(w, r, "answering with a command", err)
+			return
+		}
+		resp.Commands = append(resp.Commands, queued)
+	}
+
+	render.Status(r, http.StatusAccepted)
+	render.JSON(w, r, resp)
+}
+
+// ocpp16RootCertificateUse is the OCPP 1.6 name of a type of certificate that an
+// InstallCertificate message of the security extension installs: the root certificates of
+// the central system and of the manufacturer. OCPP 1.6 installs no other type with it.
+func ocpp16RootCertificateUse(certificateType ChargeStationInstallCertificatesCertificatesType) (ocpp16.CertificateUseEnumType, bool) {
+	switch certificateType {
+	case CSMS:
+		return ocpp16.CertificateUseEnumTypeCentralSystemRootCertificate, true
+	case MF:
+		return ocpp16.CertificateUseEnumTypeManufacturerRootCertificate, true
+	default:
+		return "", false
 	}
 }
 

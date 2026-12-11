@@ -136,6 +136,10 @@ config/certificates/*.key
 config/certificates/*.csr
 # Generated per-run certs (CSMS server cert)
 config/certificates/csms.pem
+# Generated local certs of the internal listener of the manager (make internal-certs)
+config/certificates/internal-ca.pem
+config/certificates/manager-internal.pem
+config/certificates/gateway-client.pem
 # Test CA certs are committed for CI reliability
 # (Hubject QA PKI certs - not secrets)
 # To refresh: cd config/certificates && make clean && make

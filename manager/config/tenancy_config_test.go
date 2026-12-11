@@ -5,6 +5,8 @@ package config
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	clone "github.com/huandu/go-clone/generic"
@@ -88,4 +90,52 @@ func TestMultiTenantExampleConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, exists)
 	assert.Equal(t, orgIds[0], orgId)
+}
+
+// The example for manual runs with two tenants keeps internal TLS commented out, so that
+// it starts in development without certificates; its section works once it is
+// uncommented, with the files and the identity that "make internal-certs" in
+// config/certificates makes.
+func TestMultiTenantExampleConfigInternalTLS(t *testing.T) {
+	const example = "../../config/manager/config-multitenant.toml"
+	cfg := clone.Clone(&DefaultConfig)
+	require.NoError(t, cfg.LoadFromFile(example))
+	assert.Nil(t, cfg.Api.InternalTLS)
+
+	data, err := os.ReadFile(example)
+	require.NoError(t, err)
+	var uncommented []string
+	inSection := false
+	for _, line := range strings.Split(string(data), "\n") {
+		switch {
+		case line == "# [api.internal_tls]":
+			inSection = true
+			line = strings.TrimPrefix(line, "# ")
+		case inSection && strings.HasPrefix(line, "# ") && strings.Contains(line, " = "):
+			line = strings.TrimPrefix(line, "# ")
+		default:
+			inSection = false
+		}
+		uncommented = append(uncommented, line)
+	}
+
+	cfg = clone.Clone(&DefaultConfig)
+	require.NoError(t, cfg.Load(strings.NewReader(strings.Join(uncommented, "\n"))))
+	require.NoError(t, cfg.Validate())
+	t.Setenv("ENVIRONMENT", "")
+	settings, err := parseInternalTLSConfig(cfg.Api.InternalTLS, tenancy.Mode(cfg.Tenancy.Mode))
+	require.NoError(t, err)
+	assert.Equal(t, &InternalTLSSettings{
+		CertFile:           "/certificates/manager-internal.pem",
+		KeyFile:            "/certificates/manager-internal.key",
+		ClientCAFiles:      []string{"/certificates/internal-ca.pem"},
+		GatewayClientNames: []string{"spiffe://maeve.local/gateway"},
+	}, settings)
+
+	makefile, err := os.ReadFile("../../config/certificates/Makefile")
+	require.NoError(t, err)
+	assert.Contains(t, string(makefile), "INTERNAL_GATEWAY_ID := spiffe://maeve.local/gateway\n")
+	for _, file := range []string{"internal-ca.pem", "manager-internal.pem", "gateway-client.pem"} {
+		assert.Contains(t, string(makefile), "\n"+file+":", file)
+	}
 }

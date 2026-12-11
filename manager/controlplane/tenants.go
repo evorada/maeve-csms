@@ -84,7 +84,29 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 		s.storeError(w, "put tenant", id, err)
 		return
 	}
-	s.writeTenantState(w, r, id)
+	if stored := s.writeTenantState(w, r, id); stored != nil {
+		s.requestTenantCA(stored)
+	}
+}
+
+// requestTenantCA asks for the CA of a tenant whose config registers its charge stations
+// with certificates by default, so that the CA is there when the first of them asks for
+// its certificate. The request of the platform is answered already, and whatever becomes
+// of the CA changes nothing about it. The config that decides is the stored one: a
+// document that was older than the stored one was not stored. The status of the tenant
+// is not looked at.
+func (s *Server) requestTenantCA(tenant *store.Tenant) {
+	if s.TenantCAs == nil {
+		return
+	}
+	cfg, err := tenancy.ParseConfig(tenant.Config)
+	if err != nil {
+		// a stored config that cannot be read asks for nothing
+		return
+	}
+	if cfg.SecurityProfile() == store.TLSWithClientSideCertificates {
+		s.TenantCAs.RequestTenantCA(tenant.OrgId)
+	}
 }
 
 // SuspendTenant stops the tenant from changing its data through the API. It does not
@@ -172,15 +194,17 @@ func (s *Server) invalidate(orgId string) {
 	}
 }
 
-func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId string) {
+// writeTenantState answers with the state of the tenant as it is stored, and returns the
+// tenant. It returns nil when it answered with an error instead.
+func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId string) *store.Tenant {
 	tenant, err := s.Tenants.GetTenant(r.Context(), orgId)
 	if err != nil {
 		s.storeError(w, "get tenant", orgId, err)
-		return
+		return nil
 	}
 	if tenant == nil {
 		writeError(w, http.StatusNotFound, codeTenantNotFound)
-		return
+		return nil
 	}
 	writeJSON(w, http.StatusOK, TenantState{
 		OrgId:               tenant.OrgId,
@@ -189,6 +213,7 @@ func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId 
 		ConfigVersion:       tenant.ConfigVersion,
 		UpdatedAt:           tenant.UpdatedAt,
 	})
+	return tenant
 }
 
 // storeError answers a request that the tenant store refused or failed. What the store

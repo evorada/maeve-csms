@@ -223,3 +223,80 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /cs/{csId}/ocpp16-security-extension:
+    put:
+      summary: Record whether a charge station speaks the OCPP 1.6 security extension
+      description: |
+        Records whether the charge station speaks the certificate messages of the
+        security extension of OCPP 1.6 (the "Improved security for OCPP 1.6-J" white
+        paper): `SignCertificate`, `CertificateSigned`, `InstallCertificate` and
+        `ExtendedTriggerMessage`. The manager sends these messages to an OCPP 1.6 charge
+        station only when the record is `true`; otherwise it sends the Plug & Charge
+        `DataTransfer` messages, as it does when nothing is recorded (`null`).
+
+        The manager records `true` by itself when nothing is recorded and the charge
+        station sends a message of the extension (`SignCertificate`,
+        `SecurityEventNotification`, `SignedFirmwareStatusNotification`,
+        `LogStatusNotification`) or reports one of its configuration keys
+        (`CertificateStoreMaxLength`, `CertificateSignedMaxChainSize`). It never changes a
+        record that says `true` or `false`: `false` switches the messages off for a charge
+        station that does not handle them well, and `null` lets the manager find out
+        again. A `SignCertificate` call of the charge station is answered whatever is
+        recorded.
+
+        The record is read as `ocpp16SecurityExtension` of `GET /cs/{csId}/status`.
+      operationId: setOcpp16SecurityExtension
+      x-permission: cpms.station.write
+      parameters:
+      - name: csId
+        in: path
+        description: The charge station identifier
+        required: true
+        schema:
+          type: string
+          maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/Ocpp16SecurityExtension'
+      responses:
+        '204':
+          description: Recorded
+        '400':
+          description: The body cannot be read or breaks its schema
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not record the security extension of a charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

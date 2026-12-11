@@ -112,6 +112,13 @@ type Store struct {
 	statusHistorySeq int64
 	// the rows of the presence ledger by their key
 	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
+	// the station PKI: the issuing CAs and the trust anchors (of every org) by the
+	// canonical text of their id, the issued certificates by org and serial number, and
+	// the lock of the CA of each org (see WithTenantCALock)
+	issuingCAs         map[string]*store.PlatformIssuingCA
+	trustAnchors       map[string]*store.TrustAnchor
+	issuedCertificates map[issuedCertificateKey]*store.IssuedCertificate
+	tenantCALocks      map[string]chan struct{}
 }
 
 // Option configures a Store.
@@ -195,6 +202,10 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
 		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
 		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
+		issuingCAs:                       make(map[string]*store.PlatformIssuingCA),
+		trustAnchors:                     make(map[string]*store.TrustAnchor),
+		issuedCertificates:               make(map[issuedCertificateKey]*store.IssuedCertificate),
+		tenantCALocks:                    make(map[string]chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -304,16 +315,39 @@ func (s *Store) ListFirmwareUpdateRequests(_ context.Context, pageSize int, prev
 func (s *Store) SetChargeStationAuth(_ context.Context, chargeStationId string, auth *store.ChargeStationAuth) error {
 	s.Lock()
 	defer s.Unlock()
-	if auth.OrgId == "" {
-		// setting the auth details without an org keeps the org of the charge station
-		if current := s.chargeStationAuth[chargeStationId]; current != nil && current.OrgId != "" {
-			withOrg := *auth
-			withOrg.OrgId = current.OrgId
-			auth = &withOrg
+	// what is stored is a copy: the auth details of the caller are not changed, and what
+	// the caller does with them later does not change what is stored
+	stored := *auth
+	// what is recorded about the OCPP 1.6 security extension of the charge station is
+	// kept: the auth details never set it
+	stored.Ocpp16SecurityExtension = nil
+	if current := s.chargeStationAuth[chargeStationId]; current != nil {
+		stored.Ocpp16SecurityExtension = clonePtr(current.Ocpp16SecurityExtension)
+		if stored.OrgId == "" {
+			// setting the auth details without an org keeps the org of the charge station
+			stored.OrgId = current.OrgId
 		}
 	}
-	s.chargeStationAuth[chargeStationId] = auth
+	s.chargeStationAuth[chargeStationId] = &stored
 	s.registerChargeStation(chargeStationId)
+	return nil
+}
+
+// SetOcpp16SecurityExtension records whether the charge station speaks the certificate
+// messages of the OCPP 1.6 security extension (nil: not known). A charge station that is
+// not registered is store.ErrNotFound: nothing is created for it.
+func (s *Store) SetOcpp16SecurityExtension(_ context.Context, chargeStationId string, supported *bool) error {
+	s.Lock()
+	defer s.Unlock()
+	current := s.chargeStationAuth[chargeStationId]
+	if current == nil {
+		return fmt.Errorf("charge station %s: %w", chargeStationId, store.ErrNotFound)
+	}
+	// the auth details are handed out as they are stored, so they are replaced, not
+	// changed
+	updated := *current
+	updated.Ocpp16SecurityExtension = clonePtr(supported)
+	s.chargeStationAuth[chargeStationId] = &updated
 	return nil
 }
 

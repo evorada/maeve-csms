@@ -144,6 +144,12 @@ This operation does not require authentication
 
 *Install certificates on the charge station*
 
+For an OCPP 1.6 charge station that speaks the security extension of OCPP 1.6, the root
+certificates of the central system (`CSMS`) and of the manufacturer (`MF`) are queued as
+`InstallCertificate` commands and the answer is 202 with the commands; every other
+certificate is kept with the charge station and sent later, as for every other charge
+station. See `api-spec.yaml` for the full description.
+
 > Body parameter
 
 ```json
@@ -181,6 +187,7 @@ This operation does not require authentication
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|OK|None|
+|202|[Accepted](https://tools.ietf.org/html/rfc7231#section-6.3.3)|The root certificates are queued as `InstallCertificate` commands (`{"commands": [...]}`)|None|
 |default|Default|Unexpected error|[Status](#schemastatus)|
 
 <aside class="success">
@@ -233,6 +240,10 @@ This operation does not require authentication
 <a id="opIdtriggerChargeStation"></a>
 
 `POST /cs/{csId}/trigger`
+
+For an OCPP 1.6 charge station that speaks the security extension of OCPP 1.6, the
+trigger `SignChargingStationCertificate` is sent as an `ExtendedTriggerMessage` for
+`SignChargePointCertificate`. See `api-spec.yaml` for the full description.
 
 > Body parameter
 

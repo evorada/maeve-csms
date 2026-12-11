@@ -24,7 +24,11 @@ may be reachable from outside. The internal listener (`[api] internal_addr`, por
 must only be reachable from inside the deployment: it serves the lookups of the gateway
 (`/_internal/v1`, see the [internal API](../manager/internalapi/README.md)), the health
 check (`/health`), the Prometheus metrics (`/metrics`) and the OpenAPI document of the
-administration API (`/api/openapi.json`), all without authentication. It also serves the
+administration API (`/api/openapi.json`). With `[api.internal_tls]` the listener speaks
+TLS and the lookups of the gateway need its client certificate (see
+[internal TLS](#internal-tls-between-the-gateway-and-the-manager)), which multi-tenant
+mode requires; the health check, the metrics and the OpenAPI document never need
+authentication. It also serves the
 control plane (`/_control/v1`, specified in
 [`controlplane-spec.yaml`](../manager/controlplane/controlplane-spec.yaml)), through
 which the platform creates, updates, suspends and resumes tenants, reads the domain
@@ -92,3 +96,282 @@ The outgoing message flow (for MQTT) is:
 ├─ [call maker](../manager/handlers/call_maker.go)    Encodes the message
 │  ├─ [emitter](../manager/transport/mqtt/emitter.go) Emits the message to the gateway
 ```
+
+## Internal TLS between the gateway and the manager
+
+The lookups of the gateway on the internal listener (`/_internal/v1`) give the password
+hashes, the trust anchors and the revoked certificates of the charge stations of every
+tenant. With `[api.internal_tls]` (see
+[the configuration](../manager/config/README.md#internal-tls)) the manager answers them
+only over mutually authenticated TLS:
+
+* The internal listener speaks TLS 1.2 or newer with the server certificate of
+  `cert_file` and `key_file`.
+* It asks every client for a certificate and verifies one that is given against the CAs
+  of `client_ca_files`. A client without a certificate still gets the health check
+  (`/health`), the metrics (`/metrics`), the OpenAPI document and, with a token of the
+  platform, the control plane (`/_control/v1`): probes, the metrics scraper and the
+  platform need no client certificate. A certificate that does not chain to these CAs
+  fails the TLS handshake.
+* Every path below `/_internal/v1` needs a verified client certificate whose identity is
+  one of `gateway_client_names`: one of its URI SANs (e.g.
+  `spiffe://example.org/maeve-gateway`), one of its DNS SANs or its common name, compared
+  exactly. Anything else is answered with `403`
+  `{"status":"Forbidden","error":"client certificate required"}`, and logged with the
+  reason and the identity that the certificate claims. The identity that was let through
+  is logged with the request and set as the attribute `client.identity` of the span of
+  the request (the listener starts no spans of its own yet); nothing else of a
+  certificate is logged.
+* The gateway calls the manager at an `https://` address with its client certificate
+  (`--manager-client-cert`, `--manager-client-key`) and checks the certificate of the
+  manager against `--manager-ca-cert`, see [the gateway](gateway.md#calls-to-the-manager).
+
+`[tenancy] mode = "multi"` does not start without `[api.internal_tls]`, unless the
+`ENVIRONMENT` environment variable is `dev`: then it logs the warning `internal API is
+unauthenticated (dev mode)` at every start. Single-tenant mode works with and without it.
+The files are read when the manager starts; one that is missing or cannot be used stops
+it.
+
+**Renewal.** The manager and the gateway read their certificate and key again when they
+change, checked at most once a minute when a connection is made, so a renewed
+certificate is used without a restart. A pair that cannot be used (a key that does not
+belong to the certificate, a file that is half written) is not taken: the last good pair
+stays in use and a warning is logged, until the next check finds a pair that can be used.
+The CAs (`client_ca_files`, `--manager-ca-cert`) are read at startup only: a new CA needs
+a restart of the manager and the gateway (see the rotation below).
+
+### Production setup
+
+The deployment provides the certificates; no service mesh is assumed. For example, on
+Kubernetes with HashiCorp Vault, cert-manager and trust-manager (installed by the
+platform, not by Maeve):
+
+* **Internal CA.** A PKI secrets engine of Vault mounted at `pki-internal`, separate from
+  the station PKI, with a role for the server certificate of the manager (DNS SANs of the
+  service of the manager, extended key usage server authentication) and a role for the
+  client certificate of the gateway (URI SAN `spiffe://example.org/maeve-gateway`,
+  extended key usage client authentication).
+* **Issuance.** A cert-manager `Issuer` of the type Vault (Kubernetes auth) and one
+  `Certificate` each for the manager and the gateway, valid for 30 days and renewed at two
+  thirds of their lifetime into Kubernetes Secrets that are mounted into the pods. The
+  manager reads `cert_file` and `key_file` from its Secret, the gateway
+  `--manager-client-cert` and `--manager-client-key` from its own.
+* **Trust.** A trust-manager `Bundle` copies the CA certificate of `pki-internal` into a
+  ConfigMap (e.g. `maeve-internal-ca`) in the namespaces of the manager and the gateway,
+  mounted as `client_ca_files` of the manager and `--manager-ca-cert` of the gateway.
+* **CA rotation.** Add the new CA to the bundle and restart the manager and the gateway
+  so that they read it; then switch the issuer to the new CA; remove the old CA from the
+  bundle (and restart again) once the longest certificate that it issued has ended.
+* **Network.** NetworkPolicies still let only the gateway, the platform and the
+  monitoring reach the internal port.
+
+```toml
+[api]
+internal_addr = ":9412"
+
+[api.internal_tls]
+cert_file = "/etc/maeve/internal-tls/tls.crt"
+key_file = "/etc/maeve/internal-tls/tls.key"
+client_ca_files = ["/etc/maeve/internal-ca/ca.crt"]
+gateway_client_names = ["spiffe://example.org/maeve-gateway"]
+```
+
+Probes that call `/health` on the internal port speak HTTPS (an HTTP GET probe with
+`scheme: HTTPS` does not verify the certificate), and so do the metrics scraper and the
+platform, which check the certificate of the manager against the internal CA.
+
+### Local setup
+
+`make internal-certs` in `config/certificates` makes a local internal CA
+(`internal-ca.pem`), the server certificate of the manager (`manager-internal.pem`, for
+`manager`, `localhost` and `127.0.0.1`) and the client certificate of the gateway
+(`gateway-client.pem`, URI SAN and common name `spiffe://maeve.local/gateway`), each
+with its key. The plain `make` of the getting-started steps does not make them, and the
+docker-compose files keep the internal listener on plain HTTP. To run the multi-tenant
+example `config/manager/config-multitenant.toml` with internal TLS, uncomment its
+`[api.internal_tls]` section and start the gateway with:
+
+```shell
+--manager-api-addr https://manager:9412
+--manager-client-cert /certificates/gateway-client.pem
+--manager-client-key /certificates/gateway-client.key
+--manager-ca-cert /certificates/internal-ca.pem
+```
+
+A health check of the manager then needs HTTPS too, e.g.
+`curl -s --fail --cacert /certificates/internal-ca.pem https://localhost:9412/health`.
+
+## The keys of the station PKI in Vault
+
+The CAs of the station PKI (the issuing CAs of the platform and the intermediate CAs of
+the tenants) sign with keys that the manager does not store. When the manager is
+configured with `[vault]`, the keys are in the Transit engine of HashiCorp Vault and
+never leave it: the manager stores a reference to each key
+(`vault-transit://transit/station-issuing-g1?version=1`) and asks Vault for every
+signature. The settings, and how the manager behaves when Vault cannot be reached, are
+described with [the configuration](../manager/config/README.md#the-keys-of-the-station-pki).
+
+Vault needs a Transit secrets engine, the Kubernetes auth method with a role for the
+service account of the manager, and a policy for that role:
+
+```hcl
+# the keys of the tenant CAs: the manager creates them and signs with them
+path "transit/keys/station-tenant-*" {
+  capabilities = ["create", "read", "update"]
+}
+path "transit/sign/station-tenant-*" {
+  capabilities = ["update"]
+}
+
+# the keys of the issuing CAs of the platform: the manager only signs with them
+path "transit/keys/station-issuing-*" {
+  capabilities = ["read"]
+}
+path "transit/sign/station-issuing-*" {
+  capabilities = ["update"]
+}
+```
+
+The names in the policy follow the configuration and are yours to choose:
+
+* `transit` is where the Transit engine is mounted (`[pki] transit_mount`).
+* `station-tenant-` is what the names of the keys of the tenant CAs start with
+  (`[pki] tenant_key_prefix`). When the prefix is configured differently, the policy
+  names that prefix.
+* `station-issuing-` is how the keys of the issuing CAs are named in this example. The
+  manager never chooses that name: it takes it from the key reference that is stored
+  with an issuing CA, so the policy names whatever the keys of your issuing CAs are
+  called.
+
+The manager creates a key again under a name that exists when it is asked for the key of
+that name a second time, which changes nothing in Vault and needs `update` besides
+`create`. With this policy the manager can never export, back up or delete a key, and it
+creates its keys so that nobody can (`exportable` and `allow_plaintext_backup` are
+`false`). Whoever creates the key of an issuing CA additionally needs `create` and
+`update` on `transit/keys/station-issuing-*`; the manager does not.
+
+For example, with the policy above in `station-pki.hcl` and the manager running as the
+service account `maeve-manager`:
+
+```shell
+vault secrets enable transit
+vault auth enable kubernetes
+vault policy write station-pki station-pki.hcl
+vault write auth/kubernetes/role/maeve-manager \
+    bound_service_account_names=maeve-manager \
+    bound_service_account_namespaces=<namespace of the manager> \
+    token_policies=station-pki \
+    token_ttl=1h
+```
+
+The role is the one that `[vault] kubernetes_role` names (`maeve-manager` by default),
+at the auth method that `[vault] kubernetes_mount` names (`kubernetes` by default). The
+manager renews the token of its login for as long as Vault allows and logs in again
+before it ends, so a short `token_ttl` costs nothing. Vault records every signature in
+its audit log when an audit device is enabled.
+
+## Setting up an issuing CA
+
+The manager creates and renews the CAs of the tenants by itself, as
+[the configuration](../manager/config/README.md#the-cas-of-the-tenants) describes. What
+it signs them with, the issuing CA of the platform, is set up by hand: a root that is
+kept offline signs its certificate. The key of the root never comes near the manager,
+and the key of the issuing CA never leaves the key backend. The commands are those of
+`manager pki` ([the pki commands](../manager/config/README.md#the-pki-commands)); they
+read the config file of the manager and need its database.
+
+1. **Create the key and the certificate request.** The key is created in the key backend
+   under the name that you give it, and the request is signed with it:
+
+   ```shell
+   manager pki issuing-ca create-csr --config-file /config/config.toml \
+       --name station-issuing-g2 \
+       --subject "CN=Station Issuing CA G2,O=Example" \
+       --out issuing-g2.csr
+   ```
+
+   The command prints the key reference of the new key, for example
+   `vault-transit://transit/station-issuing-g2?version=1`. With keys in Vault it has to
+   create a Transit key, which the policy of the manager above does not allow for the
+   keys of the issuing CAs. Run this one command with a config file whose
+   `[vault] kubernetes_role` names a role for the ceremony, with a policy like this one:
+
+   ```hcl
+   path "transit/keys/station-issuing-*" {
+     capabilities = ["create", "read", "update"]
+   }
+   path "transit/sign/station-issuing-*" {
+     capabilities = ["update"]
+   }
+   ```
+
+2. **Sign the request with the root**, wherever the root is kept. The certificate must
+   be the one of a CA that allows one CA below it: basic constraints `CA:true` with a
+   path length of 1 (or none), key usage `keyCertSign` and `cRLSign`. When it names
+   extended key usages, client authentication must be one of them. With OpenSSL, for
+   example:
+
+   ```shell
+   cat > issuing-ca.ext <<'END'
+   basicConstraints = critical, CA:true, pathlen:1
+   keyUsage = critical, keyCertSign, cRLSign
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid
+   END
+   openssl x509 -req -in issuing-g2.csr -CA root.pem -CAkey root-key.pem \
+       -CAcreateserial -days 3650 -sha256 -extfile issuing-ca.ext -out issuing-g2.pem
+   ```
+
+3. **Store the certificate**, with the certificate of the root and the key reference of
+   step 1. The command checks all of it before anything is stored: that the root signed
+   the certificate, that both are valid now, that it is a CA with these constraints, and
+   that the key reference gives the key of the certificate and the manager can sign
+   with it.
+
+   ```shell
+   manager pki issuing-ca import --config-file /config/config.toml \
+       --cert issuing-g2.pem --root root.pem \
+       --key-ref "vault-transit://transit/station-issuing-g2?version=1"
+   ```
+
+4. **Activate it**, now or later (`import --activate` does both):
+
+   ```shell
+   manager pki issuing-ca list --config-file /config/config.toml
+   manager pki issuing-ca activate --config-file /config/config.toml --id <id>
+   ```
+
+   From then on it signs the CAs of the tenants. When another issuing CA was active
+   before, the manager renews the CAs that it signed under the new one within the next
+   hours (job `pki-rotate`, up to 500 in a run); the CAs that they replace stay trusted
+   until they end, and no certificate of a charge station stops working.
+
+Plan the next issuing CA in time: no tenant CA is created under an issuing CA that ends
+within the validity of the certificate of a charge station
+(`[charge_station_cert_provider.tenant_local] validity`, a year by default), and a tenant
+CA never outlives the issuing CA that signed it.
+
+**Signing the certificates of the charge stations.** Once an issuing CA is active, the
+[`tenant_local` provider](../manager/config/README.md#tenant-local-charge-station-certificate-provider)
+signs the certificate that a charge station asks for with the CA of its tenant, and
+records it. A certificate of a charge station is revoked through the API
+(`POST /api/v0/cs/{csId}/issued-certificates/{serialNumber}/revoke`, see
+[the certificates of the charge stations](../manager/config/README.md#the-certificates-of-the-charge-stations)).
+An OCPP 1.6 charge station asks with a `SignCertificate` call of the OCPP 1.6 security
+extension, and gets its certificate in a `CertificateSigned` command of the command
+queue, or with the Plug & Charge `DataTransfer` messages: see
+[the certificate messages of OCPP 1.6](../manager/config/README.md#the-certificate-messages-of-ocpp-16).
+
+**Revoking.** `manager pki issuing-ca revoke --id <id>` says what a revocation would
+touch, and does it with `--yes`: the issuing CA and every tenant CA that it signed are
+revoked, the certificates that these CAs signed for charge stations are refused from
+then on, and the tenants get new CAs under the active issuing CA. Activate the successor
+first: while no issuing CA is active no tenant gets a CA, and the command ends with an
+error that says so after it recorded the revocations.
+`manager pki tenant-ca revoke --org-id <org id> --anchor-id <id> --reason <text>` does
+the same for one CA of one tenant.
+
+**Development.** `manager pki dev-bootstrap --dir <directory>` does all of the above in
+one step with a root that it makes itself, for a manager with `ENVIRONMENT=dev` and
+`[pki] key_backend = "file"`. It writes `root.pem`, `root-key.pem` and `issuing-ca.pem`
+to the directory.

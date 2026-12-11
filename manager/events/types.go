@@ -31,6 +31,9 @@ const (
 	TypeCdrCorrected           = "cdr.corrected"
 	TypeTariffUpdated          = "tariff.updated"
 	TypeSessionRuleTriggered   = "session.rule_triggered"
+	TypePkiIntermediateRotated = "pki.intermediate_rotated"
+	TypePkiCertificateIssued   = "pki.certificate_issued"
+	TypePkiCertificateRevoked  = "pki.certificate_revoked"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -44,6 +47,13 @@ const (
 	ResourceTariff    = "tariff"    // id: tariff id
 	// ResourceSessionRule is a session rule; id: the id of the rule
 	ResourceSessionRule = "session_rule"
+	// ResourceTrustAnchor is a trust anchor of the station PKI of an org; id: the id of
+	// the anchor
+	ResourceTrustAnchor = "trust_anchor"
+	// ResourceStationCertificate is a certificate that the station PKI of an org issued
+	// to one of its charge stations; id: the serial number of the certificate in
+	// lowercase hex without leading zeros, which is unique in the org
+	ResourceStationCertificate = "station_certificate"
 )
 
 // AllTypes lists every type of the catalogue.
@@ -68,6 +78,9 @@ var AllTypes = []string{
 	TypeCdrCorrected,
 	TypeTariffUpdated,
 	TypeSessionRuleTriggered,
+	TypePkiIntermediateRotated,
+	TypePkiCertificateIssued,
+	TypePkiCertificateRevoked,
 }
 
 // The changes that a location.updated event reports.

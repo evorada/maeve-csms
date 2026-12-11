@@ -1,19 +1,51 @@
 # Internal API
 
-The API that the gateway uses to look up charge stations and certificates, and to record the connections of charge
-stations that connect without being registered. It is served at `/_internal/v1` on the
+The API that the gateway uses to look up charge stations, certificates and the trust anchors of the tenants, and to
+record the connections of charge stations that connect without being registered. It is served at `/_internal/v1` on the
 internal listener of the manager (`[api] internal_addr`, default `localhost:9412`) and is not part of the public
 OpenAPI specification.
 
-**The lookups are not authenticated.** Whoever can reach the listener can read the auth details of a charge station
+**Only the gateway may call it.** Whoever can call the internal API can read the auth details of a charge station
 (security profile and the SHA-256 hash of its password) for a host and station id that they name, can find out
-which hosts belong to a tenant, and can create pending charge stations (up to the limit of each tenant). Bind it to an address that only the gateway, the health probes and the metrics
+which hosts belong to a tenant, can read the CA certificates that an org trusts and the serial numbers of its revoked
+certificates (public material, for an org id that they name), and can create pending charge stations (up to the limit
+of each tenant). With [`[api.internal_tls]`](../config/README.md#internal-tls), which multi-tenant mode requires
+outside development, the internal listener speaks TLS and every request below `/_internal/v1` needs mutual TLS:
+
+* the client presents a certificate, and the TLS handshake verifies its chain against the CAs of `client_ca_files`
+  (a certificate of another CA fails the handshake);
+* the identity of the certificate is one of `gateway_client_names`: one of its URI SANs (e.g.
+  `spiffe://example.org/maeve-gateway`), one of its DNS SANs or its common name, looked at in this order and compared
+  exactly.
+
+Any other request below `/_internal/v1`, also to a path that is not served, is answered with:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Cache-Control: no-store
+
+{"status":"Forbidden","error":"client certificate required"}
+```
+
+The answer does not say which check failed; the log of the manager does (`internal API request refused`, with the
+reason `no_client_certificate`, `unverified_client_certificate` or `identity_not_allowed` and the identity that the
+certificate claims), and so does the attribute `auth.failure_reason` of the span of the request. A request that is
+let through has the identity in the request log and in the span attribute `client.identity`. The internal listener
+starts no spans of its own yet, so the two attributes are only recorded when a span is in the context of the request.
+The gateway sets this up with `--manager-api-addr
+https://…`, `--manager-client-cert`, `--manager-client-key` and `--manager-ca-cert` (see
+[the gateway](../../docs/gateway.md#calls-to-the-manager)).
+
+Without `[api.internal_tls]` (single-tenant mode, or `ENVIRONMENT=dev`) the listener speaks plain HTTP and the
+lookups are not authenticated: bind it to an address that only the gateway, the health probes and the metrics
 scraper can reach.
 
 The same listener serves the health check (`/health`), the metrics (`/metrics`) and the OpenAPI document of the
 public API (`/api/openapi.json`), and the legacy pages `/transactions` and `/adminui` when the
-[configuration](../config/README.md) enables them, all without authentication. The control plane of the platform
-(`/_control/v1`) is on this listener too; it is the only part that needs a token.
+[configuration](../config/README.md) enables them, all without authentication and without a client certificate, also
+with `[api.internal_tls]`. The control plane of the platform (`/_control/v1`) is on this listener too; it needs a token
+of the platform and never a client certificate.
 
 Every response is JSON and carries `Cache-Control: no-store`. A response that is not successful has this body, where
 `error` may be left out:
@@ -168,3 +200,60 @@ at most 64 characters. The response is the same as that of `GET /api/v0/certific
 | 400    | `{"status": "Bad Request", "error": "..."}` | The hash is longer than 64 characters |
 | 404    | `{"status": "Not Found"}` | No certificate has the hash |
 | 500    | `{"status": "Internal Server Error"}` | The lookup failed |
+
+## Look up the trust of a tenant
+
+```
+GET /_internal/v1/tenants/{orgId}/trust
+```
+
+`orgId` is the `orgId` of the station-auth lookup: a UUID in its form with hyphens, in any case. The response is what
+the client certificate of a charge station of the org (security profile `2`) is checked against:
+
+```json
+{
+  "orgId": "0193b2c4-0000-7000-8000-000000000001",
+  "anchors": [
+    {
+      "id": "0193b2c5-0000-7000-8000-000000000001",
+      "kind": "platform_intermediate",
+      "fingerprintSha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "pem": "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n"
+    }
+  ],
+  "revoked": [
+    {"serialNumber": "1a2b3c", "issuerFingerprintSha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+  ]
+}
+```
+
+| Field                             | Description |
+|-----------------------------------|-------------|
+| orgId                             | The org of the lookup, in lower case |
+| anchors                           | The CA certificates that the client certificate of a charge station of the org may chain to, in the order in which they were added: the intermediates that the platform keeps for the org (`platform_intermediate`, every generation) and the CA certificates that the org uploaded (`uploaded`). An anchor that is revoked, or whose validity has ended at the time of the request, is left out; one whose validity has not started yet is in the list. A chain is to be checked up to one of these certificates and no further: the CAs above the intermediates are shared by all orgs and are never in the list, so that a certificate that was issued for one org is not accepted for another |
+| anchors[].id                      | The id of the trust anchor (`GET /api/v0/trust-anchors`) |
+| anchors[].fingerprintSha256       | The SHA-256 of the DER encoding of the certificate: 64 lowercase hex digits |
+| anchors[].pem                     | The certificate as one PEM block of the type `CERTIFICATE`, ending with a line feed. Never a key or the reference of one |
+| revoked                           | The certificates of the org that were revoked and whose validity has not ended at the time of the request, ordered by serial number. A certificate whose issuer is not among the anchors any more is still listed |
+| revoked[].serialNumber            | The serial number of the certificate in lowercase hex without leading zeros (1 to 40 digits) |
+| revoked[].issuerFingerprintSha256 | The fingerprint of the certificate that signed the revoked one, in the form of `fingerprintSha256`. A certificate is the revoked one when both match: two CAs of an org may have issued the same serial number |
+
+Both lists are always there and are complete; they are never `null`. An org that is not known, and an org that has
+no anchors or no revoked certificates, has empty lists:
+
+```json
+{"orgId": "0193b2c4-0000-7000-8000-000000000002", "anchors": [], "revoked": []}
+```
+
+The answer does not depend on the status of the tenant: the charge stations of a suspended or cancelled tenant keep
+connecting. It is the same in single-tenant mode, for the default org. An org has at most 32 uploaded anchors and few
+intermediates; the list of the revoked certificates has no limit and is about 150 bytes for each of them. The manager
+reads both from the primary database, so that a revocation is in the next answer: the gateway keeps an answer for a
+short time and should not ask on every connection.
+
+| Status | Body | When |
+|--------|------|------|
+| 200    | see above | Always, for an org id that is a UUID |
+| 400    | `{"status": "Bad Request", "error": "orgId: a UUID is required"}` | The org id is not a UUID in its form with hyphens |
+| 500    | `{"status": "Internal Server Error"}` | The lookup failed; the manager logs the reason |
+| 501    | `{"status": "Not Implemented", "error": "no_trust_store"}` | The storage engine of the manager keeps no trust anchors (Firestore): there is no trust per tenant on this manager |

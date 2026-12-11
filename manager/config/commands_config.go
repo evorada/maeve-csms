@@ -203,3 +203,14 @@ func commandTracker(tracker *commands.Tracker) ocpp16.CommandTracker {
 	}
 	return tracker
 }
+
+// commandEnqueuer returns the command service as what queues the CertificateSigned
+// command of the OCPP 1.6 security extension, or a nil interface (not a nil pointer) when
+// there is no command queue: the OCPP 1.6 router then does not route the native
+// SignCertificate call.
+func commandEnqueuer(service *commands.Service) ocpp16.CommandEnqueuer {
+	if service == nil {
+		return nil
+	}
+	return service
+}

@@ -1696,6 +1696,40 @@ components:
         serialNumber:
           type: string
           description: Charge station serial number
+        ocpp16SecurityExtension:
+          type: boolean
+          nullable: true
+          description: Whether the charge station speaks the certificate messages of the
+            security extension of OCPP 1.6 (`PUT /cs/{csId}/ocpp16-security-extension`).
+            `null` when that is not known, which is always so when the storage engine of
+            the manager does not record it; the manager then sends the Plug & Charge
+            `DataTransfer` messages, as for `false`.
+    Ocpp16SecurityExtension:
+      type: object
+      description: Whether a charge station speaks the certificate messages of the
+        security extension of OCPP 1.6
+      required:
+      - supported
+      properties:
+        supported:
+          type: boolean
+          nullable: true
+          description: '`true` when the charge station speaks them, `false` when it does
+            not, `null` when that is not known: the manager then records `true` when it
+            sees the charge station use the extension.'
+    InstallCertificateCommands:
+      type: object
+      description: The `InstallCertificate` commands that were queued for an OCPP 1.6
+        charge station that speaks the security extension
+      required:
+      - commands
+      properties:
+        commands:
+          type: array
+          description: One command for each root certificate of the central system or
+            of the manufacturer, in the order of the request
+          items:
+            $ref: '#/components/schemas/Command'
     ConnectorStatusResponse:
       type: object
       description: Current status of a connector
@@ -4994,3 +5028,202 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailabilityReport'
+    TrustAnchorKind:
+      type: string
+      description: |
+        Where a trust anchor comes from: an intermediate CA that the platform keeps for the
+        org and signs the certificates of its charge stations with (`platform_intermediate`),
+        or the certificate of a CA of its own that the org uploaded (`uploaded`)
+      enum:
+      - platform_intermediate
+      - uploaded
+      x-enum-varnames:
+      - TrustAnchorKindPlatformIntermediate
+      - TrustAnchorKindUploaded
+    TrustAnchor:
+      type: object
+      description: |
+        The certificate of a CA that the client certificates of the charge stations of an org
+        may chain to. It is trusted while it is not revoked and its validity has not ended
+      required:
+      - id
+      - orgId
+      - kind
+      - label
+      - fingerprintSha256
+      - subject
+      - notBefore
+      - notAfter
+      - signing
+      - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/TrustAnchorKind'
+        label:
+          type: string
+          description: The name that the org gave the trust anchor; empty when it gave none
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        subject:
+          type: string
+          description: The subject of the certificate
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate; the trust anchor is not trusted after it
+        signing:
+          type: boolean
+          description: Whether this is the platform intermediate that signs the new certificates of the charge stations of the org; always `false` for an uploaded trust anchor
+        generation:
+          type: integer
+          minimum: 1
+          description: Counts the platform intermediates of the org (1, 2, ...); left out for an uploaded trust anchor
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the trust anchor was revoked, from when on it is not trusted; left out when it is not revoked
+        createdAt:
+          type: string
+          format: date-time
+          description: When the trust anchor was added
+    TrustAnchorUpload:
+      type: object
+      description: The certificate of a CA that an org uploads as a trust anchor
+      required:
+      - certificatePem
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: The org of the trust anchor; the org of the caller when left out, or an org in its scope
+        label:
+          type: string
+          maxLength: 128
+          description: A name for the trust anchor
+        certificatePem:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: |
+            The certificate as one PEM block of the type `CERTIFICATE`: the certificate of a CA
+            whose key usage allows signing certificates and whose validity has not ended.
+            Nothing else may be in the text, and never a private key
+    TrustAnchorList:
+      type: object
+      description: Every trust anchor of an org - the list is complete, an org has few of them
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustAnchor'
+    RevocationReason:
+      type: string
+      description: |
+        Why a certificate is revoked, as the reasons of RFC 5280: its key is known to others
+        (`keyCompromise`), the charge station is not used any more (`cessationOfOperation`),
+        another certificate replaces it (`superseded`), or none of these (`unspecified`)
+      enum:
+      - keyCompromise
+      - cessationOfOperation
+      - superseded
+      - unspecified
+      x-enum-varnames:
+      - RevocationReasonKeyCompromise
+      - RevocationReasonCessationOfOperation
+      - RevocationReasonSuperseded
+      - RevocationReasonUnspecified
+    IssuedCertificate:
+      type: object
+      description: |
+        A client certificate that the platform signed for a charge station with the CA of its
+        org. The gateway refuses it while it is revoked and outside its validity
+      required:
+      - serialNumber
+      - chargeStationId
+      - issuerFingerprintSha256
+      - fingerprintSha256
+      - notBefore
+      - notAfter
+      - createdAt
+      properties:
+        serialNumber:
+          type: string
+          description: The serial number of the certificate, in lowercase hex digits without leading zeros
+        chargeStationId:
+          type: string
+          description: The charge station identifier, without the org key, which is the common name of the certificate
+        issuerFingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate of the CA that signed it, as 64 lowercase hex digits; the `fingerprintSha256` of a trust anchor of the org
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate
+        createdAt:
+          type: string
+          format: date-time
+          description: When the certificate was issued
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the certificate was revoked; left out when it is not revoked
+        revocationReason:
+          allOf:
+          - $ref: '#/components/schemas/RevocationReason'
+          nullable: true
+          x-omitempty: true
+          description: Why the certificate was revoked; left out when it is not revoked
+        revokedBy:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: Who revoked the certificate; left out when it is not revoked
+    IssuedCertificatePage:
+      type: object
+      description: A page of the certificates issued to a charge station
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IssuedCertificate'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    IssuedCertificateRevocation:
+      type: object
+      description: The revocation of a certificate issued to a charge station
+      required:
+      - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'

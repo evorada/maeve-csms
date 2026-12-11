@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -98,9 +99,10 @@ func newConnectionId() string {
 }
 
 // remoteAddr is the address of the station: the first entry of X-Forwarded-For when the
-// gateway trusts the proxy headers, the address of the connection otherwise.
-func remoteAddr(r *http.Request, trustProxyHeaders bool) string {
-	if trustProxyHeaders {
+// connection comes from a proxy that the gateway trusts, the address of the connection
+// otherwise. What any other client writes into the header does not count.
+func remoteAddr(r *http.Request, trustedProxies []netip.Prefix) string {
+	if fromTrustedProxy(r, trustedProxies) {
 		first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
 		if first = strings.TrimSpace(first); first != "" {
 			return first

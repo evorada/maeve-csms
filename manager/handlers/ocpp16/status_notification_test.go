@@ -234,7 +234,7 @@ func TestNewRouterGivesTheStatusRecorderToTheHandler(t *testing.T) {
 	recorderOf := func(recorder *status.Recorder) *status.Recorder {
 		t.Helper()
 		router, ok := handlers.NewRouter(&FakeEmitter{}, clk, engine, events.NopEmitter{}, &tenancy.Resolver{Stations: engine},
-			nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, recorder).(*msghandlers.Router)
+			nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, recorder, nil).(*msghandlers.Router)
 		require.True(t, ok)
 		handler, ok := router.CallRoutes["StatusNotification"].Handler.(handlers.StatusNotificationHandler)
 		require.True(t, ok)

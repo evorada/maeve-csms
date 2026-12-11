@@ -43,6 +43,17 @@ func (s *Server) GetChargeStationStatus(w http.ResponseWriter, r *http.Request, 
 		response.SerialNumber = status.SerialNumber
 	}
 
+	// null when nothing is recorded, which is not the same as false: the manager may
+	// still find out that the charge station speaks the extension
+	auth, err := s.store.LookupChargeStationAuth(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "looking up the OCPP 1.6 security extension of a charge station", err)
+		return
+	}
+	if auth != nil {
+		response.Ocpp16SecurityExtension = auth.Ocpp16SecurityExtension
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = render.Render(w, r, response)

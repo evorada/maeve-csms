@@ -734,6 +734,26 @@ paths:
                 $ref: '#/components/schemas/Status'
     post:
       summary: Install certificates on the charge station
+      description: |
+        Gives the manager certificates to install on the charge station. They are kept
+        with the charge station and sent to it later, as the manager finds them not yet
+        installed: to an OCPP 1.6 charge station in `DataTransfer` messages of the vendor
+        `org.openchargealliance.iso15118pnc`.
+
+        An OCPP 1.6 charge station that speaks the security extension of OCPP 1.6
+        (`ocpp16SecurityExtension` of `GET /cs/{csId}/status` is `true`) gets the root
+        certificates of the central system (`CSMS`) and of the manufacturer (`MF`) in
+        `InstallCertificate` messages instead, as `CentralSystemRootCertificate` and
+        `ManufacturerRootCertificate`: one command of the command queue
+        (`GET /commands/{commandId}`) for each certificate, whose result is the answer of
+        the charge station. Such a certificate is not kept with the charge station, and
+        the answer is 202 with the commands. Only what would be sent is queued: a
+        certificate with the status `Accepted` is kept with the charge station as before,
+        and so are the certificates of every other type (`V2G`, `MO`), also when they come
+        in the same request. A request that queues nothing is answered 200.
+
+        Nothing is kept and nothing is queued when one of the certificates cannot be
+        read, or cannot be sent in an `InstallCertificate` message.
       operationId: installChargeStationCertificates
       x-permission: cpms.station.write
       parameters:
@@ -751,7 +771,28 @@ paths:
               $ref: '#/components/schemas/ChargeStationInstallCertificates'
       responses:
         '200':
-          description: OK
+          description: The certificates are kept with the charge station, to be sent to it
+        '202':
+          description: |
+            For an OCPP 1.6 charge station that speaks the security extension: the root
+            certificates of the central system and of the manufacturer are queued as
+            `InstallCertificate` commands, which are the body, in the order of the
+            request. The other certificates of the request are kept with the charge
+            station.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallCertificateCommands'
+        '400':
+          description: |
+            The request is not valid, or a certificate cannot be read. For an OCPP 1.6
+            charge station that speaks the security extension the error starts with
+            `invalid_payload` (followed by the schema error) when a certificate does not
+            make a valid `InstallCertificate` call: OCPP 1.6 allows 5500 characters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -766,6 +807,14 @@ paths:
                 $ref: '#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: |
+            The OCPP version of the charge station could not be found when a command
+            was queued (error `station_version_unknown`)
           content:
             application/json:
               schema:
@@ -916,6 +965,12 @@ paths:
         `TriggerMessage`, every other message as a `DataTransfer` of the vendor
         `org.openchargealliance.iso15118pnc` with the OCPP 2.0.1 `TriggerMessage` request
         as its data.
+
+        An OCPP 1.6 charge station that speaks the security extension of OCPP 1.6
+        (`ocpp16SecurityExtension` of `GET /cs/{csId}/status` is `true`) is asked for
+        `SignChargingStationCertificate` with an `ExtendedTriggerMessage` for
+        `SignChargePointCertificate` instead: it then asks for its certificate with a
+        `SignCertificate` call and gets it in a `CertificateSigned` command.
       operationId: triggerChargeStation
       x-permission: cpms.connector.command
       parameters:
@@ -8680,6 +8735,449 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /trust-anchors:
+    get:
+      summary: List trust anchors
+      description: |
+        Lists the trust anchors of the org in `orgId`, or of the org of the caller when there
+        is none, in the order in which they were added. A trust anchor is the certificate of a
+        CA that the client certificates of the charge stations of the org may chain to: an
+        intermediate CA that the platform keeps for the org (`platform_intermediate`), or the
+        certificate of a CA of its own that the org uploaded (`uploaded`). The list is complete
+        and has the anchors that are revoked or expired too, which are not trusted any more.
+        The list does not have the certificates themselves.
+      operationId: listTrustAnchors
+      x-permission: cpms.station.read
+      parameters:
+        - name: orgId
+          in: query
+          description: The org whose trust anchors are listed. Without it they are those of the org of the caller
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The trust anchors of the org
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchorList'
+        '400':
+          description: '`orgId` is not a UUID, or it is missing for a caller whose own org is not a tenant here'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Upload the certificate of a CA as a trust anchor
+      description: |
+        Adds the certificate of a CA as a trust anchor of the org in `orgId`, or of the org of
+        the caller when there is none. From then on the charge stations of the org may connect
+        with a client certificate that chains to it. The certificate must be the certificate
+        of a CA whose key usage allows signing certificates, and its validity must not have
+        ended. A certificate of the CA of the platform itself (its root, an issuing CA, the
+        intermediate of an org) is refused: an org uploads the certificate of a CA of its own.
+        Only the certificate is kept: never upload a private key. An org has at most 32
+        uploaded trust anchors.
+      operationId: uploadTrustAnchor
+      x-permission: cpms.pki.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrustAnchorUpload'
+      responses:
+        '201':
+          description: The trust anchor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustAnchor'
+        '400':
+          description: The body cannot be read or breaks its schema, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The org has the certificate as a trust anchor already (error `already_exists`), or it has as many uploaded trust anchors as an org may have (error `limit_reached`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: Fields of the upload break a rule, for example `certificatePem` is not one certificate, not the certificate of a CA, expired, or a certificate of the CA of the platform
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrors'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /trust-anchors/{anchorId}:
+    delete:
+      summary: Delete an uploaded trust anchor
+      description: |
+        Deletes a trust anchor that the org in `orgId`, or the org of the caller when there is
+        none, uploaded. The charge stations of the org whose client certificate chains to it
+        only are refused when they connect again. An intermediate CA that the platform keeps
+        for the org cannot be deleted.
+      operationId: deleteTrustAnchor
+      x-permission: cpms.pki.manage
+      parameters:
+        - name: anchorId
+          in: path
+          description: The id of the trust anchor
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: orgId
+          in: query
+          description: The org that owns the trust anchor. Without it the trust anchor is deleted in the org of the caller
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The trust anchor is deleted
+        '400':
+          description: The anchor id or `orgId` is not a UUID, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org has no such trust anchor, or the org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The trust anchor is a platform intermediate, which is not deleted (error `invalid_state`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep trust anchors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/issued-certificates:
+    get:
+      summary: List the certificates issued to a charge station
+      description: |
+        Lists the client certificates that the platform signed for the charge station with the
+        CA of its org, the newest first, one page at a time, with the ones that are revoked or
+        expired. `nextCursor` is the `cursor` of the next page, and `null` after the last
+        page. A certificate that another CA signed, for example one of a CA that the org
+        uploaded as a trust anchor, is not in the list.
+      operationId: listIssuedCertificates
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: limit
+          in: query
+          description: Maximum number of certificates to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page; the first page without it
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of the certificates of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCertificatePage'
+        '400':
+          description: The limit is out of range or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The charge station is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep issued certificates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/issued-certificates/{serialNumber}/revoke:
+    post:
+      summary: Revoke a certificate issued to a charge station
+      description: |
+        Revokes a client certificate that the platform signed for the charge station. From
+        then on the charge station is refused when it connects with it, at the latest when
+        the gateway has read the trust of the org again (it keeps it for a short time). A
+        charge station that is connected with it stays connected until it disconnects: the
+        revocation does not close the connection. A revocation is final.
+      operationId: revokeIssuedCertificate
+      x-permission: cpms.pki.manage
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: serialNumber
+          in: path
+          description: The serial number of the certificate, in lowercase hex digits
+          required: true
+          schema:
+            type: string
+            pattern: ^[0-9a-f]{1,40}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuedCertificateRevocation'
+      responses:
+        '200':
+          description: The revoked certificate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCertificate'
+        '400':
+          description: The serial number is not lowercase hex digits, or the body cannot be read or breaks its schema
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The charge station is outside the scope of the caller, or the platform issued it no certificate with the serial number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The certificate is revoked already (error `already_revoked`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep issued certificates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/ocpp16-security-extension:
+    put:
+      summary: Record whether a charge station speaks the OCPP 1.6 security extension
+      description: |
+        Records whether the charge station speaks the certificate messages of the
+        security extension of OCPP 1.6 (the "Improved security for OCPP 1.6-J" white
+        paper): `SignCertificate`, `CertificateSigned`, `InstallCertificate` and
+        `ExtendedTriggerMessage`. The manager sends these messages to an OCPP 1.6 charge
+        station only when the record is `true`; otherwise it sends the Plug & Charge
+        `DataTransfer` messages, as it does when nothing is recorded (`null`).
+
+        The manager records `true` by itself when nothing is recorded and the charge
+        station sends a message of the extension (`SignCertificate`,
+        `SecurityEventNotification`, `SignedFirmwareStatusNotification`,
+        `LogStatusNotification`) or reports one of its configuration keys
+        (`CertificateStoreMaxLength`, `CertificateSignedMaxChainSize`). It never changes a
+        record that says `true` or `false`: `false` switches the messages off for a charge
+        station that does not handle them well, and `null` lets the manager find out
+        again. A `SignCertificate` call of the charge station is answered whatever is
+        recorded.
+
+        The record is read as `ocpp16SecurityExtension` of `GET /cs/{csId}/status`.
+      operationId: setOcpp16SecurityExtension
+      x-permission: cpms.station.write
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Ocpp16SecurityExtension'
+      responses:
+        '204':
+          description: Recorded
+        '400':
+          description: The body cannot be read or breaks its schema
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not record the security extension of a charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -10332,6 +10830,10 @@ components:
         serialNumber:
           type: string
           description: Charge station serial number
+        ocpp16SecurityExtension:
+          type: boolean
+          nullable: true
+          description: Whether the charge station speaks the certificate messages of the security extension of OCPP 1.6 (`PUT /cs/{csId}/ocpp16-security-extension`). `null` when that is not known, which is always so when the storage engine of the manager does not record it; the manager then sends the Plug & Charge `DataTransfer` messages, as for `false`.
     ConnectorStatusResponse:
       type: object
       description: Current status of a connector
@@ -13630,3 +14132,223 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailabilityReport'
+    TrustAnchorKind:
+      type: string
+      description: |
+        Where a trust anchor comes from: an intermediate CA that the platform keeps for the
+        org and signs the certificates of its charge stations with (`platform_intermediate`),
+        or the certificate of a CA of its own that the org uploaded (`uploaded`)
+      enum:
+        - platform_intermediate
+        - uploaded
+      x-enum-varnames:
+        - TrustAnchorKindPlatformIntermediate
+        - TrustAnchorKindUploaded
+    TrustAnchor:
+      type: object
+      description: |
+        The certificate of a CA that the client certificates of the charge stations of an org
+        may chain to. It is trusted while it is not revoked and its validity has not ended
+      required:
+        - id
+        - orgId
+        - kind
+        - label
+        - fingerprintSha256
+        - subject
+        - notBefore
+        - notAfter
+        - signing
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        orgId:
+          type: string
+          format: uuid
+          x-go-type: string
+        kind:
+          $ref: '#/components/schemas/TrustAnchorKind'
+        label:
+          type: string
+          description: The name that the org gave the trust anchor; empty when it gave none
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        subject:
+          type: string
+          description: The subject of the certificate
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate; the trust anchor is not trusted after it
+        signing:
+          type: boolean
+          description: Whether this is the platform intermediate that signs the new certificates of the charge stations of the org; always `false` for an uploaded trust anchor
+        generation:
+          type: integer
+          minimum: 1
+          description: Counts the platform intermediates of the org (1, 2, ...); left out for an uploaded trust anchor
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the trust anchor was revoked, from when on it is not trusted; left out when it is not revoked
+        createdAt:
+          type: string
+          format: date-time
+          description: When the trust anchor was added
+    TrustAnchorUpload:
+      type: object
+      description: The certificate of a CA that an org uploads as a trust anchor
+      required:
+        - certificatePem
+      properties:
+        orgId:
+          type: string
+          format: uuid
+          description: The org of the trust anchor; the org of the caller when left out, or an org in its scope
+        label:
+          type: string
+          maxLength: 128
+          description: A name for the trust anchor
+        certificatePem:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: |
+            The certificate as one PEM block of the type `CERTIFICATE`: the certificate of a CA
+            whose key usage allows signing certificates and whose validity has not ended.
+            Nothing else may be in the text, and never a private key
+    TrustAnchorList:
+      type: object
+      description: Every trust anchor of an org - the list is complete, an org has few of them
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrustAnchor'
+    RevocationReason:
+      type: string
+      description: |
+        Why a certificate is revoked, as the reasons of RFC 5280: its key is known to others
+        (`keyCompromise`), the charge station is not used any more (`cessationOfOperation`),
+        another certificate replaces it (`superseded`), or none of these (`unspecified`)
+      enum:
+        - keyCompromise
+        - cessationOfOperation
+        - superseded
+        - unspecified
+      x-enum-varnames:
+        - RevocationReasonKeyCompromise
+        - RevocationReasonCessationOfOperation
+        - RevocationReasonSuperseded
+        - RevocationReasonUnspecified
+    IssuedCertificate:
+      type: object
+      description: |
+        A client certificate that the platform signed for a charge station with the CA of its
+        org. The gateway refuses it while it is revoked and outside its validity
+      required:
+        - serialNumber
+        - chargeStationId
+        - issuerFingerprintSha256
+        - fingerprintSha256
+        - notBefore
+        - notAfter
+        - createdAt
+      properties:
+        serialNumber:
+          type: string
+          description: The serial number of the certificate, in lowercase hex digits without leading zeros
+        chargeStationId:
+          type: string
+          description: The charge station identifier, without the org key, which is the common name of the certificate
+        issuerFingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate of the CA that signed it, as 64 lowercase hex digits; the `fingerprintSha256` of a trust anchor of the org
+        fingerprintSha256:
+          type: string
+          description: The SHA-256 of the DER encoding of the certificate, as 64 lowercase hex digits
+        notBefore:
+          type: string
+          format: date-time
+          description: The start of the validity of the certificate
+        notAfter:
+          type: string
+          format: date-time
+          description: The end of the validity of the certificate
+        createdAt:
+          type: string
+          format: date-time
+          description: When the certificate was issued
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          x-omitempty: true
+          description: When the certificate was revoked; left out when it is not revoked
+        revocationReason:
+          allOf:
+            - $ref: '#/components/schemas/RevocationReason'
+          nullable: true
+          x-omitempty: true
+          description: Why the certificate was revoked; left out when it is not revoked
+        revokedBy:
+          type: string
+          nullable: true
+          x-omitempty: true
+          description: Who revoked the certificate; left out when it is not revoked
+    IssuedCertificatePage:
+      type: object
+      description: A page of the certificates issued to a charge station
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IssuedCertificate'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The cursor of the next page; null after the last page
+    IssuedCertificateRevocation:
+      type: object
+      description: The revocation of a certificate issued to a charge station
+      required:
+        - reason
+      properties:
+        reason:
+          $ref: '#/components/schemas/RevocationReason'
+    Ocpp16SecurityExtension:
+      type: object
+      description: Whether a charge station speaks the certificate messages of the security extension of OCPP 1.6
+      required:
+        - supported
+      properties:
+        supported:
+          type: boolean
+          nullable: true
+          description: '`true` when the charge station speaks them, `false` when it does not, `null` when that is not known: the manager then records `true` when it sees the charge station use the extension.'
+    InstallCertificateCommands:
+      type: object
+      description: The `InstallCertificate` commands that were queued for an OCPP 1.6 charge station that speaks the security extension
+      required:
+        - commands
+      properties:
+        commands:
+          type: array
+          description: One command for each root certificate of the central system or of the manufacturer, in the order of the request
+          items:
+            $ref: '#/components/schemas/Command'

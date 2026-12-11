@@ -24,7 +24,11 @@ Configuration is defined in TOML.
 | Section       | Key                         | Type   | Description                                                          |
 |---------------|-----------------------------|--------|----------------------------------------------------------------------|
 | api           | addr                        | string | Address that API server will listen on, e.g. localhost:9410. It serves only `/api/v0`, to callers with a token (see [API authentication](#api-authentication)) |
-| api           | internal_addr               | string | Address that the internal listener will listen on. Default "localhost:9412". It serves the control plane of the platform (`/_control/v1`, only for tokens of a platform service with the permission `cpms.tenant.manage`; closed in "dev" auth mode), the lookups of the gateway (`/_internal/v1`, see [the internal API](../internalapi/README.md)), the health check (`/health`), the metrics (`/metrics`), the OpenAPI document of the API (`/api/openapi.json`) and the legacy pages that are enabled. Everything but the control plane is served without authentication, so the listener must only be reachable from inside the deployment (the platform, the gateway, health probes, the metrics scraper) |
+| api           | internal_addr               | string | Address that the internal listener will listen on. Default "localhost:9412". It serves the control plane of the platform (`/_control/v1`, only for tokens of a platform service with the permission `cpms.tenant.manage`; closed in "dev" auth mode), the lookups of the gateway (`/_internal/v1`, see [the internal API](../internalapi/README.md)), the health check (`/health`), the metrics (`/metrics`), the OpenAPI document of the API (`/api/openapi.json`) and the legacy pages that are enabled. The lookups of the gateway need its client certificate when `[api.internal_tls]` is set (see [Internal TLS](#internal-tls)); everything else except the control plane is served without authentication, so the listener must only be reachable from inside the deployment (the platform, the gateway, health probes, the metrics scraper) |
+| api.internal_tls | cert_file                | string | PEM file of the server certificate of the internal listener (followed by the intermediate CAs that a client needs). Required in the section. Read again when it changes. See [Internal TLS](#internal-tls) |
+| api.internal_tls | key_file                 | string | PEM file of the key of the server certificate. Required in the section. Read again when it changes |
+| api.internal_tls | client_ca_files          | array of strings | PEM files of the CAs that the client certificate of the gateway must chain to. At least one; read at startup only |
+| api.internal_tls | gateway_client_names     | array of strings | Identities that may call the internal API (`/_internal/v1`): a URI SAN, a DNS SAN or the common name of the client certificate, compared exactly, e.g. `["spiffe://example.org/maeve-gateway"]`. At least one |
 | api           | enable_transactions_page    | bool   | Serve the legacy page `/transactions`, which lists the transactions of every org, on the internal listener. Default "false". For local development only: the page has no authentication |
 | api           | enable_admin_ui             | bool   | Serve the legacy admin pages `/adminui`, which register charge stations and tokens and issue client certificates, on the internal listener. Default "false". For local development only: the pages have no authentication |
 | api           | external_addr               | string | The Externally visible URL that the server is available on           |
@@ -38,7 +42,7 @@ Configuration is defined in TOML.
 | api.auth.dev  | org_id                      | string | "dev" mode: org (UUID) of the caller. Default: `default_org_id` of `[tenancy]` |
 | api.auth.dev  | org_scope                   | string | "dev" mode: "self" or "subtree" (default)                             |
 | api.auth.dev  | perms                       | array of strings | "dev" mode: permissions of the caller. Default: all permissions |
-| api           | org_name                    | string | Deprecated, single-tenant mode only: the organization name in the client certificates that the admin pages issue. With `[tenancy] mode = "multi"` the first `accepted_cert_org_names` of the tenant config is used, and this value only for a charge station whose tenant has none |
+| api           | org_name                    | string | Deprecated, single-tenant mode only: the organization name in the client certificates that the admin pages issue. With `[tenancy] mode = "multi"` the first `accepted_cert_org_names` of the tenant config is used, and this value only for a charge station whose tenant has none. The [`tenant_local` provider](#tenant-local-charge-station-certificate-provider) accepts it in the certificate request of a charge station whose org is no tenant, as the gateway accepts its `--org-name` |
 | ocpp          | heartbeat_interval          | string | Frequency to request charge station heartbeat messages at, e.g. "5m". A tenant can set its own with `heartbeat_interval_s` of its config (see below) |
 | ocpp          | ocpp16_enabled              | bool   | Is OCPP 1.6 support enabled, e.g. "true"?                            |
 | ocpp          | ocpp201_enabled             | bool   | Is OCPP 2.0.1 support enabled, e.g. "true"?                          |
@@ -96,6 +100,24 @@ Configuration is defined in TOML.
 | presence      | throttle                    | string | How often, at most, an instance of the manager writes the sightings of one charge station to the presence ledger within a day, e.g. `"15m"` (the default). A positive duration. The first sighting of a UTC day is always written. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | presence      | retention_days              | int    | How many days of the presence ledger are kept besides today, e.g. `400` (the default). At least 1. The hourly job `presence-prune` deletes the older days. See [the presence ledger](#the-presence-ledger). Not with Firestore storage |
 | usage         | completeness_lag            | string | How long after the end of a UTC day the usage facts of that day are answered as complete, e.g. `"10m"` (the default). Longer than "5m10s", the time in which the presence ledger can still write a row of a day that has ended. See [the usage facts](#the-usage-facts) |
+| vault         | address                     | string | The URL of HashiCorp Vault, which holds the keys of the CAs of the station PKI, e.g. `"https://vault.vault.svc:8200"`. Empty (the default): the manager has no connection to Vault. See [the keys of the station PKI](#the-keys-of-the-station-pki) |
+| vault         | ca_cert_file                | string | A PEM file with the CA certificates that the certificate of Vault may chain to. Empty (the default): the CA certificates of the operating system |
+| vault         | namespace                   | string | The namespace of Vault Enterprise that every request names. Empty (the default): none |
+| vault         | auth_method                 | string | How the manager logs in to Vault: "kubernetes" (the default; with the token of its Kubernetes service account) or "token" (a token from the environment variable that `token_env` names). "token" is for development: the manager does not start with it unless the `ENVIRONMENT` environment variable is "dev" |
+| vault         | kubernetes_role             | string | The role of the Kubernetes auth method of Vault that the manager logs in as, e.g. `"maeve-manager"` (the default) |
+| vault         | kubernetes_mount            | string | Where the Kubernetes auth method is mounted in Vault, e.g. `"kubernetes"` (the default) |
+| vault         | service_account_token_file  | string | The file with the token of the Kubernetes service account, e.g. `"/var/run/secrets/kubernetes.io/serviceaccount/token"` (the default). It is read again at every login |
+| vault         | token_env                   | string | The name of the environment variable with the token of the "token" auth method, e.g. `"VAULT_TOKEN"` (the default) |
+| vault         | request_timeout             | string | How long a request to Vault may take, and with it a signature or the creation of a key, the login that it may need included, e.g. `"5s"` (the default). A positive duration |
+| pki           | key_backend                 | string | Where the keys of new tenant CAs are created: "vault-transit" (the default; in the Transit engine of the Vault of `[vault]`) or "file" (PEM files in `file_key_dir`). "file" is for development: the manager does not start with it unless the `ENVIRONMENT` environment variable is "dev". See [the keys of the station PKI](#the-keys-of-the-station-pki) |
+| pki           | transit_mount               | string | Where the Transit engine is mounted in Vault, e.g. `"transit"` (the default) |
+| pki           | transit_key_type            | string | The type of the Transit keys that the manager creates: "ecdsa-p256" (the default), "ecdsa-p384" or "ecdsa-p521" |
+| pki           | file_key_dir                | string | The directory of the key files of the "file" key backend. Required with it, not used otherwise |
+| pki           | tenant_key_prefix           | string | What the names of the keys of the tenant CAs start with, e.g. `"station-tenant-"` (the default): 1 to 64 letters, digits, `_`, `-` and `.`, the first not `-` or `.`. The policy of the manager in Vault allows it the keys of this prefix |
+| pki           | intermediate_validity       | string | How long the certificate of a tenant CA is valid, e.g. `"43800h"` (the default, 5 years). A positive duration. It must be longer than the certificate of a charge station is valid (a year): with less no tenant CA is created |
+| pki           | rotate_before               | string | How long before the end of its certificate a tenant CA gets its next one, e.g. `"4380h"` (the default, half a year). A positive duration, shorter than `intermediate_validity` |
+| pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed. See [the CAs of the tenants](#the-cas-of-the-tenants) |
+| pki           | ca_organization             | string | The organization (`O`) in the subject of the certificates of the tenant CAs, e.g. `"Example Charging"`: 64 characters at most. Empty (the default): the subject has no organization |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -132,8 +154,8 @@ exist (`404`). In "dev" mode with `mode = "multi"` set `[api.auth.dev] org_id` t
 default org is not a tenant, so the dev caller would reach nothing.
 
 While the platform has suspended a tenant (`mode = "multi"`), the operations that create or change what the
-tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write` or
-`cpms.cdr.write` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
+tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write`,
+`cpms.cdr.write` or `cpms.pki.manage` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
 charge stations (`cpms.connector.command`) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
@@ -227,6 +249,43 @@ slug = "acme"
 org_key = "acme"
 hostnames = ["acme.ocpp.example.com"]
 ```
+
+### Internal TLS
+
+The lookups of the gateway (`/_internal/v1` on the internal listener) give the password hashes and the trust of the
+charge stations of every tenant. With `[api.internal_tls]` the internal listener speaks TLS (1.2 or newer) and the
+internal API answers only a client certificate of the gateway: a certificate that chains to a CA of
+`client_ca_files` and whose identity (one of its URI SANs, one of its DNS SANs or its common name, looked at in this
+order and compared exactly) is one of `gateway_client_names`. Every other request below `/_internal/v1` is answered
+with `403` `{"status":"Forbidden","error":"client certificate required"}`. A client certificate is asked for but
+not required on the listener: the health check, the metrics, the OpenAPI document and the control plane (with its
+token) are served without one. A certificate that is given and does not chain to a CA of `client_ca_files` fails the
+TLS handshake.
+
+```toml
+[api.internal_tls]
+cert_file = "/etc/maeve/internal-tls/tls.crt"
+key_file = "/etc/maeve/internal-tls/tls.key"
+client_ca_files = ["/etc/maeve/internal-ca/ca.crt"]
+gateway_client_names = ["spiffe://example.org/maeve-gateway"]
+```
+
+* With `[tenancy] mode = "multi"` the section is required: the manager does not start without it, unless the
+  `ENVIRONMENT` environment variable is `dev`, where it logs the warning `internal API is unauthenticated (dev mode)`
+  instead. Single-tenant mode works with and without it.
+* The manager does not start when the section has no `gateway_client_names`, no `cert_file`, `key_file` or
+  `client_ca_files`, or when one of the files cannot be read or used (a key that does not belong to the
+  certificate, a CA file without a certificate). The message names the key of the setting.
+* `cert_file` and `key_file` are read again when they change, checked at most once a minute when a client connects,
+  so a renewed certificate is served without a restart. A pair that cannot be used (a file that is half written, a
+  key of another certificate) is not served: the last good certificate stays and a warning is logged until the next
+  check.
+* `client_ca_files` is read at startup only: to add or replace a CA, restart the manager (put the new CA next to the
+  old one first, so that the certificates of both are accepted while the gateway changes over).
+* The gateway calls the manager at an `https://` address with `--manager-client-cert`, `--manager-client-key` and
+  `--manager-ca-cert` (see [the gateway](../../docs/gateway.md#calls-to-the-manager)). How the certificates are issued
+  and renewed in a deployment, and the local certificates (`make internal-certs` in `config/certificates`), are
+  described in [the manager documentation](../../docs/manager.md#internal-tls-between-the-gateway-and-the-manager).
 
 ## Transport settings
 
@@ -386,9 +445,11 @@ and `sync-triggers` (send what is pending to the charge stations, every `sync_in
 `cdr-sweep` (these four not with Firestore storage), `message-log-maintenance` (every
 hour, not with Firestore storage, see [the message log](#the-message-log)),
 `status-history-prune` (every 24 hours, not with Firestore storage, see
-[the status history](#the-status-history)), and `presence-rollover` (every minute; it has
+[the status history](#the-status-history)), `presence-rollover` (every minute; it has
 work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
-storage, see [the presence ledger](#the-presence-ledger). A job runs
+storage, see [the presence ledger](#the-presence-ledger), and `pki-rotate` (every hour,
+only with a `[pki] key_backend` that creates keys, see
+[the CAs of the tenants](#the-cas-of-the-tenants)). A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -803,6 +864,437 @@ Firestore storage has no presence ledger: the usage is answered with 501.
 completeness_lag = "10m"
 ```
 
+#### The trust anchors of a tenant
+
+A charge station whose security profile is TLS with a client certificate proves who it is
+with that certificate. The trust anchors of an org are the CA certificates that the
+client certificates of its charge stations may chain to: the intermediate CAs that the
+platform keeps for the org (`platform_intermediate`), and the certificates of CAs of its
+own that the org uploaded (`uploaded`). A trust anchor is trusted while it is not revoked
+and its validity has not ended. The gateway reads the trusted ones, with the revoked
+certificates of the org, from the
+[internal API](../internalapi/README.md#look-up-the-trust-of-a-tenant).
+
+An org manages the CA certificates that it uploaded through the API (`/api/v0`):
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /trust-anchors?orgId=` | `cpms.station.read` | Every trust anchor of the org in the order in which they were added, also the revoked and the expired ones: `id`, `kind`, `label`, `fingerprintSha256`, `subject`, `notBefore`, `notAfter`, `signing`, `generation` (a platform intermediate only), `revokedAt` (a revoked one only) and `createdAt`. Never a certificate, a key or the reference of a key. The list is complete, without pages |
+| `POST /trust-anchors` | `cpms.pki.manage` | Uploads the certificate of a CA: `certificatePem`, and optionally `label` and `orgId`. Answers 201 with the trust anchor |
+| `DELETE /trust-anchors/{anchorId}?orgId=` | `cpms.pki.manage` | Deletes a trust anchor that the org uploaded. A platform intermediate is not deleted: 409 with the error `invalid_state` |
+
+The org is the one in `orgId`, and without it the org of the caller. An org outside the
+scope of the caller, and a trust anchor that the org does not have, is answered with 404.
+
+An upload is one PEM block of the type `CERTIFICATE`, at most 16384 characters with the
+text around it, and nothing else: never a private key. It must be the certificate of a CA
+whose key usage allows signing certificates, and its validity must not have ended; a
+certificate whose validity has not started yet is taken. A certificate of the CA of the
+platform itself (its root, an issuing CA, or what one of them signed, such as the
+intermediate of any org) is refused: an org that trusted one would accept the client
+certificates of charge stations of other orgs. An upload that breaks one of these rules is
+answered with 422 and the field (`certificatePem`), and the answer never repeats the text
+that was sent; one that breaks the schema of the request with 400. A certificate that the
+org has as a trust anchor already is answered with 409 and the error `already_exists`; the
+same certificate can be a trust anchor of several orgs. An org has at most 32 uploaded
+trust anchors, and an upload beyond that is answered with 409 and the error
+`limit_reached`; its platform intermediates do not count. The manager logs every upload
+and every delete with the org, the id of the trust anchor and the caller.
+
+A tenant that is suspended reads its trust anchors and cannot upload or delete one (403,
+`tenant_suspended`): its charge stations keep connecting with the trust anchors that it
+has. Deleting a trust anchor disconnects no charge station. A charge station whose
+certificate chains to that trust anchor only is refused when it connects again, once the
+gateway has read the trust of the org again.
+
+Trust anchors are only stored in PostgreSQL and in memory: with Firestore the three
+operations answer 501. With PostgreSQL the uploads of an org run one at a time, under the
+session advisory lock of the CA of the org, so that the limit holds on every instance of
+the manager: the manager needs connections that reach PostgreSQL directly, or through a
+pooler in session mode.
+
+#### The keys of the station PKI
+
+The CAs of the station PKI (the issuing CAs of the platform and the intermediate CAs of
+the tenants) sign with keys that the manager does not store. The manager stores a key
+reference with every CA and has the place that the reference names sign:
+
+| Key reference | Where the key is |
+|---------------|------------------|
+| `vault-transit://{mount}/{key}?version={n}` | Version `n` of a key of the Transit engine of Vault that is mounted at `mount`. The key never leaves Vault: the manager sends what is to be signed, and Vault records every signature in its audit log. Used when `[vault] address` is set |
+| `gcp-secret://projects/{project}/secrets/{secret}/versions/{number}` | A private key in PEM in a version of a secret of Google Secret Manager, read with the application default credentials of the manager each time the key is needed. Such a key is only used, never created. The version is a number: an alias such as `latest` is refused |
+| `file://{absolute path}` | A private key in a PEM file. Used with the "file" key backend only, which is for development |
+
+Without `[vault]` and `[pki]` nothing changes for a deployment: the manager makes no
+connection to Vault and creates no keys. Whatever then needs a key in Vault, or a new
+key, is told that there is no key backend; the manager starts and serves its charge
+stations as before.
+
+```toml
+[vault]
+address = "https://vault.vault.svc:8200"
+ca_cert_file = "/etc/vault/ca.pem"
+kubernetes_role = "maeve-manager"
+
+[pki]
+key_backend = "vault-transit"
+transit_mount = "transit"
+tenant_key_prefix = "station-tenant-"
+```
+
+**Vault.** With `auth_method = "kubernetes"` the manager logs in to Vault with the token
+of its service account when it starts, renews the token that Vault gives it for as long
+as Vault allows, and logs in again before that token ends, or when Vault refuses a token
+that is older than five minutes (it may have been revoked). The policy and the role that
+the manager needs in Vault are described in
+[the manager overview](../../docs/manager.md#the-keys-of-the-station-pki-in-vault).
+
+A Vault that cannot be reached, or that refuses the login, never stops the manager and
+never delays its start: nothing is asked of Vault while the manager is put together. The
+login that fails is logged as an error and tried again, first after 5 seconds and then
+after twice the time of the try before, a minute at most. Until a login succeeds, what
+needs a key in Vault fails with an error for its caller, and everything else goes on: the
+charge stations stay connected and are served.
+
+Every request to Vault takes `request_timeout` at most, and so does a signature or the
+creation of a key as a whole, the login that it may need included. The manager sends a
+request once: when a signature fails or is not answered in time, its caller gets the
+error and decides, and nothing is signed a second time behind its back.
+
+A key reference pins the version of the key, because the certificate of a CA is bound to
+one public key: a key that is rotated in Vault still signs with the version of its
+reference, and a reference without a version is refused. Before the manager uses a
+signature of Vault, it checks it against the public key of that version; a signature of
+another key (the key was replaced under its name) is refused.
+
+The keys that the manager creates are of the type `transit_key_type` and cannot be
+exported or backed up in plaintext. Creating a key of a name that Vault has already does
+not change that key: it is used if it is of the same type and cannot be exported, and
+refused otherwise. The manager signs with ECDSA keys only. The name of a key has 1 to 128
+letters, digits, `_`, `-` and `.`, and is checked before anything is asked of Vault.
+
+Where Vault is, how it is trusted and who the manager is come from `[vault]` only: the
+`VAULT_*` environment variables of the command line of Vault (`VAULT_ADDR`,
+`VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_NAMESPACE`, `VAULT_TOKEN` and the others) do
+not change the connection, except that `VAULT_TOKEN` is the default of `token_env`. The
+library of Vault still reads them: with `[vault] address` set, one that it cannot read
+(a `VAULT_CACERT` file that does not exist, say) stops the manager at its start with an
+error that names it. The manager warns at its start when the address is not an `https`
+URL.
+
+**Development.** Two settings are refused at startup unless the `ENVIRONMENT`
+environment variable is "dev", like the API authentication mode "dev":
+
+* `[vault] auth_method = "token"` uses the token in the environment variable that
+  `token_env` names, e.g. the root token of a Vault in dev mode. Whoever configures the
+  manager has that token, and it is not renewed.
+* `[pki] key_backend = "file"` creates the keys as files: `{file_key_dir}/{name}.pem`, an
+  ECDSA P-256 key in PKCS #8, readable by the user of the manager only (mode 0600) in a
+  directory that the manager creates for that user only (mode 0700). A key file that
+  exists is the key of its name and is never written again. Who can read the files has
+  the keys of the CAs.
+
+```toml
+[pki]
+key_backend = "file"
+file_key_dir = "/var/lib/manager/dev-keys"
+```
+
+The manager never logs a token of Vault, the token of its service account, a key or a
+whole answer of Vault. Its log names the key, the mount and the path of a request that
+failed; the errors that it gives to its callers do not.
+
+#### The CAs of the tenants
+
+The certificates of the charge stations of a tenant are signed by a CA of that tenant.
+The station PKI has three levels: a root that is kept offline, an issuing CA of the
+platform that the root signed, and below it one CA for each tenant. The manager creates,
+renews and replaces the CAs of the tenants by itself; only the issuing CA is set up by
+hand, with the [pki commands](#the-pki-commands).
+
+A deployment that does not run a station PKI does not notice any of this: without a
+`[pki] key_backend` that creates keys, or without an active issuing CA, nothing is
+created, no job runs for it and nothing is logged above the debug level. With Firestore
+storage there is no station PKI.
+
+**What a tenant CA is.** A certificate that the active issuing CA signed, and a key of
+its own that the key backend created and keeps:
+
+| | |
+|---|---|
+| Subject | Common name `Station CA <slug of the tenant> G<generation>`, organizational unit the org id of the tenant, and the organization of `ca_organization` when that is set. In single-tenant mode the CA of the default org, which is no tenant, is `Station CA G<generation>` |
+| Validity | From now for `intermediate_validity`, and never longer than the issuing CA |
+| Constraints | A CA that signs certificates of charge stations only: no CA below it (path length 0), for TLS client and server authentication |
+| Key | Named `<tenant_key_prefix><org id without hyphens>-g<generation>`, one key for each generation |
+| Generation | 1 for the first CA of a tenant, then 2, 3, ... A number is never used again, also not after a revocation |
+
+A tenant has one CA that signs its new certificates. The earlier generations stay trust
+anchors of the tenant until their certificates end, so the certificates that they signed
+keep working. The state of a tenant (a suspension, its billing) is never looked at: its
+CA is created and renewed all the same, and its charge stations keep their certificates.
+
+**When it is created.** With `auto_provision = true` (the default) a tenant gets its CA
+in the background as soon as it needs one:
+
+* when the platform sends a tenant config whose `default_security_profile` is `SP3`
+  (`PUT /_control/v1/tenants/{org_id}`);
+* when a charge station of the tenant is registered with the certificate security
+  profile (`POST /api/v0/cs/{csId}` with `securityProfile` 2, or without one in a tenant
+  whose default is `SP3`).
+
+Neither request waits for the CA, and neither fails with it: the request is answered
+first. The manager creates two CAs at a time, each within 30 seconds, and keeps up to 64
+tenants waiting; a request beyond that is dropped with a warning and made again by the
+next request for the tenant. With `auto_provision = false` none of this happens, and a
+tenant gets its CA when it is asked for (`manager pki tenant-ca ensure`). The CAs that
+exist are renewed whatever `auto_provision` says.
+
+Whatever `auto_provision` says, a tenant that has no CA gets it when a charge station of
+the tenant asks for its certificate and the
+[`tenant_local` provider](#tenant-local-charge-station-certificate-provider) signs it:
+the CA is created in that request, before the certificate is signed.
+
+Several instances of the manager never create two CAs for a tenant: a generation is
+created under a lock of the tenant in the database, and the CA and its event are stored
+in one transaction. A creation that failed half way is finished by the next one with the
+same generation and the same key.
+
+**When it is renewed.** The job `pki-rotate` runs every hour (see
+[background jobs](#background-jobs)) and gives a tenant the next generation of its CA
+when:
+
+* the certificate of the signing CA ends within `rotate_before`;
+* the signing CA was signed by an issuing CA that is not the active one any more;
+* the signing CA was revoked and the tenant has none since.
+
+A run creates 500 CAs at most; the rest is done by the next runs. A tenant for which it
+fails is logged and tried again by the next run, and does not stop the others. A CA
+whose certificate ends with the issuing CA cannot get a longer one from that issuing CA:
+it is renewed when another issuing CA is active, and the job warns about it until then.
+No CA is created under an issuing CA that ends within the validity of the certificate of
+a charge station (`[charge_station_cert_provider.tenant_local] validity`, a year by
+default): activate its successor before that. For the same reason the manager does not
+start when `intermediate_validity` is not longer than that validity.
+
+**Revocation** is an action of the platform, made with the
+[pki commands](#the-pki-commands). A revoked CA of a tenant is no trust anchor any more:
+the certificates that it signed are refused, and the charge stations need new ones. A
+tenant whose signing CA is revoked gets the next generation at once. Revoking an issuing
+CA revokes every tenant CA that it signed; the tenants get new CAs under the active
+issuing CA, by the command and, for what is left, by the job. While no issuing CA is
+active, no CA is created: the revocations are recorded all the same.
+
+**The event.** Every new signing CA of a tenant, the first one and each renewal, is
+stored with an event `pki.intermediate_rotated` in the same database transaction
+(subject `cpms.pki.intermediate_rotated.<org_id>`, resource
+`urn:cpms:<org_id>:trust_anchor/<anchor_id>`):
+
+| Field                | Description |
+|----------------------|-------------|
+| `org_id`             | The org of the tenant |
+| `anchor_id`          | The id of the new CA among the trust anchors of the tenant |
+| `generation`         | Its generation |
+| `fingerprint_sha256` | The SHA-256 fingerprint of its certificate, in lowercase hex |
+| `not_after`          | When its certificate ends |
+| `reason`             | Why the tenant got it: `created` (its first CA), `expiring`, `issuing_ca_changed`, `revoked` or `manual` (a command) |
+
+#### The certificates of the charge stations
+
+With the [`tenant_local` provider](#tenant-local-charge-station-certificate-provider) the
+manager signs the client certificate of a charge station with the CA of the tenant that
+owns the station, when the station asks for it: with an OCPP 2.0.1 `SignCertificate` for
+the certificate type `ChargingStationCertificate`, with the same request in a Plug &
+Charge `DataTransfer` of OCPP 1.6, or with the `SignCertificate` of the OCPP 1.6 security
+extension (see [the certificate messages of OCPP 1.6](#the-certificate-messages-of-ocpp-16)).
+The gateway then accepts the certificate for that tenant only: it checks a client
+certificate against the trust anchors of the tenant of the station.
+
+**What is checked.** The request is refused (the station is answered `Rejected`) unless:
+
+* it is one certificate signing request (PKCS #10, one PEM block `CERTIFICATE REQUEST`)
+  whose signature verifies with its own key, an ECDSA key on P-256 or P-384 or an RSA key
+  of 2048 bits or more;
+* it has exactly one common name, and that is the id of the charge station, byte for
+  byte: the id with which the station connects, never with the org key of the tenant in
+  front of it;
+* one of its organizations (`O`) is accepted, as the gateway checks it: one of the
+  `accepted_cert_org_names` of the [tenant config](#tenant-config), anything when that
+  list is empty or the tenant was never sent a config, and `[api] org_name` for a charge
+  station whose org is no tenant (always so in single-tenant mode) or whose tenant config
+  cannot be read. Give `[api] org_name` of the manager and `--org-name` of the gateway
+  the same name.
+
+The certificate has the subject of the request (the attributes that a certificate name
+usually has, with its one common name) and its public key, and nothing else of the
+request: no extension, no alternative name, no key usage of the request. It is never a
+CA. Its key usage is digital signature (and key encipherment for an RSA key), its
+extended key usages TLS client and server authentication, and it is valid from five
+minutes before it was signed for `validity`, never longer than the CA that signed it.
+The station is given the certificate, the CA of its tenant and the issuing CA, never the
+root.
+
+The state of a tenant is never looked at: a charge station of a suspended or cancelled
+tenant gets its certificate, so that it keeps charging. A tenant without a CA gets one in
+the request (see [the CAs of the tenants](#the-cas-of-the-tenants)); without a key backend
+that works or without an active issuing CA the request is refused, and the manager logs
+one warning for it with the reason. There is no limit to the certificates that a charge
+station can ask for.
+
+**The register.** Every certificate is recorded before it is handed out, by its serial
+number and the fingerprint of the CA that signed it, with its own fingerprint, the
+charge station and its validity; a certificate that cannot be recorded is not handed
+out. The certificate is also stored in the certificate table that the gateway looks up
+when a proxy in front of it terminates TLS. Both are written with the event below in one
+database transaction.
+
+**List and revoke.** The API (`/api/v0`) lists the certificates of a charge station and
+revokes one:
+
+| Operation | Permission | What it does |
+|-----------|------------|--------------|
+| `GET /cs/{csId}/issued-certificates?limit=&cursor=` | `cpms.station.read` | The certificates of the charge station, the newest first, with the revoked and the expired ones, one page at a time (`limit` 1 to 200, 50 by default; `nextCursor` is the `cursor` of the next page and `null` after the last one): `serialNumber`, `chargeStationId` (without the org key), `issuerFingerprintSha256`, `fingerprintSha256`, `notBefore`, `notAfter`, `createdAt`, and for a revoked one `revokedAt`, `revocationReason` and `revokedBy` |
+| `POST /cs/{csId}/issued-certificates/{serialNumber}/revoke` | `cpms.pki.manage` | Revokes the certificate with the serial number (lowercase hex digits; leading zeros are ignored). The body is `{"reason": "..."}` with `keyCompromise`, `cessationOfOperation`, `superseded` or `unspecified`. Answers 200 with the certificate |
+
+A charge station outside the scope of the caller, and a serial number that the platform
+did not issue to that charge station (also one of another charge station of the same
+org), is answered with 404. A certificate that is revoked already is answered with 409
+and the error `already_revoked`; a revocation cannot be undone. A tenant that is
+suspended lists its certificates and cannot revoke one (403, `tenant_suspended`), as for
+its trust anchors. The manager logs every revocation with the org, the charge station,
+the serial number, the reason and the caller, who is also recorded as `revokedBy`.
+
+A revoked certificate is refused when the charge station connects with it, once the
+gateway has read the trust of the tenant again (`--trust-cache-ttl` of the gateway, 60
+seconds by default). A charge station that is connected with it stays connected until it
+disconnects: a revocation closes no connection. The CAs of the tenants are revoked by the
+platform with the [pki commands](#the-pki-commands), not through this API.
+
+The register is only kept in PostgreSQL and in memory: with Firestore the manager does not
+start with `tenant_local`, and the two operations answer 501.
+
+**The events.** Both are stored in the transaction of the change (resource
+`urn:cpms:<org_id>:station_certificate/<serial_number>`):
+
+* `pki.certificate_issued` (subject `cpms.pki.certificate_issued.<org_id>`), for every
+  certificate that `tenant_local` signs; the actor is the charge station;
+* `pki.certificate_revoked` (subject `cpms.pki.certificate_revoked.<org_id>`), for every
+  revocation; the actor is the caller.
+
+| Field                       | Description |
+|-----------------------------|-------------|
+| `org_id`                    | The org of the certificate |
+| `station_key`               | The charge station, with the org key of its tenant in multi-tenant mode |
+| `station_id`                | The id of the charge station, the common name of the certificate |
+| `serial_number`             | The serial number of the certificate, in lowercase hex without leading zeros |
+| `issuer_fingerprint_sha256` | The SHA-256 fingerprint of the CA that signed it, in lowercase hex |
+| `fingerprint_sha256`        | The SHA-256 fingerprint of the certificate, in lowercase hex |
+| `not_before`, `not_after`   | Its validity |
+| `reason`                    | `pki.certificate_revoked` only: why it was revoked |
+| `revoked_at`                | `pki.certificate_revoked` only: when |
+| `revoked_by`                | `pki.certificate_revoked` only: the subject of the caller, followed by `;act=` and whoever acted as it when somebody did |
+
+#### The certificate messages of OCPP 1.6
+
+An OCPP 1.6 charge station handles certificates in one of two ways: with the OCPP 2.0.1
+certificate messages inside `DataTransfer` messages of the vendor
+`org.openchargealliance.iso15118pnc` (ISO 15118 Plug & Charge), or with the messages of
+the security extension of OCPP 1.6 ("Improved security for OCPP 1.6-J"). The manager
+speaks both. Which one it uses to send a certificate or a trigger to a charge station
+depends on what it has recorded of the charge station.
+
+**The charge station asks for its certificate.** A `SignCertificate` call of the security
+extension is signed by the [charge station certificate provider](#charge-station-certificate-provider)
+of the manager as a certificate of the charge station operator, for the charge station of
+the connection: the request names no charge station, and with `tenant_local` its common
+name must be the id of that charge station (see
+[the certificates of the charge stations](#the-certificates-of-the-charge-stations)). A
+request that is not signed is answered `Rejected`, with one warning in the log, and
+nothing else happens. A request that is signed is answered `Accepted`, and once that
+answer is sent the certificate chain is queued for the charge station as a
+`CertificateSigned` command of the command queue (actor `system:sign-certificate`), in
+the org of the charge station: it is sent after the answer, when the charge station has
+no other command waiting for its answer, and its result (`GET /commands/{commandId}`,
+event `command.completed`) says whether the charge station installed it. The state of
+the tenant is never looked at, here or in the command queue: the charge station of a
+suspended tenant gets its certificate.
+
+The chain is never kept with the certificates that the certificate sync installs, so it
+is never sent a second time in a `DataTransfer`. OCPP 1.6 allows 10 000 characters for
+the chain: a chain that is longer, or that cannot be queued for another reason, is not
+delivered, and the manager logs an error with the charge station and the serial number
+of the certificate (never the request or the chain). With `tenant_local` that certificate
+is in the register all the same and can be revoked. The charge station asks again after
+its `CertSigningWaitMinimum`.
+
+The Plug & Charge `SignCertificate` in a `DataTransfer` works as before, for every charge
+station.
+
+**What the manager records.** For every charge station the manager records whether it
+speaks the security extension: yes, no, or not known. It is read as
+`ocpp16SecurityExtension` (`true`, `false` or `null`) of `GET /cs/{csId}/status`.
+
+* The manager records yes by itself, when nothing is recorded, as soon as the charge
+  station sends a message that only the security extension has (`SignCertificate`,
+  `SecurityEventNotification`, `SignedFirmwareStatusNotification`,
+  `LogStatusNotification`) or reports one of its configuration keys
+  (`CertificateStoreMaxLength`, `CertificateSignedMaxChainSize`) in the answer to a
+  `GetConfiguration`.
+* `PUT /cs/{csId}/ocpp16-security-extension` with `{"supported": true}`, `false` or
+  `null` (permission `cpms.station.write`, answers 204) sets it by hand. The manager
+  never changes a yes or a no: `false` switches the messages off for a charge station
+  that does not handle them well, and `null` lets the manager find out again. A charge
+  station outside the scope of the caller is answered with 404, and a suspended tenant
+  cannot change it (403, `tenant_suspended`).
+* Registering the charge station again, or changing its auth details, keeps the record.
+
+**What the manager sends.** Only for an OCPP 1.6 charge station with a yes:
+
+| Operation | With the security extension | Otherwise |
+|-----------|-----------------------------|-----------|
+| `POST /cs/{csId}/certificates` | A certificate of the type `CSMS` or `MF` becomes an `InstallCertificate` command (`CentralSystemRootCertificate`, `ManufacturerRootCertificate`), one for each certificate, and the answer is 202 with `{"commands": [...]}`. It is not kept for the certificate sync. A certificate with the status `Accepted` (installed already) and every certificate of another type (`V2G`, `MO`) is kept for the certificate sync as before, also in the same request; a request without a command is answered 200 | Every certificate is kept with the charge station, and the certificate sync sends what is not installed in a `DataTransfer` |
+| `POST /cs/{csId}/trigger` | `SignChargingStationCertificate` becomes an `ExtendedTriggerMessage` command for `SignChargePointCertificate`, which makes the charge station send its `SignCertificate`. Every other trigger is sent as before | `SignChargingStationCertificate` is a `TriggerMessage` in a `DataTransfer` |
+
+Every certificate of a request to `POST /cs/{csId}/certificates` is checked before
+anything is kept or queued: a certificate of more than 5500 characters cannot be sent in
+an `InstallCertificate` and is refused (400, `invalid_payload`). The commands are queued
+one after the other; if one cannot be queued, the ones before it stay queued.
+
+`GET /cs/{csId}/certificates` and `DELETE /cs/{csId}/certificate` become
+`GetInstalledCertificateIds` and `DeleteCertificate` commands for every OCPP 1.6 charge
+station, whatever is recorded.
+
+With Firestore there is no command queue and nothing is recorded: the `SignCertificate`
+of the security extension is answered `NotImplemented`, the record always reads `null`,
+the `PUT` operation answers 501, and every certificate and trigger goes in a
+`DataTransfer`, as before.
+
+#### The pki commands
+
+`manager pki` manages the CAs of the station PKI from the command line. The commands
+read the config file of the manager (`--config-file`, as `manager serve`) and work on
+its PostgreSQL storage and its key management; they start nothing else of the manager
+and never run database migrations. No command prints the key of a CA: a key is created
+and used where the key backend keeps it, and a command prints its reference. The one key
+that a command writes to a file is the key of the root that `dev-bootstrap` makes for
+development. A command that refuses what it is asked ends with an error and a status
+that is not zero.
+
+| Command | What it does |
+|---------|--------------|
+| `pki issuing-ca create-csr --name <key> --subject <subject> --out <file>` | Creates the key of a new issuing CA in the key backend and writes a certificate request (PKCS #10, PEM) for the root to sign. The subject is a list like `"CN=Station Issuing CA G2,O=Example"` (`CN`, `O`, `OU`, `C`, `L`, `ST`). A file that exists is not overwritten |
+| `pki issuing-ca import --cert <file> --root <file> --key-ref <reference> [--activate]` | Checks and stores the certificate that the root signed. Refused unless the root signed it, both certificates are valid now, it is a CA that may sign certificates and allows a CA below it (path length 1 at least, or none; the root 2 at least, or none), and the key reference gives the key of the certificate, with which the manager can sign |
+| `pki issuing-ca list` | Lists the issuing CAs with their state: `active`, `not active`, `revoked` or `ended` |
+| `pki issuing-ca activate --id <id>` | Makes an issuing CA the one that signs the tenant CAs, after checking its key. The job then renews the tenant CAs of the other issuing CAs under it |
+| `pki issuing-ca revoke --id <id> [--yes]` | Revokes an issuing CA and every tenant CA that it signed. Without `--yes` it only says what it would revoke, and for how many orgs |
+| `pki tenant-ca ensure --org-id <org id>` | Creates the CA of a tenant that has none |
+| `pki tenant-ca rotate --org-id <org id>` | Gives a tenant the next generation of its CA; nothing is revoked |
+| `pki tenant-ca list --org-id <org id>` | Lists the CAs that the certificates of the charge stations of a tenant may chain to |
+| `pki tenant-ca revoke --org-id <org id> --anchor-id <id> --reason <text> [--yes]` | Revokes one CA of a tenant. Without `--yes` it only says what it would revoke |
+| `pki dev-bootstrap --dir <directory>` | For development: creates a root and an issuing CA, stores and activates the issuing CA, and writes `root.pem`, `root-key.pem` and `issuing-ca.pem` to the directory. Only with the `ENVIRONMENT` environment variable "dev" and `key_backend = "file"`, on a station PKI without an issuing CA |
+
+How an issuing CA is set up with these commands is described in
+[the manager overview](../../docs/manager.md#setting-up-an-issuing-ca).
+
 ### Contract certificate validator
 
 There is just one contract certificate validator implementation:
@@ -834,9 +1326,10 @@ There is no additional configuration for the default contract certificate provid
 
 ### Charge station certificate provider
 
-There are four charge station certificate provider implementations:
+There are five charge station certificate provider implementations:
 * [`opcp`](#opcp-charge-station-certificate-provider) - charge station certificates are issued using the EST service from the Open Plug&Charge Protocol (OPCP)
 * [`local`](#local-charge-station-certificate-provider) - charge station certificates are issued using a CA implemented by the CSMS
+* [`tenant_local`](#tenant-local-charge-station-certificate-provider) - the certificates of the charge stations are signed with the CA of the tenant of each station, and recorded so that they can be revoked
 * [`delegating`](#delegating-charge-station-certificate-provider) - supports different charge station certificate providers for issuing V2G and CSO certificates
 * [`default`](#default-charge-station-certificate-provider) - returns an error for all requests
 
@@ -853,6 +1346,42 @@ There are four charge station certificate provider implementations:
 |------|------------------------------|-------------------------------------------------------------------------------------|
 | cert | [LocalSource](#local-source) | The source that provides the signing certificate, must be a PEM encoded certificate |
 | key  | [LocalSource](#local-source) | The source that provides the signing key, must be a PEM encoded private key         |
+
+#### Tenant local charge station certificate provider
+
+Signs the certificates of the charge stations (not the V2G certificates) with the CA of
+the tenant of each station, which it creates when the tenant has none, as
+[the certificates of the charge stations](#the-certificates-of-the-charge-stations)
+describes.
+
+| Key      | Type     | Default   | Description |
+|----------|----------|-----------|-------------|
+| validity | duration | `"8760h"` | How long a certificate is valid; never longer than the CA that signs it. The CAs of the tenants are created for it: it must be shorter than `[pki] intermediate_validity` |
+
+The manager does not start with `tenant_local` when the storage is Firestore (it keeps no
+station PKI), when no `[pki] key_backend` creates keys (`vault-transit` with a
+`[vault] address`, or `file` for development), when `validity` is not shorter than
+`[pki] intermediate_validity`, or when it is the `v2g` provider of `delegating`. A Vault
+that cannot be reached at the start does not stop it: the certificate requests are
+refused until Vault answers. The other providers are not changed by any of this.
+
+A deployment that signs the certificates of the charge stations with the CAs of its
+tenants and gets the V2G certificates from a certificate pool:
+
+```toml
+[charge_station_cert_provider]
+type = "delegating"
+
+[charge_station_cert_provider.delegating.v2g]
+type = "opcp"
+# url and auth of the OPCP service
+
+[charge_station_cert_provider.delegating.cso]
+type = "tenant_local"
+
+[charge_station_cert_provider.delegating.cso.tenant_local]
+validity = "8760h"
+```
 
 #### Delegating charge station certificate provider
 

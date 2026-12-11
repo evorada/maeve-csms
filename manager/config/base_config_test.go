@@ -204,6 +204,28 @@ func TestParseConfig(t *testing.T) {
 		Usage: config.UsageConfig{
 			CompletenessLag: "15m",
 		},
+		Vault: config.VaultConfig{
+			Address:                 "https://vault.vault.svc:8200",
+			CACertFile:              "/etc/vault/ca.pem",
+			Namespace:               "charging",
+			AuthMethod:              "kubernetes",
+			KubernetesRole:          "station-manager",
+			KubernetesMount:         "kubernetes-eu",
+			ServiceAccountTokenFile: "/var/run/secrets/tokens/vault",
+			TokenEnv:                "STATION_VAULT_TOKEN",
+			RequestTimeout:          "3s",
+		},
+		PKI: config.PKIConfig{
+			KeyBackend:           "vault-transit",
+			TransitMount:         "transit-eu",
+			TransitKeyType:       "ecdsa-p384",
+			FileKeyDir:           "/var/lib/manager/keys",
+			TenantKeyPrefix:      "eu-station-tenant-",
+			IntermediateValidity: "26280h",
+			RotateBefore:         "2160h",
+			AutoProvision:        false,
+			CAOrganization:       "Example Charging",
+		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{
 			Urls: []string{"nats://localhost:4222"},

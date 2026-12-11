@@ -333,6 +333,46 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"transaction_id":"0193b2c4-0000-7000-8000-00000000aaaa","location_id":"0193b2c4-0000-7000-8000-000000000001",` +
 				`"elapsed_s":7260,"limit_s":7200,"occurred_at":"2026-11-27T10:30:00Z"}`,
 		},
+		"pki.intermediate_rotated": {
+			payload: events.PkiIntermediateRotatedData{
+				OrgId: "0193b2c4-0000-7000-8000-0000000000a1", AnchorId: "0193b2c5-0000-7000-8000-000000000091", Generation: 2,
+				FingerprintSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				NotAfter:          time.Date(2031, 11, 27, 10, 30, 0, 0, time.UTC), Reason: "expiring",
+			},
+			want: `{"org_id":"0193b2c4-0000-7000-8000-0000000000a1","anchor_id":"0193b2c5-0000-7000-8000-000000000091",` +
+				`"generation":2,"fingerprint_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",` +
+				`"not_after":"2031-11-27T10:30:00Z","reason":"expiring"}`,
+		},
+		"pki.certificate_issued": {
+			payload: events.PkiCertificateIssuedData{
+				OrgId: "0193b2c4-0000-7000-8000-0000000000a1", StationKey: "k7f2.CP001", StationId: "CP001",
+				SerialNumber:            "4e1d0c2a9b",
+				IssuerFingerprintSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				FingerprintSHA256:       "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+				NotBefore:               time.Date(2026, 11, 27, 10, 25, 0, 0, time.UTC),
+				NotAfter:                time.Date(2027, 11, 27, 10, 30, 0, 0, time.UTC),
+			},
+			want: `{"org_id":"0193b2c4-0000-7000-8000-0000000000a1","station_key":"k7f2.CP001","station_id":"CP001",` +
+				`"serial_number":"4e1d0c2a9b","issuer_fingerprint_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",` +
+				`"fingerprint_sha256":"60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",` +
+				`"not_before":"2026-11-27T10:25:00Z","not_after":"2027-11-27T10:30:00Z"}`,
+		},
+		"pki.certificate_revoked": {
+			payload: events.PkiCertificateRevokedData{
+				OrgId: "0193b2c4-0000-7000-8000-0000000000a1", StationKey: "k7f2.CP001", StationId: "CP001",
+				SerialNumber:            "4e1d0c2a9b",
+				IssuerFingerprintSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				FingerprintSHA256:       "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+				NotBefore:               time.Date(2026, 11, 27, 10, 25, 0, 0, time.UTC),
+				NotAfter:                time.Date(2027, 11, 27, 10, 30, 0, 0, time.UTC),
+				Reason:                  "keyCompromise", RevokedAt: payloadTime, RevokedBy: "user:alice;act=svc:support",
+			},
+			want: `{"org_id":"0193b2c4-0000-7000-8000-0000000000a1","station_key":"k7f2.CP001","station_id":"CP001",` +
+				`"serial_number":"4e1d0c2a9b","issuer_fingerprint_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",` +
+				`"fingerprint_sha256":"60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",` +
+				`"not_before":"2026-11-27T10:25:00Z","not_after":"2027-11-27T10:30:00Z","reason":"keyCompromise",` +
+				`"revoked_at":"2026-11-27T10:30:00Z","revoked_by":"user:alice;act=svc:support"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -360,13 +400,14 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 20)
+	assert.Len(t, events.AllTypes, 23)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
-		"tariff.updated", "session.rule_triggered",
+		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
+		"pki.certificate_revoked",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

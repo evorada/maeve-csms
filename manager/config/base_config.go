@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
@@ -49,6 +50,8 @@ type BaseConfig struct {
 	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
 	Presence                  PresenceConfig                  `mapstructure:"presence" toml:"presence"`
 	Usage                     UsageConfig                     `mapstructure:"usage" toml:"usage"`
+	Vault                     VaultConfig                     `mapstructure:"vault" toml:"vault"`
+	PKI                       PKIConfig                       `mapstructure:"pki" toml:"pki"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -204,6 +207,24 @@ var DefaultConfig = BaseConfig{
 	},
 	Usage: UsageConfig{
 		CompletenessLag: usage.DefaultCompletenessLag.String(),
+	},
+	// no address: the manager has no connection to Vault
+	Vault: VaultConfig{ // #nosec G101 -- the name of a file and of an environment variable, not credentials
+		AuthMethod:              pki.VaultAuthKubernetes,
+		KubernetesRole:          "maeve-manager",
+		KubernetesMount:         "kubernetes",
+		ServiceAccountTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+		TokenEnv:                "VAULT_TOKEN",
+		RequestTimeout:          pki.DefaultVaultRequestTimeout.String(),
+	},
+	PKI: PKIConfig{
+		KeyBackend:           pki.SchemeVaultTransit,
+		TransitMount:         "transit",
+		TransitKeyType:       "ecdsa-p256",
+		TenantKeyPrefix:      "station-tenant-",
+		IntermediateValidity: "43800h",
+		RotateBefore:         "4380h",
+		AutoProvision:        true,
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

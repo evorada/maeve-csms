@@ -17,6 +17,10 @@ const (
 	PermCdrWrite = "cpms.cdr.write"
 	// PermCertificateWrite covers the certificate table, which is shared by all orgs.
 	PermCertificateWrite = "cpms.certificate.write"
+	// PermPkiManage covers the station PKI of an org: uploading and deleting the CA
+	// certificates that the client certificates of its charge stations may chain to.
+	// Reading them needs PermStationRead only.
+	PermPkiManage = "cpms.pki.manage"
 	// PermTenantManage covers the control plane: creating, suspending and configuring
 	// tenants.
 	PermTenantManage   = "cpms.tenant.manage"
@@ -37,6 +41,7 @@ var AllPermissions = []string{
 	PermTokenRead,
 	PermTokenWrite,
 	PermCertificateWrite,
+	PermPkiManage,
 	PermTenantManage,
 	PermOcpiConnection,
 	PermMessageLogReadSensitive,
@@ -47,11 +52,14 @@ var AllPermissions = []string{
 // operation only reads. PermConnectorCommand is not one of them: commands to a charge
 // station stay possible, because they can affect a driver on site. PermCertificateWrite
 // and PermOcpiConnection are not either: what they cover does not belong to a tenant.
+// PermPkiManage is one: the CA certificates that an org uploaded are its own, and the
+// charge stations of a suspended tenant keep connecting with the ones that it has.
 var WritePermissions = map[string]bool{
 	PermStationWrite: true,
 	PermTariffWrite:  true,
 	PermCdrWrite:     true,
 	PermTokenWrite:   true,
+	PermPkiManage:    true,
 }
 
 // ManifestPermissions lists the permissions that the platform can give to the callers of

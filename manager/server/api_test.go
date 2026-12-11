@@ -281,7 +281,7 @@ func TestApiAnswersNotFoundForTheChargeStationOfAnotherTenant(t *testing.T) {
 
 	own := get(handler, "/api/v0/cs/"+stationOfA+"/status", tokenOfA)
 	require.Equal(t, http.StatusOK, own.Code, own.Body.String())
-	assert.JSONEq(t, `{"id":"aaaa.CP001","connected":true}`, own.Body.String())
+	assert.JSONEq(t, `{"id":"aaaa.CP001","connected":true,"ocpp16SecurityExtension":null}`, own.Body.String())
 
 	other := get(handler, "/api/v0/cs/"+stationOfA+"/status", tokenOfB)
 	require.Equal(t, http.StatusNotFound, other.Code)

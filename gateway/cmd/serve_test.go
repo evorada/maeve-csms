@@ -4,10 +4,20 @@ package cmd
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,6 +70,171 @@ func TestSocketFlagDefaults(t *testing.T) {
 		}
 	}
 	assert.NotEmpty(t, server.DefaultGatewayId())
+}
+
+func TestTrustFlagDefaults(t *testing.T) {
+	for flag, want := range map[string]string{
+		"tls-trust-cert":      "[]",
+		"trust-proxy":         "false",
+		"trusted-proxy-cidrs": "[]",
+		"trust-cache-ttl":     "1m0s",
+	} {
+		f := serveCmd.Flags().Lookup(flag)
+		if assert.NotNil(t, f, "flag --%s", flag) {
+			assert.Equal(t, want, f.DefValue, "default of --%s", flag)
+		}
+	}
+}
+
+// The headers of a proxy say that a charge station connected with TLS and which client
+// certificate it presented: the gateway does not start when it would take them from
+// every client.
+func TestTrustedProxies(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings trustSettings
+		want     []string
+		wantErr  string
+	}{
+		{name: "the default: no proxy headers", settings: trustSettings{}},
+		{
+			name:     "networks without --trust-proxy are not used",
+			settings: trustSettings{trustedProxyCidrs: []string{"10.0.0.0/8"}},
+		},
+		{
+			name:     "--trust-proxy without networks",
+			settings: trustSettings{trustProxy: true},
+			wantErr:  "--trust-proxy needs --trusted-proxy-cidrs",
+		},
+		{
+			name:     "--trust-proxy with an empty list",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{}},
+			wantErr:  "--trust-proxy needs --trusted-proxy-cidrs",
+		},
+		{
+			name:     "networks",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.0/8", " 192.168.1.0/24 ", "fd00::/8", "203.0.113.7/32"}},
+			want:     []string{"10.0.0.0/8", "192.168.1.0/24", "fd00::/8", "203.0.113.7/32"},
+		},
+		{
+			name:     "a network with the bits of a host",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.1.2.3/8"}},
+			want:     []string{"10.0.0.0/8"},
+		},
+		{
+			name:     "an address without a prefix length",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.5"}},
+			wantErr:  `--trusted-proxy-cidrs: "10.0.0.5" is not a network in CIDR notation`,
+		},
+		{
+			name:     "a host name",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.0/8", "proxy.internal"}},
+			wantErr:  `--trusted-proxy-cidrs: "proxy.internal" is not a network in CIDR notation`,
+		},
+		{
+			name:     "a prefix that is too long",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.0/33"}},
+			wantErr:  `"10.0.0.0/33" is not a network in CIDR notation`,
+		},
+		{
+			name:     "an empty entry",
+			settings: trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.0/8", ""}},
+			wantErr:  `"" is not a network in CIDR notation`,
+		},
+		{
+			// a mistake in the list is a mistake also while the list is not used
+			name:     "a network that is not valid, without --trust-proxy",
+			settings: trustSettings{trustedProxyCidrs: []string{"everything"}},
+			wantErr:  `"everything" is not a network in CIDR notation`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			networks, err := tc.settings.trustedProxies()
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Empty(t, networks)
+				return
+			}
+			require.NoError(t, err)
+			var got []string
+			for _, network := range networks {
+				got = append(got, network.String())
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestTrustedProxiesMatchTheirNetworks(t *testing.T) {
+	networks, err := trustSettings{trustProxy: true, trustedProxyCidrs: []string{"10.0.0.0/8", "fd00::/8"}}.trustedProxies()
+	require.NoError(t, err)
+	contains := func(addr string) bool {
+		for _, network := range networks {
+			if network.Contains(netip.MustParseAddr(addr)) {
+				return true
+			}
+		}
+		return false
+	}
+	assert.True(t, contains("10.255.0.1"))
+	assert.True(t, contains("fd12::1"))
+	assert.False(t, contains("11.0.0.1"))
+	assert.False(t, contains("127.0.0.1"))
+	assert.False(t, contains("::1"))
+}
+
+func TestFallbackTrustRoots(t *testing.T) {
+	dir := t.TempDir()
+	writeCA := func(name string) (string, *x509.Certificate) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		template := &x509.Certificate{
+			SerialNumber:          big.NewInt(time.Now().UnixNano()),
+			Subject:               pkix.Name{CommonName: name},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		path := filepath.Join(dir, name+".pem")
+		require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+		return path, cert
+	}
+	firstPath, first := writeCA("first")
+	secondPath, second := writeCA("second")
+	notPEM := filepath.Join(dir, "not.pem")
+	require.NoError(t, os.WriteFile(notPEM, []byte("hello"), 0o600))
+
+	t.Run("no files: no roots", func(t *testing.T) {
+		roots, err := trustSettings{}.fallbackTrustRoots()
+		require.NoError(t, err)
+		assert.Nil(t, roots)
+	})
+	t.Run("the certificates of every file", func(t *testing.T) {
+		roots, err := trustSettings{tlsTrustCert: []string{firstPath, secondPath}}.fallbackTrustRoots()
+		require.NoError(t, err)
+		want := x509.NewCertPool()
+		want.AddCert(first)
+		want.AddCert(second)
+		assert.True(t, want.Equal(roots))
+	})
+	t.Run("a file that is not there", func(t *testing.T) {
+		roots, err := trustSettings{tlsTrustCert: []string{firstPath, filepath.Join(dir, "missing.pem")}}.fallbackTrustRoots()
+		assert.ErrorContains(t, err, "reading trusted certs")
+		assert.Nil(t, roots)
+	})
+	t.Run("a file without a certificate", func(t *testing.T) {
+		roots, err := trustSettings{tlsTrustCert: []string{notPEM}}.fallbackTrustRoots()
+		assert.ErrorContains(t, err, "no certificate found")
+		assert.Nil(t, roots)
+	})
 }
 
 func TestSocketSettingsValidation(t *testing.T) {

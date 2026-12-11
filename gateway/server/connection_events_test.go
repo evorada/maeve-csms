@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -199,10 +200,11 @@ func TestConnectedEventTakesTheAddressFromTheProxy(t *testing.T) {
 	reg := registry.NewMockRegistry()
 	reg.Add("a.example", tenantStation("aaaa", "CP001"))
 	tr := &fakeTransport{opened: make(chan *fakeSession, 1)}
+	// the test connects from the loopback address
 	srv := startGateway(t,
 		server.WithTransport(tr),
 		server.WithDeviceRegistry(reg),
-		server.WithTrustProxyHeaders(true))
+		server.WithTrustedProxies([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}))
 
 	header := http.Header{}
 	header.Set("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1")
@@ -216,6 +218,40 @@ func TestConnectedEventTakesTheAddressFromTheProxy(t *testing.T) {
 	ev := awaitFakeEvent(ctx, t, session)
 	assert.Equal(t, transport.ConnectionEventConnected, ev.Type)
 	assert.Equal(t, "203.0.113.7", ev.RemoteAddr)
+}
+
+// What a client that is not a trusted proxy writes into X-Forwarded-For is not its
+// address: the address of the connection is.
+func TestConnectedEventIgnoresTheAddressOfAnUntrustedClient(t *testing.T) {
+	for name, opts := range map[string][]server.WebsocketOpt{
+		"no trusted proxies":      nil,
+		"another network trusted": {server.WithTrustedProxies([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			reg := registry.NewMockRegistry()
+			reg.Add("a.example", tenantStation("aaaa", "CP001"))
+			tr := &fakeTransport{opened: make(chan *fakeSession, 1)}
+			srv := startGateway(t, append([]server.WebsocketOpt{server.WithTransport(tr), server.WithDeviceRegistry(reg)}, opts...)...)
+
+			header := http.Header{}
+			header.Set("X-Forwarded-For", "203.0.113.7")
+			conn, _, err := dialStation(ctx, t, srv, "a.example", "CP001", "CP001", "password", header)
+			require.NoError(t, err)
+			defer func() {
+				_ = conn.Close(websocket.StatusNormalClosure, "OK")
+			}()
+
+			session := awaitSession(ctx, t, tr)
+			ev := awaitFakeEvent(ctx, t, session)
+			assert.Equal(t, transport.ConnectionEventConnected, ev.Type)
+			host, _, err := net.SplitHostPort(ev.RemoteAddr)
+			require.NoError(t, err, ev.RemoteAddr)
+			assert.True(t, net.ParseIP(host).IsLoopback(), "the address of the connection, got %s", ev.RemoteAddr)
+		})
+	}
 }
 
 func awaitSession(ctx context.Context, t *testing.T, tr *fakeTransport) *fakeSession {

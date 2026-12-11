@@ -18,6 +18,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
@@ -486,4 +487,85 @@ func TestSpecNamesTheLimitWhereItIsEnforced(t *testing.T) {
 				strings.Contains(*forbidden.Value.Description, "entitlement_limit_exceeded"), "%s %s", method, path)
 		}
 	}
+}
+
+// tenantCARequests records the orgs whose CA was asked for.
+type tenantCARequests struct {
+	orgs []string
+}
+
+func (r *tenantCARequests) RequestTenantCA(orgId string) {
+	r.orgs = append(r.orgs, orgId)
+}
+
+// A charge station that is registered with the certificate security profile has the CA
+// of its org created in the background. The others ask for nothing, and so does a
+// registration that is not stored.
+func TestRegisterChargeStationAsksForTheCAOfTheOrg(t *testing.T) {
+	m := newMultiTenant(t)
+	// tenant A wants client certificates by default, tenant B was never given a config
+	m.setTenantConfig(t, orgA, `{"version":1,"default_security_profile":"SP3"}`)
+	requests := &tenantCARequests{}
+	newServer := func(t *testing.T, opts ...api.ServerOption) http.Handler {
+		t.Helper()
+		domainEvents := &events.OutboxEmitter{Store: m.engine, Orgs: m.scoper.Resolver, Clock: m.clock, Product: events.Product}
+		enforcer := &entitlements.Enforcer{Tenants: m.engine, Counter: m.engine, Mode: m.scoper.Mode}
+		opts = append([]api.ServerOption{api.WithScoper(m.scoper), api.WithEntitlements(enforcer)}, opts...)
+		srv, err := api.NewServer(m.engine, m.clock, ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId), domainEvents, opts...)
+		require.NoError(t, err)
+		return routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
+			p, _ := tenancy.FromContext(r.Context())
+			return p
+		})
+	}
+	r := newServer(t, api.WithTenantCAs(requests))
+	register := func(r http.Handler, caller, csId, body string) int {
+		return serve(r, as(callerOf(caller, tenancy.OrgScopeSelf), http.MethodPost, "/cs/"+csId, body)).Code
+	}
+
+	cases := []struct {
+		name   string
+		caller string
+		csId   string
+		body   string
+		status int
+		want   []string
+	}{
+		{name: "the profile in the request", caller: orgB, csId: "bbbb.SP3", body: `{"securityProfile":2}`, status: http.StatusCreated, want: []string{orgB}},
+		{name: "the default of the tenant", caller: orgA, csId: "aaaa.DEFAULT", body: `{}`, status: http.StatusCreated, want: []string{orgA}},
+		{name: "registered again", caller: orgA, csId: "aaaa.DEFAULT", body: `{}`, status: http.StatusCreated, want: []string{orgA}},
+		{name: "a password in a tenant that wants certificates", caller: orgA, csId: "aaaa.SP2", body: `{"securityProfile":1,"base64SHA256Password":"DEADBEEF"}`, status: http.StatusCreated},
+		{name: "a tenant without a config", caller: orgB, csId: "bbbb.DEFAULT", body: `{"base64SHA256Password":"DEADBEEF"}`, status: http.StatusCreated},
+		{name: "no TLS", caller: orgB, csId: "bbbb.SP1", body: `{"securityProfile":0}`, status: http.StatusCreated},
+		{name: "a request that is refused", caller: orgB, csId: "bbbb.BAD", body: `{"securityProfile":200}`, status: http.StatusBadRequest},
+		{name: "a charge station of another tenant", caller: orgB, csId: "aaaa.OTHER", body: `{"securityProfile":2}`, status: http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requests.orgs = nil
+			require.Equal(t, tc.status, register(r, tc.caller, tc.csId, tc.body))
+			assert.Equal(t, tc.want, requests.orgs)
+		})
+	}
+
+	t.Run("a registration that is not stored", func(t *testing.T) {
+		requests.orgs = nil
+		m.setEntitlements(t, orgB, connectorLimit(0, "hard"))
+		require.Equal(t, http.StatusForbidden, register(r, orgB, "bbbb.FULL", `{"securityProfile":2}`))
+		assert.Empty(t, requests.orgs)
+		got, err := m.engine.LookupChargeStationAuth(context.Background(), "bbbb.FULL")
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+
+	// a manager that creates no tenant CAs by itself registers all the same
+	t.Run("without a requester", func(t *testing.T) {
+		for name, r := range map[string]http.Handler{
+			"none":       newServer(t),
+			"nil":        newServer(t, api.WithTenantCAs(nil)),
+			"turned off": newServer(t, api.WithTenantCAs((*pki.AutoProvisioner)(nil))),
+		} {
+			require.Equal(t, http.StatusCreated, register(r, orgA, "aaaa.WITHOUT", `{"securityProfile":2}`), name)
+		}
+	})
 }

@@ -92,6 +92,26 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
     post:
       summary: Install certificates on the charge station
+      description: |
+        Gives the manager certificates to install on the charge station. They are kept
+        with the charge station and sent to it later, as the manager finds them not yet
+        installed: to an OCPP 1.6 charge station in `DataTransfer` messages of the vendor
+        `org.openchargealliance.iso15118pnc`.
+
+        An OCPP 1.6 charge station that speaks the security extension of OCPP 1.6
+        (`ocpp16SecurityExtension` of `GET /cs/{csId}/status` is `true`) gets the root
+        certificates of the central system (`CSMS`) and of the manufacturer (`MF`) in
+        `InstallCertificate` messages instead, as `CentralSystemRootCertificate` and
+        `ManufacturerRootCertificate`: one command of the command queue
+        (`GET /commands/{commandId}`) for each certificate, whose result is the answer of
+        the charge station. Such a certificate is not kept with the charge station, and
+        the answer is 202 with the commands. Only what would be sent is queued: a
+        certificate with the status `Accepted` is kept with the charge station as before,
+        and so are the certificates of every other type (`V2G`, `MO`), also when they come
+        in the same request. A request that queues nothing is answered 200.
+
+        Nothing is kept and nothing is queued when one of the certificates cannot be
+        read, or cannot be sent in an `InstallCertificate` message.
       operationId: installChargeStationCertificates
       x-permission: cpms.station.write
       parameters:
@@ -109,7 +129,28 @@ paths:
               $ref: '../schemas/schemas.yaml#/components/schemas/ChargeStationInstallCertificates'
       responses:
         '200':
-          description: OK
+          description: The certificates are kept with the charge station, to be sent to it
+        '202':
+          description: |
+            For an OCPP 1.6 charge station that speaks the security extension: the root
+            certificates of the central system and of the manufacturer are queued as
+            `InstallCertificate` commands, which are the body, in the order of the
+            request. The other certificates of the request are kept with the charge
+            station.
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/InstallCertificateCommands'
+        '400':
+          description: |
+            The request is not valid, or a certificate cannot be read. For an OCPP 1.6
+            charge station that speaks the security extension the error starts with
+            `invalid_payload` (followed by the schema error) when a certificate does not
+            make a valid `InstallCertificate` call: OCPP 1.6 allows 5500 characters.
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -124,6 +165,14 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: |
+            The OCPP version of the charge station could not be found when a command
+            was queued (error `station_version_unknown`)
           content:
             application/json:
               schema:

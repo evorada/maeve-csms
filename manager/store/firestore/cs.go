@@ -59,6 +59,13 @@ func (s *Store) LookupChargeStationAuth(ctx context.Context, chargeStationId str
 	}, nil
 }
 
+// SetOcpp16SecurityExtension is not available with Firestore: what a charge station
+// supports of the OCPP 1.6 security extension is not stored, and always reads as not
+// known.
+func (s *Store) SetOcpp16SecurityExtension(context.Context, string, *bool) error {
+	return store.ErrNotImplemented
+}
+
 type chargeStationSetting struct {
 	Value     string    `firestore:"v"`
 	Status    string    `firestore:"s"`

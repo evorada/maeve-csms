@@ -195,6 +195,16 @@ paths:
     $ref: 'paths/messages.yaml#/paths/~1cs~1{csId}~1messages~1{messageId}'
   /cs/{csId}/status-history:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1status-history'
+  /trust-anchors:
+    $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors'
+  /trust-anchors/{anchorId}:
+    $ref: 'paths/trust_anchors.yaml#/paths/~1trust-anchors~1{anchorId}'
+  /cs/{csId}/issued-certificates:
+    $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates'
+  /cs/{csId}/issued-certificates/{serialNumber}/revoke:
+    $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates~1{serialNumber}~1revoke'
+  /cs/{csId}/ocpp16-security-extension:
+    $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1ocpp16-security-extension'
 components:
   securitySchemes:
     bearerAuth:
@@ -550,3 +560,23 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReport'
     AvailabilityReports:
       $ref: 'schemas/schemas.yaml#/components/schemas/AvailabilityReports'
+    TrustAnchorKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorKind'
+    TrustAnchor:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchor'
+    TrustAnchorUpload:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorUpload'
+    TrustAnchorList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TrustAnchorList'
+    RevocationReason:
+      $ref: 'schemas/schemas.yaml#/components/schemas/RevocationReason'
+    IssuedCertificate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificate'
+    IssuedCertificatePage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificatePage'
+    IssuedCertificateRevocation:
+      $ref: 'schemas/schemas.yaml#/components/schemas/IssuedCertificateRevocation'
+    Ocpp16SecurityExtension:
+      $ref: 'schemas/schemas.yaml#/components/schemas/Ocpp16SecurityExtension'
+    InstallCertificateCommands:
+      $ref: 'schemas/schemas.yaml#/components/schemas/InstallCertificateCommands'

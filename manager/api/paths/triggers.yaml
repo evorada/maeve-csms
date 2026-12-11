@@ -10,6 +10,12 @@ paths:
         `TriggerMessage`, every other message as a `DataTransfer` of the vendor
         `org.openchargealliance.iso15118pnc` with the OCPP 2.0.1 `TriggerMessage` request
         as its data.
+
+        An OCPP 1.6 charge station that speaks the security extension of OCPP 1.6
+        (`ocpp16SecurityExtension` of `GET /cs/{csId}/status` is `true`) is asked for
+        `SignChargingStationCertificate` with an `ExtendedTriggerMessage` for
+        `SignChargePointCertificate` instead: it then asks for its certificate with a
+        `SignCertificate` call and gets it in a `CertificateSigned` command.
       operationId: triggerChargeStation
       x-permission: cpms.connector.command
       parameters:

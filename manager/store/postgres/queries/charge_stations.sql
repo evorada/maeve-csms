@@ -23,6 +23,15 @@ SET security_profile = EXCLUDED.security_profile,
     updated_at = NOW()
 RETURNING *;
 
+-- SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
+-- that is not registered. SetChargeStationAuth does not name the column, so what is
+-- recorded here stays when the auth details of a charge station are set again.
+
+-- name: SetOcpp16SecurityExtension :execrows
+UPDATE charge_stations
+SET ocpp16_security_extension = sqlc.narg('supported'), updated_at = NOW()
+WHERE charge_station_id = $1;
+
 -- Settings
 -- name: GetChargeStationSettings :one
 SELECT * FROM charge_station_settings WHERE charge_station_id = $1;

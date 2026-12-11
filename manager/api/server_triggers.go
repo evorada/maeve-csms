@@ -19,8 +19,10 @@ const pncVendorId = "org.openchargealliance.iso15118pnc"
 // TriggerChargeStation asks the charge station to send a message. For an OCPP 1.6
 // charge station it queues a command and answers it: a TriggerMessage for the messages
 // of OCPP 1.6, otherwise the OCPP 2.0.1 TriggerMessage in a Plug & Charge DataTransfer,
-// as the trigger sync sends them. Other charge stations get a trigger message in the
-// store.
+// as the trigger sync sends them. An OCPP 1.6 charge station that speaks the security
+// extension (see nativeCertificateMessages) is asked for the request of its own
+// certificate with an ExtendedTriggerMessage instead. Other charge stations get a trigger
+// message in the store.
 func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(ChargeStationTrigger)
 	if err := render.Bind(r, req); err != nil {
@@ -33,7 +35,13 @@ func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, cs
 		return
 	}
 	if queue {
-		action, payload, err := triggerCommand(req)
+		native := false
+		if req.Trigger == SignChargingStationCertificate {
+			if native, ok = s.nativeCertificateMessages(w, r, csId); !ok {
+				return
+			}
+		}
+		action, payload, err := triggerCommand(req, native)
 		if err != nil {
 			renderInternalError(w, r, "building the payload of a trigger", err)
 			return
@@ -58,8 +66,12 @@ func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, cs
 }
 
 // triggerCommand returns the OCPP 1.6 action and payload that ask a charge station for
-// the message of the trigger.
-func triggerCommand(req *ChargeStationTrigger) (string, any, error) {
+// the message of the trigger. securityExtension says that the charge station speaks the
+// certificate messages of the OCPP 1.6 security extension: the request of its own
+// certificate is then asked for with an ExtendedTriggerMessage, which makes the charge
+// station send a SignCertificate call. The request of a V2G certificate has no message in
+// the extension and stays a Plug & Charge DataTransfer.
+func triggerCommand(req *ChargeStationTrigger, securityExtension bool) (string, any, error) {
 	switch req.Trigger {
 	case BootNotification, DiagnosticsStatusNotification, FirmwareStatusNotification,
 		Heartbeat, MeterValues, StatusNotification:
@@ -67,6 +79,13 @@ func triggerCommand(req *ChargeStationTrigger) (string, any, error) {
 			RequestedMessage: ocpp16.TriggerMessageJsonRequestedMessage(req.Trigger),
 			ConnectorId:      req.ConnectorId,
 		}, nil
+	case SignChargingStationCertificate:
+		if securityExtension {
+			return "ExtendedTriggerMessage", &ocpp16.ExtendedTriggerMessageJson{
+				RequestedMessage: ocpp16.ExtendedTriggerMessageJsonRequestedMessageSignChargePointCertificate,
+				ConnectorId:      req.ConnectorId,
+			}, nil
+		}
 	}
 
 	trigger := &ocpp201.TriggerMessageRequestJson{

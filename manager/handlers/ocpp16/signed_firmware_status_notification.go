@@ -16,6 +16,9 @@ import (
 
 type SignedFirmwareStatusNotificationHandler struct {
 	FirmwareStore store.FirmwareStore
+	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
+	// extension: only such a charge station sends this message.
+	Stations store.ChargeStationAuthStore
 }
 
 func (h SignedFirmwareStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -23,6 +26,8 @@ func (h SignedFirmwareStatusNotificationHandler) HandleCall(ctx context.Context,
 
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(attribute.String("signed_firmware.status", string(req.Status)))
+
+	markSecurityExtension(ctx, h.Stations, chargeStationId)
 
 	if req.RequestId != nil {
 		span.SetAttributes(attribute.Int("signed_firmware.request_id", *req.RequestId))

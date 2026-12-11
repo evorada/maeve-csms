@@ -19,6 +19,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/status"
@@ -77,6 +78,8 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.Presence = presence.NewTracker(engine, engine, noStations{}, clock.RealClock{}, presence.TrackerConfig{})
 		withAll.PresenceRollover = &presence.Rollover{Tracker: withAll.Presence, Stations: engine, Clock: clock.RealClock{}}
 		withAll.PresenceRetention = &presence.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
+		withAll.PKI = &config.PKI{Keys: &pki.MultiKeyManager{Create: &pki.FileKeyManager{Dir: t.TempDir()}}}
+		withAll.PKI.ConfigureTenantCAs(engine, nil, "")
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
@@ -84,7 +87,7 @@ func TestBackgroundJobs(t *testing.T) {
 			connectivity.SweepJobName, events.RelayJobName, events.PurgeJobName,
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
 			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
-			status.PruneJobName, "presence-rollover", "presence-prune",
+			status.PruneJobName, "presence-rollover", "presence-prune", "pki-rotate",
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -95,11 +98,70 @@ func TestBackgroundJobs(t *testing.T) {
 				cdrs.SweepJobName: 45 * time.Second, sessionrules.TimeLimitsJobName: 2 * time.Minute,
 				sessionrules.PurgeJobName: 24 * time.Hour, msglog.JobName: time.Hour,
 				status.PruneJobName: 24 * time.Hour, presence.RolloverJobName: time.Minute,
-				presence.PruneJobName: time.Hour,
+				presence.PruneJobName: time.Hour, pki.RotateJobName: time.Hour,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}
 	})
+
+	// a manager that cannot create the key of a tenant CA has nothing to renew
+	t.Run("a station PKI without a key backend", func(t *testing.T) {
+		withPKI := *settings
+		withPKI.PKI = &config.PKI{Keys: &pki.MultiKeyManager{}}
+		withPKI.PKI.ConfigureTenantCAs(engine, nil, "")
+		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry"},
+			jobNames(backgroundJobs(&withPKI)))
+	})
+}
+
+// The CAs of the tenants are only created in the background by a manager that is set up
+// for it: the others have no provisioner, and running none ends at once.
+func TestTenantCAProvisioner(t *testing.T) {
+	engine := inmemory.NewStore(clock.RealClock{})
+
+	assert.Nil(t, tenantCAProvisioner(&config.Config{}))
+
+	withoutKeys := &config.PKI{Keys: &pki.MultiKeyManager{}, AutoProvision: true}
+	withoutKeys.ConfigureTenantCAs(engine, nil, "")
+	assert.Nil(t, tenantCAProvisioner(&config.Config{PKI: withoutKeys}))
+
+	turnedOff := &config.PKI{Keys: &pki.MultiKeyManager{Create: &pki.FileKeyManager{Dir: t.TempDir()}}}
+	turnedOff.ConfigureTenantCAs(engine, nil, "")
+	assert.Nil(t, tenantCAProvisioner(&config.Config{PKI: turnedOff}))
+
+	withKeys := &config.PKI{Keys: &pki.MultiKeyManager{Create: &pki.FileKeyManager{Dir: t.TempDir()}}, AutoProvision: true}
+	withKeys.ConfigureTenantCAs(engine, nil, "")
+	provisioner := tenantCAProvisioner(&config.Config{PKI: withKeys})
+	require.NotNil(t, provisioner)
+
+	// it runs until the manager stops, and the manager waits for it
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		provisioner.Run(ctx)
+	}()
+	provisioner.RequestTenantCA("0193b2c4-0000-7000-8000-0000000000aa")
+	cancel()
+	start := time.Now()
+	waitForTenantCAs(done, 10*time.Second)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	select {
+	case <-done:
+	default:
+		t.Fatal("the provisioner was not waited for")
+	}
+
+	// none at all returns at once
+	var none *pki.AutoProvisioner
+	none.Run(context.Background())
+	none.RequestTenantCA("0193b2c4-0000-7000-8000-0000000000aa")
+}
+
+func TestWaitForTenantCAsGivesUp(t *testing.T) {
+	start := time.Now()
+	waitForTenantCAs(make(chan struct{}), 20*time.Millisecond)
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
 // The leased runner releases its leases on the NATS connection when it stops: the jobs

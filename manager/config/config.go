@@ -68,6 +68,9 @@ type ApiSettings struct {
 	// served on the internal listener without authentication.
 	EnableTransactionsPage bool
 	EnableAdminUI          bool
+	// InternalTLS serves the internal listener over TLS and lets only the gateway use
+	// the internal API. Nil serves the internal listener without TLS.
+	InternalTLS *InternalTLSSettings
 }
 
 type Config struct {
@@ -182,6 +185,10 @@ type Config struct {
 	// Usage answers the usage facts of the orgs, which are counted from the presence
 	// ledger, to the control plane. It is nil with Firestore storage.
 	Usage *usage.Service
+	// PKI has the key management of the station PKI: what turns the key references of the
+	// CAs into signers and creates the keys of new tenant CAs, and the connection to
+	// Vault, which whoever starts the manager runs when there is one.
+	PKI *PKI
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -377,6 +384,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	// after the log format: it may warn
+	c.Api.InternalTLS, err = parseInternalTLSConfig(cfg.Api.InternalTLS, c.Tenancy)
+	if err != nil {
+		return nil, err
+	}
+
+	// after the log format: it may warn
 	connSettings, err := parseConnectivityConfig(&cfg.Connectivity)
 	if err != nil {
 		return nil, err
@@ -415,6 +428,13 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	usageCompletenessLag, err := parseUsageConfig(&cfg.Usage)
+	if err != nil {
+		return nil, err
+	}
+
+	// nothing is asked of Vault here: a Vault that cannot be reached does not stop the
+	// manager
+	c.PKI, err = ConfigurePKI(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -482,6 +502,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		CacheTTL:     tenantCacheTTL,
 	}
 	c.Events = getEventEmitter(&cfg.Events, cfg.Storage.Type, c.Storage, c.TenantResolver)
+	c.PKI.ConfigureTenantCAs(c.Storage, c.Events, tenantCADefaultOrg(c.Tenancy, c.DefaultOrgId))
 	c.OutboxPurge = getOutboxPurge(evSettings, cfg.Storage.Type)
 	c.Connectivity = getConnectivityTracker(connSettings, cfg.Storage.Type, c.Storage, c.Events)
 	c.TenantConfig = &tenancy.ConfigProvider{Resolver: c.TenantResolver}
@@ -517,7 +538,18 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
-	c.ChargeStationCertProviderService, err = getChargeStationCertProvider(ctx, &cfg.ChargeStationCertProvider, c.Storage, httpClient)
+	// tenant_local gives the CAs of the tenants the validity of the certificates that they
+	// sign, before anything uses them
+	c.ChargeStationCertProviderService, err = getChargeStationCertProvider(ctx, &cfg.ChargeStationCertProvider, &stationCertDeps{
+		storageType:  cfg.Storage.Type,
+		engine:       c.Storage,
+		httpClient:   httpClient,
+		pki:          c.PKI,
+		resolver:     c.TenantResolver,
+		tenantConfig: c.TenantConfig,
+		events:       c.Events,
+		orgName:      cfg.Api.OrgName,
+	}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +664,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			analyzer,
 			c.Sessions,
 			c.SessionRules,
-			c.StatusRecorder)
+			c.StatusRecorder,
+			commandEnqueuer(c.Commands))
 		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, receivedObservers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
@@ -661,6 +694,16 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	return
+}
+
+// tenantCADefaultOrg returns the org that gets a tenant CA without a tenant record: the
+// default org of a manager that runs for one tenant, and none where the tenants are
+// provisioned.
+func tenantCADefaultOrg(mode tenancy.Mode, defaultOrgId string) string {
+	if mode == tenancy.ModeMulti {
+		return ""
+	}
+	return defaultOrgId
 }
 
 // getEventEmitter creates what business code gives its domain events to: the outbox of
@@ -883,7 +926,25 @@ func getContractCertProvider(cfg *ContractCertProviderConfig, httpClient *http.C
 	return
 }
 
-func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertProviderConfig, engine store.Engine, httpClient *http.Client) (chargeStationCertProvider services.ChargeStationCertificateProvider, err error) {
+// stationCertDeps is what the charge station certificate providers are created with.
+type stationCertDeps struct {
+	storageType string
+	engine      store.Engine
+	httpClient  *http.Client
+	// what tenant_local signs with, and checks a request against
+	pki          *PKI
+	resolver     *tenancy.Resolver
+	tenantConfig *tenancy.ConfigProvider
+	events       events.Emitter
+	// orgName is [api] org_name: the organization of the certificates of the charge
+	// stations whose tenant accepts no names of its own
+	orgName string
+}
+
+// getChargeStationCertProvider creates the charge station certificate provider of cfg.
+// v2g is true for the provider of the V2G certificates of "delegating".
+func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertProviderConfig, deps *stationCertDeps, v2g bool) (chargeStationCertProvider services.ChargeStationCertificateProvider, err error) {
+	engine, httpClient := deps.engine, deps.httpClient
 	switch cfg.Type {
 	case "opcp":
 		httpTokenService, err := getHttpTokenService(&cfg.Opcp.HttpAuth, httpClient)
@@ -914,12 +975,12 @@ func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertPro
 		}
 	case "delegating":
 		var v2gChargeStationCertProvider services.ChargeStationCertificateProvider
-		v2gChargeStationCertProvider, err = getChargeStationCertProvider(ctx, cfg.Delegating.V2G, engine, httpClient)
+		v2gChargeStationCertProvider, err = getChargeStationCertProvider(ctx, cfg.Delegating.V2G, deps, true)
 		if err != nil {
 			return
 		}
 		var csoChargeStationCertProvider services.ChargeStationCertificateProvider
-		csoChargeStationCertProvider, err = getChargeStationCertProvider(ctx, cfg.Delegating.CSO, engine, httpClient)
+		csoChargeStationCertProvider, err = getChargeStationCertProvider(ctx, cfg.Delegating.CSO, deps, v2g)
 		if err != nil {
 			return
 		}
@@ -928,6 +989,14 @@ func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertPro
 			V2GChargeStationCertificateProvider: v2gChargeStationCertProvider,
 			CSOChargeStationCertificateProvider: csoChargeStationCertProvider,
 		}
+	case "tenant_local":
+		if v2g {
+			return nil, errors.New(`charge station certificate provider "tenant_local" signs the certificates of the charge stations only: it cannot be the v2g provider of "delegating"`)
+		}
+		chargeStationCertProvider, err = getTenantLocalProvider(cfg.TenantLocal, deps)
+		if err != nil {
+			return nil, err
+		}
 	case "default":
 		chargeStationCertProvider = &services.DefaultChargeStationCertificateProvider{}
 	default:
@@ -935,6 +1004,88 @@ func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertPro
 	}
 
 	return
+}
+
+// defaultTenantLocalValidity is the validity of the certificates that tenant_local signs
+// when its section does not name one.
+const defaultTenantLocalValidity = "8760h"
+
+// getTenantLocalProvider creates the tenant_local provider, which signs the certificates
+// of the charge stations with the CAs of the tenants, and gives these CAs the validity of
+// the certificates that they sign. What it needs must be configured, or the manager does
+// not start: a storage that keeps the station PKI and a key backend that creates the keys
+// of the tenant CAs. Vault is not asked: a Vault that cannot be reached makes the
+// certificate requests fail, not the start.
+func getTenantLocalProvider(cfg *TenantLocalChargeStationCertProviderConfig, deps *stationCertDeps) (services.ChargeStationCertificateProvider, error) {
+	if deps.storageType == "firestore" {
+		return nil, errors.New(`charge station certificate provider "tenant_local" needs a storage that keeps the station PKI: the firestore storage keeps none`)
+	}
+	if !deps.pki.Keys.CanCreateSigningKeys() {
+		return nil, errors.New(`charge station certificate provider "tenant_local" needs a key backend that creates the keys of the tenant CAs: ` +
+			`[pki] key_backend "vault-transit" with a [vault] address, or "file" for development`)
+	}
+	validity, err := tenantLocalValidity(cfg, deps.pki)
+	if err != nil {
+		return nil, err
+	}
+	deps.pki.Provisioner.Config.LeafValidity = validity
+
+	var fallbackOrgNames []string
+	if deps.orgName != "" {
+		fallbackOrgNames = []string{deps.orgName}
+	}
+	return &services.TenantLocalChargeStationCertificateProvider{
+		Trust:            deps.engine,
+		Certs:            deps.engine,
+		Tx:               deps.engine,
+		Events:           deps.events,
+		Stations:         deps.resolver,
+		OrgNames:         deps.tenantConfig,
+		FallbackOrgNames: fallbackOrgNames,
+		CAs:              deps.pki.Provisioner,
+		Keys:             deps.pki.Keys,
+		Validity:         validity,
+		Clock:            clock.RealClock{},
+	}, nil
+}
+
+// tenantLocalValidity returns how long a certificate that tenant_local signs is valid. It
+// must be shorter than the validity of the tenant CAs: a tenant CA outlives every
+// certificate that it signs on its first day.
+func tenantLocalValidity(cfg *TenantLocalChargeStationCertProviderConfig, p *PKI) (time.Duration, error) {
+	value := defaultTenantLocalValidity
+	if cfg != nil && cfg.Validity != "" {
+		value = cfg.Validity
+	}
+	validity, err := parsePositiveDuration("charge_station_cert_provider tenant_local validity", value, false)
+	if err != nil {
+		return 0, err
+	}
+	if validity >= p.IntermediateValidity {
+		return 0, fmt.Errorf("charge_station_cert_provider tenant_local validity (%s) must be shorter than pki intermediate_validity (%s): "+
+			"a tenant CA outlives the certificates that it signs", value, p.IntermediateValidity)
+	}
+	return validity, nil
+}
+
+// signingTenantLocal returns the config of the tenant_local provider that signs the
+// certificates of the charge stations: the provider itself, or the cso provider of
+// "delegating"; nil when another provider signs them.
+func signingTenantLocal(cfg *ChargeStationCertProviderConfig) *ChargeStationCertProviderConfig {
+	for cfg != nil {
+		switch cfg.Type {
+		case "tenant_local":
+			return cfg
+		case "delegating":
+			if cfg.Delegating == nil {
+				return nil
+			}
+			cfg = cfg.Delegating.CSO
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 func getHttpTokenService(cfg *HttpAuthConfig, httpClient *http.Client) (httpTokenService services.HttpTokenService, err error) {

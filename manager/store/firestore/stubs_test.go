@@ -514,6 +514,90 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListConnectedStationKeys(ctx)
 			return err
 		},
+		"AddPlatformIssuingCA": func() error {
+			return s.AddPlatformIssuingCA(ctx, &store.PlatformIssuingCA{})
+		},
+		"ListPlatformIssuingCAs": func() error {
+			_, err := s.ListPlatformIssuingCAs(ctx)
+			return err
+		},
+		"GetPlatformIssuingCA": func() error {
+			_, err := s.GetPlatformIssuingCA(ctx, "ca001")
+			return err
+		},
+		"GetActivePlatformIssuingCA": func() error {
+			_, err := s.GetActivePlatformIssuingCA(ctx)
+			return err
+		},
+		"SetActivePlatformIssuingCA": func() error {
+			return s.SetActivePlatformIssuingCA(ctx, "ca001")
+		},
+		"RevokePlatformIssuingCA": func() error {
+			_, err := s.RevokePlatformIssuingCA(ctx, "ca001", time.Now())
+			return err
+		},
+		"AddTrustAnchor": func() error {
+			return s.AddTrustAnchor(ctx, &store.TrustAnchor{})
+		},
+		"AddSigningIntermediate": func() error {
+			return s.AddSigningIntermediate(ctx, &store.TrustAnchor{})
+		},
+		"GetTrustAnchor": func() error {
+			_, err := s.GetTrustAnchor(ctx, "org001", "anchor001")
+			return err
+		},
+		"ListTrustAnchors": func() error {
+			_, err := s.ListTrustAnchors(ctx, "org001")
+			return err
+		},
+		"DeleteTrustAnchor": func() error {
+			return s.DeleteTrustAnchor(ctx, "org001", "anchor001")
+		},
+		"SetSigningIntermediate": func() error {
+			return s.SetSigningIntermediate(ctx, "org001", "anchor001")
+		},
+		"GetSigningIntermediate": func() error {
+			_, err := s.GetSigningIntermediate(ctx, "org001")
+			return err
+		},
+		"RevokeTrustAnchor": func() error {
+			_, err := s.RevokeTrustAnchor(ctx, "org001", "anchor001", "compromised", time.Now())
+			return err
+		},
+		"ListTrustAnchorsByIssuingCA": func() error {
+			_, _, err := s.ListTrustAnchorsByIssuingCA(ctx, "ca001", store.PageRequest{})
+			return err
+		},
+		"ListSigningIntermediatesExpiringBefore": func() error {
+			_, _, err := s.ListSigningIntermediatesExpiringBefore(ctx, time.Now(), store.PageRequest{})
+			return err
+		},
+		"ListOrgsWithoutSigningIntermediate": func() error {
+			_, _, err := s.ListOrgsWithoutSigningIntermediate(ctx, store.PageRequest{})
+			return err
+		},
+		"WithTenantCALock": func() error {
+			return s.WithTenantCALock(ctx, "org001", func(context.Context) error { return nil })
+		},
+		"RecordIssuedCertificate": func() error {
+			return s.RecordIssuedCertificate(ctx, &store.IssuedCertificate{})
+		},
+		"GetIssuedCertificate": func() error {
+			_, err := s.GetIssuedCertificate(ctx, "org001", "1a")
+			return err
+		},
+		"ListIssuedCertificates": func() error {
+			_, _, err := s.ListIssuedCertificates(ctx, "org001", "cs001", store.PageRequest{})
+			return err
+		},
+		"RevokeIssuedCertificate": func() error {
+			_, err := s.RevokeIssuedCertificate(ctx, "org001", "1a", "compromised", "system:test", time.Now())
+			return err
+		},
+		"ListRevokedCertificates": func() error {
+			_, err := s.ListRevokedCertificates(ctx, "org001", time.Now())
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

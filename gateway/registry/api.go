@@ -88,6 +88,11 @@ type DeviceRegistry interface {
 	// clientId. It returns nil, nil when the host or the station is not known.
 	LookupChargeStation(ctx context.Context, host, clientId string) (*ChargeStation, error)
 	LookupCertificate(ctx context.Context, certHash string) (*x509.Certificate, error)
+	// LookupTrust returns what the client certificate of a charge station of the org
+	// (ChargeStation.OrgId) is checked against. It returns nil, nil when the manager keeps
+	// no trust per org: a nil trust is the trust of an org without anchors. An error means
+	// that the trust is not known, and a client certificate must not be accepted then.
+	LookupTrust(ctx context.Context, orgId string) (*TenantTrust, error)
 	// RecordOnboardingConnection records that the gateway admitted the charge station that
 	// connects to host with the id clientId with the onboarding rules, over the transport
 	// (OnboardingTransport*) with the credential (OnboardingCredential*). The manager makes
