@@ -187,13 +187,15 @@ func (s *Server) ListTrustAnchors(w http.ResponseWriter, r *http.Request, params
 }
 
 // UploadTrustAnchor adds the certificate of a CA as a trust anchor of the requested org,
-// or of the org of the caller.
+// or of the org of the caller. The status of the tenant is not looked at: the trust
+// anchors decide whether its charge stations can connect, and a suspension never stops
+// charging.
 func (s *Server) UploadTrustAnchor(w http.ResponseWriter, r *http.Request) {
 	in := new(TrustAnchorUpload)
 	if !decodeBody(w, r, in) {
 		return
 	}
-	orgId, ok := s.targetOrg(w, r, in.OrgId)
+	orgId, ok := s.scopedOrg(w, r, in.OrgId)
 	if !ok {
 		return
 	}
@@ -213,9 +215,9 @@ func (s *Server) UploadTrustAnchor(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeleteTrustAnchor deletes a trust anchor that the requested org, or the org of the
-// caller, uploaded.
+// caller, uploaded. The status of the tenant is not looked at, as for the upload.
 func (s *Server) DeleteTrustAnchor(w http.ResponseWriter, r *http.Request, anchorId openapi_types.UUID, params DeleteTrustAnchorParams) {
-	orgId, ok := s.targetOrg(w, r, params.OrgId)
+	orgId, ok := s.scopedOrg(w, r, params.OrgId)
 	if !ok {
 		return
 	}

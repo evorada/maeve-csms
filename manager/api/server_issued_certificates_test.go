@@ -343,16 +343,20 @@ func TestRevokeIssuedCertificate(t *testing.T) {
 		assert.Nil(t, f.stored(t, orgA, other.SerialNumber).RevokedAt)
 	})
 
-	t.Run("a suspended tenant", func(t *testing.T) {
-		other := f.issue(t, orgA, stationOfA)
-		m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
-		t.Cleanup(func() { m.setTenantStatus(t, orgA, store.TenantStatusActive) })
-		rr := inSpec(t, r, revoke(callerOfA, stationOfA, other.SerialNumber, "keyCompromise"))
-		require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
-		assert.Contains(t, rr.Body.String(), "tenant_suspended")
-		assert.Nil(t, f.stored(t, orgA, other.SerialNumber).RevokedAt)
-		assert.Empty(t, fixture.Take(t))
-	})
+	// a suspension never keeps a tenant from taking trust away from a certificate
+	for _, status := range []store.TenantStatus{store.TenantStatusSuspended, store.TenantStatusCancelled} {
+		t.Run("a "+string(status)+" tenant still revokes", func(t *testing.T) {
+			other := f.issue(t, orgA, stationOfA)
+			m.setTenantStatus(t, orgA, status)
+			t.Cleanup(func() { m.setTenantStatus(t, orgA, store.TenantStatusActive) })
+			rr := inSpec(t, r, revoke(callerOfA, stationOfA, other.SerialNumber, "keyCompromise"))
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			assert.NotNil(t, f.stored(t, orgA, other.SerialNumber).RevokedAt)
+			evs := fixture.Take(t)
+			require.Len(t, evs, 1)
+			assert.Equal(t, events.TypePkiCertificateRevoked, evs[0].Type)
+		})
+	}
 
 	t.Run("a partner revokes for its tenant", func(t *testing.T) {
 		partner := callerOf(orgPartner, tenancy.OrgScopeSubtree)
