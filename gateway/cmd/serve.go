@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -215,6 +216,150 @@ func (s managerClientSettings) httpClient() (*http.Client, error) {
 	}
 }
 
+// routerSettings are the flags of the listener that OCPP routers connect to, to forward
+// the connections of charge stations.
+type routerSettings struct {
+	// addr is the address of the listener; empty when there is none
+	addr string
+	// caCerts are the files of the CAs of the client certificates of the routers
+	caCerts []string
+	// clientNames are the identities of the routers: URI SANs, DNS SANs or common names
+	clientNames []string
+	// assertionKeys is where the keys that sign the station assertions are:
+	// file:///… or https://…
+	assertionKeys string
+	// issuers are the accepted "iss" values of the station assertions
+	issuers []string
+}
+
+// validate checks the flags: --router-wss-addr needs every other router flag, and the
+// names and issuers must be exact. The router flags are not used without
+// --router-wss-addr, which a warning says.
+func (s routerSettings) validate() error {
+	if s.addr == "" {
+		if len(s.caCerts) > 0 || len(s.clientNames) > 0 || s.assertionKeys != "" || len(s.issuers) > 0 {
+			slog.Warn("the --router-* flags are not used without --router-wss-addr: the gateway has no router listener")
+		}
+		return nil
+	}
+	var missing []string
+	if len(s.caCerts) == 0 {
+		missing = append(missing, "--router-ca-cert")
+	}
+	if len(s.clientNames) == 0 {
+		missing = append(missing, "--router-client-names")
+	}
+	if s.assertionKeys == "" {
+		missing = append(missing, "--router-assertion-keys")
+	}
+	if len(s.issuers) == 0 {
+		missing = append(missing, "--router-issuers")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("--router-wss-addr needs %s: a router is admitted only with a client certificate of an allowed identity "+
+			"and a station assertion that one of its keys signed", strings.Join(missing, ", "))
+	}
+	for _, name := range s.clientNames {
+		if name == "" || strings.TrimSpace(name) != name {
+			return fmt.Errorf("--router-client-names: %q is empty or has spaces around it; the identities are compared exactly", name)
+		}
+	}
+	for _, issuer := range s.issuers {
+		if issuer == "" || strings.TrimSpace(issuer) != issuer {
+			return fmt.Errorf("--router-issuers: %q is empty or has spaces around it; the issuers are compared exactly", issuer)
+		}
+	}
+	return nil
+}
+
+// clientCAs reads the CA certificates of --router-ca-cert.
+func (s routerSettings) clientCAs() (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	for _, file := range s.caCerts {
+		//#nosec G304 - only files specified by the person running the application will be loaded
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("--router-ca-cert: reading %s: %v", file, err)
+		}
+		if ok := pool.AppendCertsFromPEM(data); !ok {
+			return nil, fmt.Errorf("--router-ca-cert: %s has no PEM certificate", file)
+		}
+	}
+	return pool, nil
+}
+
+// listener returns the TLS configuration and the assertion verifier of the router
+// listener. serverCert is the certificate of the wss listener (nil when there is none,
+// which is an error: the router listener speaks TLS with the same certificate). With an
+// https:// key set URL the keys are fetched now; a fetch that fails only logs a warning.
+func (s routerSettings) listener(ctx context.Context, serverCert *tls.Certificate) (*tls.Config, *server.AssertionVerifier, error) {
+	if serverCert == nil {
+		return nil, nil, errors.New("--router-wss-addr needs --tls-server-cert and --tls-server-key: the router listener uses the certificate of the wss listener")
+	}
+	clientCAs, err := s.clientCAs()
+	if err != nil {
+		return nil, nil, err
+	}
+	keys, err := server.OpenAssertionKeys(ctx, s.assertionKeys)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--router-assertion-keys: %w", err)
+	}
+	verifier, err := server.NewAssertionVerifier(server.AssertionVerifierConfig{
+		Keys:     keys,
+		Issuers:  s.issuers,
+		Audience: server.RouterAudience,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.Info("the router listener admits routers with a client certificate and a station assertion",
+		"addr", s.addr, "client_names", s.clientNames, "issuers", s.issuers, "assertion_keys", s.assertionKeys)
+	return server.RouterTLSConfig(clientCAs, *serverCert), verifier, nil
+}
+
+// loadServerCertificate reads the certificate and the key of the TLS listeners.
+func loadServerCertificate(certFile, keyFile string) (*tls.Certificate, error) {
+	if certFile == "" {
+		return nil, errors.New("no tls server cert specified (--tls-server-cert)")
+	}
+	if keyFile == "" {
+		return nil, errors.New("no tls server key specified (--tls-server-key)")
+	}
+	//#nosec G304 - only files specified by the person running the application will be loaded
+	cb, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading tls cert from %s: %v", certFile, err)
+	}
+	//#nosec G304 - only files specified by the person running the application will be loaded
+	kb, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading tls key from %s: %v", keyFile, err)
+	}
+	tlsCert, err := tls.X509KeyPair(cb, kb)
+	if err != nil {
+		return nil, fmt.Errorf("processing tls key pair: %v", err)
+	}
+	return &tlsCert, nil
+}
+
+// shutdownAll returns a function that runs every shutdown function at the same time, with
+// the same deadline, and returns their errors.
+func shutdownAll(shutdowns ...func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		errs := make([]error, len(shutdowns))
+		var wg sync.WaitGroup
+		for i, shutdown := range shutdowns {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = shutdown(ctx)
+			}()
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
+}
+
 var (
 	transportFlags           transportSettings
 	socketFlags              socketSettings
@@ -226,6 +371,7 @@ var (
 	trustFlags               trustSettings
 	orgNames                 []string
 	managerFlags             managerClientSettings
+	routerFlags              routerSettings
 	registryCacheTTL         time.Duration
 	registryNegativeCacheTTL time.Duration
 	otelCollectorAddr        string
@@ -404,9 +550,31 @@ var serveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if err := routerFlags.validate(); err != nil {
+			return err
+		}
+		// the wss listener and the router listener present the same certificate
+		var serverCert *tls.Certificate
+		if wssAddr != "" || routerFlags.addr != "" {
+			if serverCert, err = loadServerCertificate(tlsServerCert, tlsServerKey); err != nil {
+				if wssAddr == "" {
+					return fmt.Errorf("--router-wss-addr needs the certificate of the wss listener: %w", err)
+				}
+				return fmt.Errorf("--wss-addr: %w", err)
+			}
+		}
 
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+
+		var routerTLSConfig *tls.Config
+		var routerVerifier *server.AssertionVerifier
+		if routerFlags.addr != "" {
+			routerTLSConfig, routerVerifier, err = routerFlags.listener(ctx, serverCert)
+			if err != nil {
+				return err
+			}
+		}
 
 		csmsTransport, err := newTransport(transportFlags, tracer)
 		if err != nil {
@@ -440,29 +608,21 @@ var serveCmd = &cobra.Command{
 		wsServers := []*server.Server{wsServer}
 
 		if wssAddr != "" {
-			if tlsServerCert == "" {
-				return fmt.Errorf("no tls server cert specified for wss connection")
-			}
-			if tlsServerKey == "" {
-				return fmt.Errorf("no tls server key specified for wss connection")
-			}
+			wsServers = append(wsServers, server.New("wss", wssAddr, server.StationTLSConfig(*serverCert), websocketHandler))
+		}
 
-			//#nosec G304 - only files specified by the person running the application will be loaded
-			cb, err := os.ReadFile(tlsServerCert)
-			if err != nil {
-				return fmt.Errorf("reading tls cert from %s: %v", tlsServerCert, err)
-			}
-			//#nosec G304 - only files specified by the person running the application will be loaded
-			kb, err := os.ReadFile(tlsServerKey)
-			if err != nil {
-				return fmt.Errorf("reading tls key from %s: %v", tlsServerKey, err)
-			}
-			tlsCert, err := tls.X509KeyPair(cb, kb)
-			if err != nil {
-				return fmt.Errorf("processing tls key pair: %v", err)
-			}
-
-			wsServers = append(wsServers, server.New("wss", wssAddr, server.StationTLSConfig(tlsCert), websocketHandler))
+		if routerFlags.addr != "" {
+			// a handler of its own: it admits routers, which assert the charge stations, and
+			// reads neither the Host header nor the proxy headers
+			routerHandler, shutdownRouterSockets := server.NewWebsocketHandlerWithShutdown(append(socketFlags.options(),
+				server.WithTransport(csmsTransport),
+				server.WithDeviceRegistry(deviceRegistry),
+				server.WithOrgNames(orgNames),
+				server.WithFallbackTrustRoots(fallbackTrustRoots),
+				server.WithRouterMode(routerVerifier, routerFlags.clientNames),
+				server.WithOtelTracer(tracer))...)
+			wsServers = append(wsServers, server.New("router-wss", routerFlags.addr, routerTLSConfig, routerHandler))
+			shutdownSockets = shutdownAll(shutdownSockets, shutdownRouterSockets)
 		}
 
 		// room for an error of every server: none of them waits to report one
@@ -534,6 +694,20 @@ func init() {
 	serveCmd.Flags().StringSliceVar(&trustFlags.trustedProxyCidrs, "trusted-proxy-cidrs", []string{},
 		"A comma-separated list of the networks of the proxies whose headers are honoured with --trust-proxy, e.g. 10.0.0.0/8,fd00::/8; "+
 			"the headers of every other client are removed")
+	serveCmd.Flags().StringVar(&routerFlags.addr, "router-wss-addr", "",
+		"The address of a TLS listener for OCPP routers that forward the connections of charge stations, e.g. 0.0.0.0:9313; "+
+			"empty for none. Needs --router-ca-cert, --router-client-names, --router-assertion-keys, --router-issuers, "+
+			"--tls-server-cert and --tls-server-key")
+	serveCmd.Flags().StringArrayVar(&routerFlags.caCerts, "router-ca-cert", []string{},
+		"A file with the PEM encoded CA certificates that the client certificate of a router must chain to (with --router-wss-addr)")
+	serveCmd.Flags().StringSliceVar(&routerFlags.clientNames, "router-client-names", []string{},
+		"A comma-separated list of the identities of the routers: a URI SAN, a DNS SAN or the common name of the client certificate, "+
+			"compared exactly, e.g. spiffe://example.org/ocpp-router (with --router-wss-addr)")
+	serveCmd.Flags().StringVar(&routerFlags.assertionKeys, "router-assertion-keys", "",
+		"The Ed25519 public keys that sign the station assertions of the routers: file:///path/jwks.json (read at startup) "+
+			"or https://…/jwks.json (fetched and kept up to date) (with --router-wss-addr)")
+	serveCmd.Flags().StringSliceVar(&routerFlags.issuers, "router-issuers", []string{},
+		"A comma-separated list of the accepted issuers (iss) of the station assertions (with --router-wss-addr)")
 	serveCmd.Flags().DurationVar(&trustFlags.trustCacheTTL, "trust-cache-ttl", 60*time.Second,
 		"How long the trust anchors and the revoked certificates of an org that the manager returned are kept, 0 to always ask the manager; "+
 			"a revocation takes effect for new connections within this time")

@@ -251,6 +251,108 @@ issued and that was never uploaded to the manager cannot be found by its hash: u
 | `--trusted-proxy-cidrs` |         | Comma-separated networks of the proxies whose headers are read, e.g. `10.0.0.0/8,fd00::/8` |
 | `--trust-cache-ttl`     | `60s`   | How long the trust anchors and revoked certificates of a tenant are kept, `0` asks the manager on every connection with a certificate |
 
+### Router listener
+
+An OCPP router can stand in front of the gateway: the charge station connects to the router, the router opens a
+websocket to the gateway for it and passes the OCPP messages through. The gateway does not trust the router with the
+decision: the router tells the gateway what the charge station presented, signed, and the gateway checks it against
+the security profile and the trust of the tenant of the station as for a direct connection.
+
+The router connects to a listener of its own, `--router-wss-addr`. Without that flag there is no router listener and
+nothing changes. The listener speaks TLS 1.2 or newer with the certificate of the wss listener (`--tls-server-cert`,
+`--tls-server-key`) and **requires a client certificate** that chains to a CA of `--router-ca-cert`. The identity of
+that certificate must be one of `--router-client-names`, as the manager checks the gateway: a URI SAN, a DNS SAN or the
+common name, compared exactly (e.g. `spiffe://example.org/ocpp-router`). A certificate of another CA fails the TLS
+handshake; an identity that is not listed gets `403 Forbidden`.
+
+| Flag                      | Default | Description                                                                          |
+|---------------------------|---------|--------------------------------------------------------------------------------------|
+| `--router-wss-addr`       |         | The address of the router listener, e.g. `0.0.0.0:9313`; empty for none              |
+| `--router-ca-cert`        |         | File with the PEM CA certificates of the client certificates of the routers; repeat the flag for more files |
+| `--router-client-names`   |         | Comma-separated identities of the routers (URI SAN, DNS SAN or common name)          |
+| `--router-assertion-keys` |         | The Ed25519 public keys that sign the station assertions: `file:///path/keys.json` or `https://…/keys.json` (a JWK set) |
+| `--router-issuers`        |         | Comma-separated accepted issuers (`iss`) of the station assertions                   |
+
+The gateway does not start with `--router-wss-addr` but without one of the other four flags, without
+`--tls-server-cert` and `--tls-server-key`, with a name or an issuer that is empty or has spaces around it, with a CA
+file that cannot be read, or with keys that cannot be used (see below). The other router flags without
+`--router-wss-addr` are not used, which a warning says.
+
+**Station assertion.** For every charge station the router sends the header `X-Station-Assertion`: a JWS in compact
+serialization, signed with Ed25519 (`alg` `EdDSA`), with the `kid` of one of the keys of `--router-assertion-keys`.
+The header of the JWS has no `jwk`, `jku`, `x5u`, `x5c`, `crit` or `b64`: the key is only ever looked up by its `kid`.
+The assertion is at most 128 KiB. Its claims:
+
+| Claim     | Value                                                                                                   |
+|-----------|---------------------------------------------------------------------------------------------------------|
+| `iss`     | The router; one of `--router-issuers`                                                                   |
+| `aud`     | `maeve-gateway`, or a list that has it                                                                  |
+| `sub`     | The station id, byte for byte the `{id}` of the path `/ws/{id}`                                         |
+| `host`    | The host name that the charge station connected to; it names the tenant, as the Host header does on the other listeners (at most 253 characters) |
+| `ocpp_sp` | The OCPP security profile of the connection between the charge station and the router: `1` (no TLS, password), `2` (TLS, password) or `3` (TLS, client certificate) |
+| `auth`    | What the charge station presented: `basic` or `cert`                                                    |
+| `x5c`     | With `auth` `cert` only, and then required: the client certificate of the charge station and the certificates that it sent after it, at most 8 in all, each standard base64 (not URL-safe) DER |
+| `iat`     | When the router made the assertion, in whole seconds; not more than 5 s in the future                    |
+| `exp`     | When the assertion expires, in whole seconds; at most 60 s after `iat`; 5 s of clock skew are allowed     |
+| `nbf`     | Optional; checked when present                                                                          |
+| `jti`     | A unique id (at most 128 characters); an assertion is accepted only once                                |
+
+The router sends a fresh assertion for every connection of a charge station and forwards its `Authorization` header
+unchanged. The gateway keeps the `(iss, jti)` of every accepted assertion until it expires, in memory, for at most
+100 000 assertions at a time. When that many unexpired assertions are kept, a new one is refused with `503` (and a
+warning in the log) rather than one that was seen being forgotten. A gateway that restarts forgets them: an assertion
+lives at most 65 s.
+
+**Keys.** `file:///…` is read at startup: a file that cannot be read, that is not a JWK set, that has a private key or
+a shared secret, or that has no usable Ed25519 public key stops the gateway. Usable keys are `OKP` keys of the curve
+`Ed25519` with a `kid`, without an `alg` other than `EdDSA` and without a `use` other than `sig`; other keys are
+ignored with a warning, and so is a `kid` that two keys have. `https://…` is fetched with the CAs of the system (for an
+internal CA use a file), with a 5 s timeout, without following redirects, for at most 1 MiB; `http://` is refused.
+The keys are fetched again when an assertion comes in and they are older than 5 minutes, and an unknown `kid` makes the
+gateway fetch them at most once every 30 s. When a fetch fails the last keys stay in use and the next fetch is tried
+after 5 s. When the keys cannot be fetched at startup the gateway still starts, with a warning: the router listener
+answers `503` until a fetch succeeds, and the other listeners are not affected.
+
+**Security profile.** The station must exist (or onboard, see below) for the asserted `host`; the profile is that of the
+station in the manager (the API numbers it from 0, OCPP from 1):
+
+| Security profile of the station | The router must assert                                          | The gateway then checks                     |
+|---------------------------------|-----------------------------------------------------------------|---------------------------------------------|
+| `0` (OCPP 1)                    | `auth` `basic` (any `ocpp_sp`)                                  | the forwarded password                      |
+| `1` (OCPP 2)                    | `ocpp_sp` `2` or `3`, `auth` `basic`                            | the forwarded password                      |
+| `2` (OCPP 3)                    | `ocpp_sp` `3`, `auth` `cert`, `x5c`                             | the certificate, see [client certificates](#client-certificates) |
+
+The certificates of `x5c` are never roots: the first is the certificate of the charge station and the others only
+help to build the chain to a trust anchor of the tenant, with the same rules, the same reasons and the same `500` when
+the trust cannot be looked up as for a direct connection. The router has completed the TLS handshake with the charge
+station, which proved that it has the key of the certificate. A station that onboards through a router is admitted only
+with `auth` `basic` and the onboarding password of the tenant (or the new password of a pending station); it is
+recorded with transport `wss` for `ocpp_sp` `2` and `3` and `ws` for `1`. A connection without a password (open SP1)
+and a client certificate do not onboard a station through a router.
+
+The router listener reads nothing else from the request: not the Host header (the tenant is the asserted `host`), not
+the [TLS offload](#tls-offload) headers (also with `--trust-proxy`), and not `X-Forwarded-For` (the `remote_addr` of the
+connection events is the address of the router). The other listeners never read `X-Station-Assertion`: there it
+neither stands for TLS nor for a client certificate.
+
+| Status | `auth.failure_reason`         | Meaning                                                                     |
+|--------|-------------------------------|-----------------------------------------------------------------------------|
+| 403    | `no_tls`, `no_client_certificate`, `unverified_client_certificate` | The connection did not come from a router with a verified client certificate |
+| 403    | `identity_not_allowed`        | The identity of the router is not one of `--router-client-names`            |
+| 401    | `assertion_missing`           | No `X-Station-Assertion`                                                    |
+| 401    | `assertion_invalid`           | The header is given twice, or the assertion breaks a rule above             |
+| 401    | `assertion_replayed`          | The assertion was accepted before                                           |
+| 401    | `assertion_subject_mismatch`  | `sub` is not the station id of the path                                     |
+| 401    | e.g. `asserted auth is not cert`, `invalid password`, `untrusted_chain` | The credentials do not fit the security profile of the station |
+| 503    | `router_keys_unavailable`     | The keys of the routers could not be loaded yet                             |
+| 503    | `assertion_replay_cache_full` | Too many unexpired assertions are kept                                      |
+
+The span of a request on this listener has `proxy.router=true`, and `router.identity`, `router.iss`, `router.jti`,
+`router.ocpp_sp` and `router.auth` once the assertion is accepted. The log names the reason, the router and the
+station, never the assertion, the `Authorization` header or a certificate. After it is admitted the charge station is
+served exactly like one that connected directly (same station key, same topics or subjects, same connection events).
+Nothing on this path looks at the status of a tenant.
+
 ### Upgrading
 
 * Upgrade the manager before the gateway. A gateway that asks an older manager for the trust of a tenant gets no
@@ -268,3 +370,6 @@ issued and that was never uploaded to the manager cannot be found by its hash: u
 * A client certificate that no trusted CA signed no longer fails the TLS handshake. A charge station with security
   profile `2` gets `401` instead, and a charge station that authenticates with a password is not affected by the
   certificate that it presents.
+* The [router listener](#router-listener) is off unless `--router-wss-addr` is set: nothing changes for a gateway
+  without it. To put a router in front, give the gateway the five router flags and the server certificate, publish
+  the Ed25519 keys of the router as a JWK set, and let the router connect to the new listener only.

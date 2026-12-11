@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"net"
 	"net/http"
 	"time"
@@ -33,6 +34,20 @@ func StationTLSConfig(certificates ...tls.Certificate) *tls.Config {
 	return &tls.Config{
 		Certificates: certificates,
 		ClientAuth:   tls.RequestClientCert,
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
+// RouterTLSConfig returns the TLS configuration of the listener that OCPP routers connect
+// to, with the certificates of the server: TLS 1.2 or newer, and every router must
+// present a client certificate that chains to one of clientCAs and is for client
+// authentication. The handshake verifies the chain; the websocket handler (WithRouterMode)
+// then checks the identity of the certificate.
+func RouterTLSConfig(clientCAs *x509.CertPool, certificates ...tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates: certificates,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientCAs,
 		MinVersion:   tls.VersionTLS12,
 	}
 }

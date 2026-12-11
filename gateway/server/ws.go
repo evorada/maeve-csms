@@ -53,6 +53,9 @@ type WebsocketHandler struct {
 	pingInterval   time.Duration
 	pongTimeout    time.Duration
 	aliveInterval  time.Duration
+	// router is set for a handler that serves OCPP routers instead of charge stations
+	// (WithRouterMode)
+	router *routerMode
 
 	// mu guards shuttingDown, and handlers.Add against the wait of a shutdown
 	mu           sync.Mutex
@@ -188,7 +191,8 @@ func NewWebsocketHandlerWithShutdown(opts ...WebsocketOpt) (http.Handler, func(c
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(TraceRequest(s.tracer))
-	if len(s.trustedProxies) > 0 {
+	// a router asserts the TLS state of the charge station: no proxy header is read
+	if len(s.trustedProxies) > 0 && s.router == nil {
 		r.Use(TLSOffload(s.deviceRegistry, s.trustedProxies))
 	}
 	r.Handle("/ws/{id}", s)
@@ -215,6 +219,17 @@ func ensureDefaults(handler *WebsocketHandler) {
 	if handler.pongTimeout <= 0 {
 		handler.pongTimeout = DefaultPongTimeout
 	}
+
+	if handler.router != nil {
+		if handler.router.verifier == nil {
+			panic("router mode needs an assertion verifier")
+		}
+		if len(handler.router.clientNames) == 0 {
+			panic("router mode needs the identities of the routers")
+		}
+		// the address of a router connection is the address of the router
+		handler.trustedProxies = nil
+	}
 }
 
 func (s *WebsocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +246,17 @@ func (s *WebsocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.handlers.Done()
 
+	// A router must be one that is allowed, and asserts the charge station: from here on
+	// the assertion takes the place of the Host header and of the TLS state of the
+	// connection.
+	var assertion *StationAssertion
+	if s.router != nil {
+		var ok bool
+		if assertion, ok = s.authenticateRouter(w, r); !ok {
+			return
+		}
+	}
+
 	clientId := chi.URLParam(r, "id")
 	if err := validateStationId(clientId); err != nil {
 		span.SetStatus(codes.Error, "invalid station id")
@@ -244,9 +270,21 @@ func (s *WebsocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attribute.String("csId", clientId),
 		attribute.String("ocpp.station_id", clientId))
 
+	if assertion != nil && assertion.Subject != clientId {
+		slog.Warn("station assertion of a router refused", "reason", assertionSubjectMismatch,
+			"stationId", clientId, "iss", assertion.Issuer, "jti", assertion.Jti)
+		span.SetAttributes(attribute.String("auth.failure_reason", assertionSubjectMismatch))
+		unauthorized(w, span)
+		return
+	}
+
 	// The host that the charge station connected to names its tenant. Only the Host header
-	// of the request counts: a forwarding header can be set by whoever connects.
+	// of the request counts: a forwarding header can be set by whoever connects. Behind a
+	// router it is the host that the router asserts.
 	host := registry.NormalizeHost(r.Host)
+	if assertion != nil {
+		host = assertion.Host
+	}
 	if host == "" {
 		span.SetStatus(codes.Error, "no host")
 		span.SetAttributes(semconv.HTTPStatusCode(http.StatusBadRequest))
@@ -288,14 +326,25 @@ func (s *WebsocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attribute.String("csId", stationKey),
 		attribute.String("tenant.org_key", cs.OrgKey))
 
-	if cs.Onboarding != nil {
+	switch {
+	case cs.Onboarding != nil && assertion != nil:
 		// a station that is not registered, or waits for approval: it is admitted with the
 		// onboarding rules of its tenant, never with its security profile
-		if !s.admitForOnboarding(w, r, host, clientId, cs) {
+		if !s.admitRoutedForOnboarding(w, r, clientId, cs, assertion) {
 			return
 		}
-	} else if !s.admit(w, r, cs) {
-		return
+	case cs.Onboarding != nil:
+		if !s.admitForOnboarding(w, r, host, clientId, cs, r.TLS == nil, getScheme(r)) {
+			return
+		}
+	case assertion != nil:
+		if !s.admitRouted(w, r, cs, assertion) {
+			return
+		}
+	default:
+		if !s.admit(w, r, cs) {
+			return
+		}
 	}
 
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"ocpp2.0.1", "ocpp1.6"}, InsecureSkipVerify: true})
@@ -427,7 +476,7 @@ func (s *WebsocketHandler) admit(w http.ResponseWriter, r *http.Request, cs *reg
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 			return false
 		}
-		return s.admitWithCertificate(w, r, cs)
+		return s.admitWithCertificate(w, r, cs, r.TLS.PeerCertificates)
 	default:
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return false
@@ -436,17 +485,18 @@ func (s *WebsocketHandler) admit(w http.ResponseWriter, r *http.Request, cs *reg
 }
 
 // admitWithCertificate checks the client certificate of a charge station with security
-// profile 3 against the trust of its org (see verifyStationCertificate). When the
+// profile 3 against the trust of its org (see verifyStationCertificate). peer is the
+// certificate and the certificates that the charge station presented after it. When the
 // certificate is not accepted, the request is answered and false is returned: 401 with
 // the reason as auth.failure_reason, or 500 when the trust of the org cannot be looked
 // up. A charge station is never admitted with a trust that is not known.
 //
-// The certificate is the one of the TLS connection, or the one that a trusted proxy
-// passed on (TLSOffload). Neither comes with a verified chain: the chain is verified
-// here, for every connection, against the trust of the org of the station.
-func (s *WebsocketHandler) admitWithCertificate(w http.ResponseWriter, r *http.Request, cs *registry.ChargeStation) bool {
+// The certificate is the one of the TLS connection, the one that a trusted proxy passed
+// on (TLSOffload), or the one that a router asserts (x5c). None comes with a verified
+// chain: the chain is verified here, for every connection, against the trust of the org
+// of the station.
+func (s *WebsocketHandler) admitWithCertificate(w http.ResponseWriter, r *http.Request, cs *registry.ChargeStation, peer []*x509.Certificate) bool {
 	span := trace.SpanFromContext(r.Context())
-	peer := r.TLS.PeerCertificates
 
 	var trust *registry.TenantTrust
 	if len(peer) > 0 {
@@ -501,15 +551,17 @@ func truncate(text string, limit int) string {
 }
 
 // admitForOnboarding admits a charge station with the onboarding rules of its tenant (see
-// checkOnboarding) and records the connection with the registry. When the station is not
-// admitted the request is answered and false is returned: 401 for credentials that the
-// rules do not accept, 429 when the tenant has as many pending stations as it allows,
-// 503 when the connection cannot be recorded.
-func (s *WebsocketHandler) admitForOnboarding(w http.ResponseWriter, r *http.Request, host, clientId string, cs *registry.ChargeStation) bool {
+// checkOnboarding) and records the connection, over the transport (OnboardingTransport*),
+// with the registry. open says whether the station connected without TLS, so that the
+// open SP1 rule of the tenant can apply. When the station is not admitted the request is
+// answered and false is returned: 401 for credentials that the rules do not accept, 429
+// when the tenant has as many pending stations as it allows, 503 when the connection
+// cannot be recorded.
+func (s *WebsocketHandler) admitForOnboarding(w http.ResponseWriter, r *http.Request, host, clientId string, cs *registry.ChargeStation, open bool, transport string) bool {
 	span := trace.SpanFromContext(r.Context())
 	span.SetAttributes(attribute.Bool("ocpp.onboarding", true))
 
-	credential, ok := checkOnboarding(r.Context(), r, cs)
+	credential, ok := checkOnboarding(r.Context(), r, cs, open)
 	if !ok {
 		span.SetStatus(codes.Error, "unauthorized")
 		span.SetAttributes(semconv.HTTPStatusCode(http.StatusUnauthorized))
@@ -518,7 +570,7 @@ func (s *WebsocketHandler) admitForOnboarding(w http.ResponseWriter, r *http.Req
 	}
 	span.SetAttributes(attribute.String("onboarding.credential", credential))
 
-	err := s.deviceRegistry.RecordOnboardingConnection(r.Context(), host, clientId, getScheme(r), credential)
+	err := s.deviceRegistry.RecordOnboardingConnection(r.Context(), host, clientId, transport, credential)
 	if errors.Is(err, registry.ErrPendingLimitReached) {
 		slog.Warn("refusing a charge station that is not registered: its tenant has as many pending stations as it allows",
 			"host", host, "stationId", clientId)
@@ -540,10 +592,10 @@ func (s *WebsocketHandler) admitForOnboarding(w http.ResponseWriter, r *http.Req
 
 // checkOnboarding returns the credential with which the onboarding rules of its tenant
 // admit the charge station: basic auth (any username) with the onboarding password of
-// the tenant or the new password of the station, or, without TLS and when the tenant
-// allows it, nothing at all. ok is false when the rules do not admit it. A client
+// the tenant or the new password of the station, or, when open (without TLS) and the
+// tenant allows it, nothing at all. ok is false when the rules do not admit it. A client
 // certificate is not a credential for the onboarding.
-func checkOnboarding(ctx context.Context, r *http.Request, cs *registry.ChargeStation) (credential string, ok bool) {
+func checkOnboarding(ctx context.Context, r *http.Request, cs *registry.ChargeStation, open bool) (credential string, ok bool) {
 	span := trace.SpanFromContext(ctx)
 
 	_, password, hasBasicAuth := r.BasicAuth()
@@ -556,7 +608,7 @@ func checkOnboarding(ctx context.Context, r *http.Request, cs *registry.ChargeSt
 			return registry.OnboardingCredentialPendingPassword, true
 		}
 	}
-	if r.TLS == nil && cs.Onboarding.OpenSP1 {
+	if open && cs.Onboarding.OpenSP1 {
 		return registry.OnboardingCredentialOpen, true
 	}
 
