@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestListenerProcessesMessagesReceivedFromTheBroker(t *testing.T) {
@@ -123,8 +124,8 @@ func TestListenerExtractsTraceIdFromPayload(t *testing.T) {
 	case <-ctx.Done():
 		assert.Fail(t, "timeout waiting for test to complete")
 	case <-receivedMsgCh:
-		require.Greater(t, len(exporter.GetSpans()), 0)
-		assert.True(t, exporter.GetSpans()[0].Parent.HasTraceID())
+		span := receiveSpan(t, exporter)
+		assert.True(t, span.Parent.HasTraceID())
 	}
 }
 
@@ -177,8 +178,8 @@ func TestListenerAddsTraceInformation(t *testing.T) {
 	case <-ctx.Done():
 		assert.Fail(t, "timeout waiting for test to complete")
 	case <-receivedMsgCh:
-		require.Greater(t, len(exporter.GetSpans()), 0)
-		testutil.AssertSpan(t, &exporter.GetSpans()[0], "cs/in/ocpp2.0.1/# receive", map[string]any{
+		span := receiveSpan(t, exporter)
+		testutil.AssertSpan(t, &span, "cs/in/ocpp2.0.1/# receive", map[string]any{
 			"messaging.system":                     "mqtt",
 			"messaging.operation":                  "receive",
 			"messaging.message.payload_size_bytes": 81,
@@ -193,6 +194,17 @@ func TestListenerAddsTraceInformation(t *testing.T) {
 			},
 		})
 	}
+}
+
+// receiveSpan returns the span of the listener for the message it received. The listener
+// ends that span when the handler returns, which is after the handler told the test that
+// the message arrived, so the span is waited for.
+func receiveSpan(t *testing.T, exporter *tracetest.InMemoryExporter) tracetest.SpanStub {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(exporter.GetSpans()) > 0
+	}, 5*time.Second, 5*time.Millisecond, "the listener exported no span")
+	return exporter.GetSpans()[0]
 }
 
 func publishMessage(t *testing.T, ctx context.Context, broker *server.Server, msg transport.Message) {
