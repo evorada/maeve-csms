@@ -22,6 +22,10 @@ type Querier interface {
 	// transaction ends, so that two new versions of one tariff are made one after the other.
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
+	// A runner takes the oldest job that is queued, or that is running with a heartbeat that
+	// is too old and attempts left. SKIP LOCKED makes two runners that claim at the same time
+	// take different jobs: the row that one of them has locked is passed over by the other.
+	ClaimTenantDataJob(ctx context.Context, arg ClaimTenantDataJobParams) (TenantDataJob, error)
 	ClaimUnpublishedOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	ClearActivePlatformIssuingCA(ctx context.Context, id pgtype.UUID) error
 	ClearSigningIntermediate(ctx context.Context, arg ClearSigningIntermediateParams) error
@@ -130,6 +134,9 @@ type Querier interface {
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
 	ExpireReservations(ctx context.Context) (int64, error)
+	// The running jobs that no runner works on any more and that have no attempt left end
+	// failed.
+	FailStaleTenantDataJobs(ctx context.Context, arg FailStaleTenantDataJobsParams) ([]TenantDataJob, error)
 	FindActiveTransaction(ctx context.Context, chargeStationID string) (Transaction, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
@@ -138,8 +145,12 @@ type Querier interface {
 	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
 	// the order of their bytes on every server.
 	FindPrefixTokenGroup(ctx context.Context, arg FindPrefixTokenGroupParams) (TokenGroup, error)
+	// The end of a job is written only while it is running in the attempt of the caller: a
+	// runner whose job was claimed again writes nothing.
+	FinishTenantDataJob(ctx context.Context, arg FinishTenantDataJobParams) (int64, error)
 	GetActivePlatformIssuingCA(ctx context.Context) (PlatformIssuingCa, error)
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
+	GetActiveTenantDataJob(ctx context.Context, arg GetActiveTenantDataJobParams) (TenantDataJob, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
 	GetAssetConnectorByOcpp(ctx context.Context, arg GetAssetConnectorByOcppParams) (AssetConnector, error)
@@ -221,6 +232,7 @@ type Querier interface {
 	GetTenant(ctx context.Context, orgID pgtype.UUID) (GetTenantRow, error)
 	GetTenantByHost(ctx context.Context, hostname string) (GetTenantByHostRow, error)
 	GetTenantByOrgKey(ctx context.Context, orgKey string) (GetTenantByOrgKeyRow, error)
+	GetTenantDataJob(ctx context.Context, arg GetTenantDataJobParams) (TenantDataJob, error)
 	GetTenantIdentityForUpdate(ctx context.Context, orgID pgtype.UUID) (GetTenantIdentityForUpdateRow, error)
 	GetTokenAnyOrg(ctx context.Context, uid string) (Token, error)
 	GetTokenForOrg(ctx context.Context, arg GetTokenForOrgParams) (Token, error)
@@ -235,6 +247,8 @@ type Querier interface {
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
 	GetVariableMonitoring(ctx context.Context, arg GetVariableMonitoringParams) (VariableMonitoring, error)
 	HasSentCommand(ctx context.Context, stationKey string) (bool, error)
+	// The heartbeat finds the job only while it is running in the attempt of the caller.
+	HeartbeatTenantDataJob(ctx context.Context, arg HeartbeatTenantDataJobParams) (int64, error)
 	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
@@ -261,10 +275,15 @@ type Querier interface {
 	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
 	InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (InsertStatusHistoryRow, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
+	// The insert stores nothing, and returns no row, when the id is taken or when the org has
+	// a queued or running job of the kind already: no statement fails, so a transaction of the
+	// caller stays usable.
+	InsertTenantDataJob(ctx context.Context, arg InsertTenantDataJobParams) (TenantDataJob, error)
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
 	InsertTrustAnchor(ctx context.Context, arg InsertTrustAnchorParams) (TenantTrustAnchor, error)
 	// The last change of one timeline before a time.
 	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
+	LatestTenantDataJob(ctx context.Context, arg LatestTenantDataJobParams) (TenantDataJob, error)
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
@@ -536,6 +555,7 @@ type Querier interface {
 	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
 	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
 	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
+	TenantDataJobExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	// One row for each connector of the arrays, for the UTC day of seen_at. A row that exists
 	// is widened: the earliest and the latest time that it was touched with, and the subject
 	// key of the latest. Touching again with the same values changes nothing, so several

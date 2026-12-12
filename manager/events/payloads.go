@@ -515,3 +515,34 @@ type PkiCertificateRevokedData struct {
 	RevokedAt               time.Time `json:"revoked_at"`
 	RevokedBy               string    `json:"revoked_by"`
 }
+
+// TenantExportCompletedData is the payload of tenant.export_completed: the export of the
+// data of a tenant that was asked for through the control plane is written. It is emitted
+// in the org of the tenant; its resource is the job.
+//
+// FileId is the record of the file in the file store, ObjectKey where its content is in
+// the object store, Sha256 the SHA-256 of the file in lowercase hex and SizeBytes its
+// size. Counts is the number of rows per dataset, Masked whether the identifiers of
+// tokens are masked in it, and ExpiresAt when the file is deleted. There is no URL in the
+// event: the job of the control plane gives one, to who may ask for it.
+type TenantExportCompletedData struct {
+	JobId     string           `json:"job_id"`
+	OrgId     string           `json:"org_id"`
+	FileId    string           `json:"file_id"`
+	ObjectKey string           `json:"object_key"`
+	Sha256    string           `json:"sha256"`
+	SizeBytes int64            `json:"size_bytes"`
+	Counts    map[string]int64 `json:"counts"`
+	Masked    bool             `json:"masked"`
+	ExpiresAt *time.Time       `json:"expires_at,omitempty"`
+}
+
+// TenantExportFailedData is the payload of tenant.export_failed: the export of the data
+// of a tenant ended without a file. It is emitted in the org of the tenant; its resource
+// is the job. Error says why in words that hold no secret and no data of the tenant. A
+// new request makes a new job.
+type TenantExportFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}

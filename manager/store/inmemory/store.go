@@ -126,6 +126,8 @@ type Store struct {
 	fileObjectKeys          map[string]string
 	fileCredentials         map[string]*store.FileCredential
 	fileCredentialUsernames map[string]string
+	// the jobs on the data of the tenants by the canonical text of their id
+	tenantDataJobs map[string]*store.TenantDataJob
 }
 
 // Option configures a Store.
@@ -217,6 +219,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		fileObjectKeys:                   make(map[string]string),
 		fileCredentials:                  make(map[string]*store.FileCredential),
 		fileCredentialUsernames:          make(map[string]string),
+		tenantDataJobs:                   make(map[string]*store.TenantDataJob),
 	}
 	for _, opt := range opts {
 		opt(s)

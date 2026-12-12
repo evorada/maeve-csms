@@ -119,6 +119,15 @@ migrations_path = "file:///migrations"
 # backend = "memory"
 # public_base_url = "http://files.localhost"
 # signing_key = "env:MAEVE_FILES_SIGNING_KEY"
+#
+# With the files on, the platform can ask for an export of the data of a tenant
+# (POST /_control/v1/tenants/{orgId}:export): a file of the file store. How long the URL
+# to an export works and how long the file is kept is set here; these are the defaults.
+# See "The export of the data of a tenant" in manager/config/README.md.
+#
+# [tenant_data]
+# export_url_ttl = "24h"
+# export_retention = "720h"
 
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a

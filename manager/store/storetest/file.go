@@ -216,7 +216,7 @@ func TestFileStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 			"id":                   func(f *store.FileRecord) { f.Id = "not-a-uuid" },
 			"org":                  func(f *store.FileRecord) { f.OrgId = "" },
 			"org not a UUID":       func(f *store.FileRecord) { f.OrgId = "org001" },
-			"kind":                 func(f *store.FileRecord) { f.Kind = "export" },
+			"kind":                 func(f *store.FileRecord) { f.Kind = "report" },
 			"no kind":              func(f *store.FileRecord) { f.Kind = "" },
 			"status":               func(f *store.FileRecord) { f.Status = "uploading" },
 			"no object key":        func(f *store.FileRecord) { f.ObjectKey = "" },

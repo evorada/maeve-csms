@@ -82,6 +82,10 @@ retention_days = 500
 [usage]
 completeness_lag = "15m"
 
+[tenant_data]
+export_url_ttl = "12h"
+export_retention = "168h"
+
 [vault]
 address = "https://vault.vault.svc:8200"
 ca_cert_file = "/etc/vault/ca.pem"

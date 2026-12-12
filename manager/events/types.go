@@ -34,6 +34,8 @@ const (
 	TypePkiIntermediateRotated = "pki.intermediate_rotated"
 	TypePkiCertificateIssued   = "pki.certificate_issued"
 	TypePkiCertificateRevoked  = "pki.certificate_revoked"
+	TypeTenantExportCompleted  = "tenant.export_completed"
+	TypeTenantExportFailed     = "tenant.export_failed"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -54,6 +56,9 @@ const (
 	// to one of its charge stations; id: the serial number of the certificate in
 	// lowercase hex without leading zeros, which is unique in the org
 	ResourceStationCertificate = "station_certificate"
+	// ResourceTenantDataJob is a job on the data of a tenant, such as an export; id: the
+	// id of the job
+	ResourceTenantDataJob = "tenant_data_job"
 )
 
 // AllTypes lists every type of the catalogue.
@@ -81,6 +86,8 @@ var AllTypes = []string{
 	TypePkiIntermediateRotated,
 	TypePkiCertificateIssued,
 	TypePkiCertificateRevoked,
+	TypeTenantExportCompleted,
+	TypeTenantExportFailed,
 }
 
 // The changes that a location.updated event reports.

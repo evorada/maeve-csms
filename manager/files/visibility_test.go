@@ -69,7 +69,7 @@ func TestUsableBy(t *testing.T) {
 		"a log of the top org: by itself only":                            {fileOf(orgP, store.FileKindLog), []string{orgP}},
 		"diagnostics of a child: not by its child, not by its parent":     {fileOf(orgC1, store.FileKindDiagnostics), []string{orgC1}},
 		"a log of the grandchild":                                         {fileOf(orgG, store.FileKindLog), []string{orgG}},
-		"a kind that is not known: by its owner only":                     {fileOf(orgP, "export"), []string{orgP}},
+		"a kind that is not known: by its owner only":                     {fileOf(orgP, "report"), []string{orgP}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, orgId := range all {

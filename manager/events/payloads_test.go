@@ -373,6 +373,27 @@ func TestPayloadFieldNames(t *testing.T) {
 				`"not_before":"2026-11-27T10:25:00Z","not_after":"2027-11-27T10:30:00Z","reason":"keyCompromise",` +
 				`"revoked_at":"2026-11-27T10:30:00Z","revoked_by":"user:alice;act=svc:support"}`,
 		},
+		"tenant.export_completed": {
+			payload: events.TenantExportCompletedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e1", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				FileId: "0193b2c4-0000-7000-8000-0000000000f1", ObjectKey: "0193b2c4-0000-7000-8000-0000000000a1/export/2026/11/f1/cpms-export.zip",
+				Sha256:    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				SizeBytes: 2048, Counts: map[string]int64{"cdrs": 12, "tokens": 3}, Masked: true, ExpiresAt: &payloadTime,
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e1","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"file_id":"0193b2c4-0000-7000-8000-0000000000f1",` +
+				`"object_key":"0193b2c4-0000-7000-8000-0000000000a1/export/2026/11/f1/cpms-export.zip",` +
+				`"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","size_bytes":2048,` +
+				`"counts":{"cdrs":12,"tokens":3},"masked":true,"expires_at":"2026-11-27T10:30:00Z"}`,
+		},
+		"tenant.export_failed": {
+			payload: events.TenantExportFailedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e1", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Error: "the export could not be written",
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e1","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"error":"the export could not be written"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -400,14 +421,14 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 23)
+	assert.Len(t, events.AllTypes, 25)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
 		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
-		"pki.certificate_revoked",
+		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

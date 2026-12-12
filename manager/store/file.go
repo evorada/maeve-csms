@@ -27,11 +27,14 @@ const (
 	FileKindDiagnostics FileKind = "diagnostics"
 	// FileKindLog is a log file that a charge station uploads (GetLog).
 	FileKindLog FileKind = "log"
+	// FileKindExport is the file with the data of a tenant that the manager writes itself
+	// when an export is asked for. Nobody uploads one.
+	FileKindExport FileKind = "export"
 )
 
 // FileKinds returns every kind of file that a store keeps.
 func FileKinds() []FileKind {
-	return []FileKind{FileKindFirmware, FileKindDiagnostics, FileKindLog}
+	return []FileKind{FileKindFirmware, FileKindDiagnostics, FileKindLog, FileKindExport}
 }
 
 // Valid reports whether k is a kind of file that a store keeps.

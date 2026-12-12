@@ -361,6 +361,136 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /tenants/{orgId}:export:
+    parameters:
+      - $ref: '#/components/parameters/OrgId'
+    post:
+      operationId: exportTenant
+      summary: Ask for an export of the data of a tenant
+      description: |
+        Makes a job that writes the data of the org of the tenant into one zip file, and
+        answers at once with the job: the file is written later, by a job of the manager.
+        Read the job (`GET /tenants/{orgId}/jobs/{jobId}`) until its status is `succeeded`
+        or `failed`; a succeeded job carries a URL from which the file can be downloaded.
+        The events `cpms.tenant.export_completed` and `cpms.tenant.export_failed` say the
+        same.
+
+        The file holds one file of JSON lines per dataset (`<dataset>.ndjson`, one object
+        per row) and a `manifest.json` with the number of rows and the SHA-256 of each of
+        them. Only the data of the org itself is in it, never that of the orgs below it.
+        The OCPP message log is not part of an export. No secret is in an export: the
+        hashes of passwords, the OCPI credentials tokens, the references to private keys
+        and the logins of file transfers are left out.
+
+        The identifiers of tokens are masked (all but their last 4 characters) unless
+        `unmasked` is true, which the caller may only ask for when its token carries the
+        permission `cpms.message_log.read_sensitive`. A masked export cannot be read
+        back as the data that it was made from.
+
+        A tenant of any status can be exported: active, suspended or cancelled. An org has
+        one export in progress at most: while one is queued or running, the same request
+        answers with that job. After a job has ended, a request makes a new job.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantExportRequest'
+      responses:
+        '202':
+          description: The job of the export; the one that is in progress when there is one
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantDataJob'
+        '400':
+          description: The org id is not a UUID or the body cannot be read; `field` names what is wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            The caller is not a platform service with the permission `cpms.tenant.manage`,
+            or it asked for an unmasked export (`field` is `unmasked`) without the
+            permission `cpms.message_log.read_sensitive`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/TenantNotFound'
+        '409':
+          description: '`export_in_progress`: an export of the org with the other choice of `unmasked` is queued or running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The storage of the manager keeps no jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '`export_not_configured`: the manager has no file store (`files.enabled`) to write an export to; no job is made'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /tenants/{orgId}/jobs/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgId'
+      - name: jobId
+        in: path
+        required: true
+        description: The id of the job, a UUID
+        schema:
+          type: string
+    get:
+      operationId: getTenantDataJob
+      summary: Read a job on the data of a tenant
+      description: |
+        Returns the job as it is now. A succeeded export whose file is still kept carries
+        `download_url` and `download_expires_at`: a new URL with every request, which
+        works without a token until it expires. The URL is a secret: hand it on to who
+        asked for the export, and do not log or store it. The file is deleted when its
+        retention ends (`tenant_data.export_retention`); the job stays and has no URL
+        then.
+
+        The URL to an unmasked export is only given to a caller with the permission
+        `cpms.message_log.read_sensitive`; another caller gets the job without it.
+      responses:
+        '200':
+          description: The job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantDataJob'
+        '400':
+          description: The org id or the job id is not a UUID; `field` names which
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`tenant_not_found`: there is no such tenant; `job_not_found`: the tenant has no such job'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The storage of the manager keeps no jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /events:
     get:
       operationId: listEvents
@@ -1115,6 +1245,94 @@ components:
       x-go-type: usage.Row
       x-go-type-import:
         path: github.com/thoughtworks/maeve-csms/manager/usage
+    TenantExportRequest:
+      type: object
+      description: What an export is asked to be. The body may be left out.
+      properties:
+        unmasked:
+          type: boolean
+          default: false
+          description: |
+            Whether the identifiers of tokens are written as they are. Needs the
+            permission `cpms.message_log.read_sensitive` on the token of the caller.
+    TenantDataJob:
+      type: object
+      description: A job on the data of a tenant.
+      required:
+        - id
+        - org_id
+        - kind
+        - status
+        - requested_by
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        org_id:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: The org of the tenant
+        kind:
+          type: string
+          enum:
+            - export
+            - archive
+            - purge
+          description: What the job does. Only `export` jobs are made today.
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - succeeded
+            - failed
+          description: '`queued` until the manager starts it, `running` while it works, then `succeeded` or `failed` for good'
+        requested_by:
+          type: string
+          description: The subject of the token that asked for the job
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          description: When the manager started the job first
+        completed_at:
+          type: string
+          format: date-time
+          description: When the job succeeded or failed
+        masked:
+          type: boolean
+          description: Export only - whether the identifiers of tokens are masked in the file
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+          description: The number of rows per dataset, when the job has succeeded
+        sha256:
+          type: string
+          description: The SHA-256 of the file in lowercase hex, when the job has succeeded
+        size_bytes:
+          type: integer
+          format: int64
+          description: The size of the file, when the job has succeeded
+        download_url:
+          type: string
+          description: |
+            Succeeded export only, while its file is kept - a URL from which the file can be
+            downloaded without a token until `download_expires_at`. A secret. For an
+            unmasked export only when the caller has `cpms.message_log.read_sensitive`.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: When `download_url` stops working
+        error:
+          type: string
+          description: Why the job failed, in words that hold no secret and no data of the tenant
     ErrorDetail:
       type: object
       required:

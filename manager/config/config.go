@@ -39,6 +39,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	mqtt2 "github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
@@ -196,6 +197,10 @@ type Config struct {
 	// while (files.ErrNotReady) when Vault did not give a secret while the manager
 	// started: whoever starts the manager runs the provider, which tries again.
 	Files *files.Provider
+	// TenantData asks for and writes the exports of the data of the tenants that the
+	// control plane asks for. It is nil with Firestore storage. Without [files] it
+	// refuses every export.
+	TenantData *tenantdata.Service
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -439,6 +444,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// checked whether the file store is on or not: what is wrong is said at the start
+	tenantData, err := parseTenantDataConfig(&cfg.TenantData)
+	if err != nil {
+		return nil, err
+	}
+
 	// nothing is asked of Vault here: a Vault that cannot be reached does not stop the
 	// manager
 	c.PKI, err = ConfigurePKI(cfg)
@@ -608,7 +619,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
 	c.Usage = getUsageService(usageCompletenessLag, &cfg.Presence, cfg.Storage.Type, c.Storage)
 	// off by default: nothing is read then, no secret either
-	c.Files, err = getFilesService(ctx, &cfg.Files, cfg.Storage.Type, c.Storage, c.PKI.Vault)
+	c.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, c.Storage, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
+	// nothing runs until the control plane asks for an export
+	c.TenantData, err = getTenantDataService(tenantData, cfg.Storage.Type, c.Storage, c.Files, c.Events)
 	if err != nil {
 		return nil, err
 	}

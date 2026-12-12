@@ -513,7 +513,7 @@ func TestCreateStationUploadRefuses(t *testing.T) {
 		want                    error
 	}{
 		"firmware, which an operator uploads": {orgP, stationKey, "", store.FileKindFirmware, files.ErrInvalidFile},
-		"a kind that is not known":            {orgP, stationKey, "", "export", files.ErrUnknownKind},
+		"a kind that is not known":            {orgP, stationKey, "", "report", files.ErrUnknownKind},
 		"no kind":                             {orgP, stationKey, "", "", files.ErrUnknownKind},
 		"no charge station":                   {orgP, "", "", store.FileKindLog, files.ErrInvalidFile},
 		"a station key that is too long":      {orgP, strings.Repeat("s", 81), "", store.FileKindLog, files.ErrInvalidFile},

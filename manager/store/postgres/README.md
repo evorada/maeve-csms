@@ -300,8 +300,8 @@ in session mode: a pooler in transaction mode does not keep the locks of a sessi
 
 ### Files
 
-The files that the manager keeps for the orgs (firmware images, and the diagnostics and
-logs of the charge stations) are in two tables. `files` has what is known about a file:
+The files that the manager keeps for the orgs (firmware images, the diagnostics and logs
+of the charge stations, and the exports of the data of a tenant) are in two tables. `files` has what is known about a file:
 its org, kind, status, name, size, SHA-256, expiry, and the key under which its content
 is in the object store. The content itself is never in the database. The key starts with
 the id of the org and is unique. A row is not deleted when its content is: it gets the
@@ -317,6 +317,36 @@ on `expires_at`, and deletes the credentials that expired more than 7 days ago. 
 and changes read from the primary also when a read replica is configured; the list of
 the files of an org reads from the replica. See
 [the configuration](../../config/README.md#the-file-store).
+
+### The jobs on the data of a tenant
+
+`tenant_data_jobs` has the jobs that the control plane asks for on the data of a tenant:
+an export today (the kinds `archive` and `purge` are known to the table and never made
+yet). A job belongs to one org, and an org has one queued or running job of a kind at
+most (a partial unique index), so that a request that is sent twice gets the same job.
+
+An instance claims the oldest job with `FOR UPDATE SKIP LOCKED`, sets it running, and
+writes a heartbeat while it works. A running job whose heartbeat is old is claimed again
+and starts from the beginning; `attempts` counts the claims, and a job that was claimed
+as often as it may be ends failed. The heartbeat and the end of a job are only written
+for the attempt of the instance that writes them, so an instance whose job was claimed
+again changes nothing. The row keeps the id and the object key of the file of an export,
+its size and SHA-256 and the number of rows of each dataset; never a URL to the file,
+and in `error` never what a database or an object store said.
+
+What an export reads is said in one place, the registry of the datasets
+(`store.TenantDatasets`): for each dataset its table, how its rows belong to an org, the
+columns that are exported and the columns that are left out, with the reason. The
+statement of a dataset names exactly those columns and filters by the org of the job. A
+table without a dataset is in `store.TenantDataExcludedTables` with its reason. The
+integration test `TestEveryTableAndColumnIsExportedOrLeftOutOnPurpose` reads the schema
+and fails when a table or a column is in neither, and when a dataset names a column
+that the table does not have: **a migration that adds a table or a column also says
+whether an export has it.** A column that holds a secret is left out, never exported.
+
+Each dataset is read in a read-only transaction of its own, with the time zone UTC, from
+the read replica when one is configured. See
+[the configuration](../../config/README.md#the-export-of-the-data-of-a-tenant).
 
 ## Troubleshooting
 

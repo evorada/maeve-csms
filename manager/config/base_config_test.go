@@ -204,6 +204,10 @@ func TestParseConfig(t *testing.T) {
 		Usage: config.UsageConfig{
 			CompletenessLag: "15m",
 		},
+		TenantData: config.TenantDataConfig{
+			ExportURLTTL:    "12h",
+			ExportRetention: "168h",
+		},
 		Vault: config.VaultConfig{
 			Address:                 "https://vault.vault.svc:8200",
 			CACertFile:              "/etc/vault/ca.pem",

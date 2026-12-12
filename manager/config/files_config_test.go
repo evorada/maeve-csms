@@ -178,7 +178,7 @@ func TestConfigureFilesWithTheMemoryBackend(t *testing.T) {
 		DownloadMode:          files.URLModePresigned,
 		OperatorUploadMode:    files.URLModePresigned,
 		OperatorURLTTL:        15 * time.Minute,
-		Retention:             files.Retention{Diagnostics: 720 * time.Hour, Log: 720 * time.Hour, Firmware: 0, Pending: 48 * time.Hour},
+		Retention:             files.Retention{Diagnostics: 720 * time.Hour, Log: 720 * time.Hour, Firmware: 0, Export: 720 * time.Hour, Pending: 48 * time.Hour},
 		FTPPublicHostName:     "",
 	}, service.Config)
 
@@ -259,7 +259,7 @@ func TestConfigureFilesNamesTheKeyOfWhatItRefuses(t *testing.T) {
 	t.Run("0s keeps the files of a kind", func(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newFilesConfig(t, memoryFiles(t, `[files.retention]`, `diagnostics = "0s"`, `log = "0s"`, `firmware = "24h"`)))
 		require.NoError(t, err)
-		assert.Equal(t, files.Retention{Firmware: 24 * time.Hour, Pending: 48 * time.Hour}, filesService(t, settings).Config.Retention)
+		assert.Equal(t, files.Retention{Firmware: 24 * time.Hour, Export: 720 * time.Hour, Pending: 48 * time.Hour}, filesService(t, settings).Config.Retention)
 	})
 }
 

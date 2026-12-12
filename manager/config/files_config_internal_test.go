@@ -33,6 +33,9 @@ func logged(t *testing.T) *bytes.Buffer {
 	return &out
 }
 
+// testExportRetention is how long the file service of these tests keeps an export.
+const testExportRetention = 720 * time.Hour
+
 // test values of secrets, which no log line may show
 const (
 	internalSigningKey      = "files-internal-test-signing-key!"
@@ -79,7 +82,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 		cfg := DefaultConfig.Files
 		cfg.Backend, cfg.OperatorURLTTL = "tape", "soon"
 		for _, storage := range []string{"postgres", "in_memory", "firestore"} {
-			service, err := getFilesService(ctx, &cfg, storage, engine, nil)
+			service, err := getFilesService(ctx, &cfg, testExportRetention, storage, engine, nil)
 			require.NoError(t, err)
 			assert.Nil(t, service)
 		}
@@ -92,7 +95,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 		cfg.Enabled, cfg.Backend = true, "memory"
 		cfg.PublicBaseURL = "http://files.example.com"
 		cfg.SigningKey = secretFile(t, internalSigningKey)
-		service, err := getFilesService(ctx, &cfg, "in_memory", engine, nil)
+		service, err := getFilesService(ctx, &cfg, testExportRetention, "in_memory", engine, nil)
 		require.NoError(t, err)
 		require.NotNil(t, service)
 
@@ -110,7 +113,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 		t.Cleanup(server.Close)
 		cfg := s3FilesConfig(t, strings.TrimPrefix(server.URL, "http://"))
-		service, err := getFilesService(ctx, &cfg, "postgres", engine, nil)
+		service, err := getFilesService(ctx, &cfg, testExportRetention, "postgres", engine, nil)
 		require.NoError(t, err)
 		require.NotNil(t, service)
 
@@ -129,7 +132,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 		t.Cleanup(server.Close)
 		cfg := s3FilesConfig(t, strings.TrimPrefix(server.URL, "http://"))
 		cfg.S3.PublicUseSSL = false
-		_, err := getFilesService(ctx, &cfg, "postgres", engine, nil)
+		_, err := getFilesService(ctx, &cfg, testExportRetention, "postgres", engine, nil)
 		require.NoError(t, err)
 		assert.Contains(t, out.String(), "files.s3.public_use_ssl is false")
 		assert.Equal(t, 1, strings.Count(out.String(), "level=WARN"))
@@ -144,7 +147,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		cfg := s3FilesConfig(t, strings.TrimPrefix(server.URL, "http://"))
-		service, err := getFilesService(ctx, &cfg, "postgres", engine, nil)
+		service, err := getFilesService(ctx, &cfg, testExportRetention, "postgres", engine, nil)
 		require.Error(t, err)
 		assert.Nil(t, service)
 		requireNoSecrets(t, err.Error())
@@ -152,7 +155,7 @@ func TestFilesServiceSaysWhatIsOnWithoutItsSecrets(t *testing.T) {
 
 		// a secret that is written into the configuration itself
 		cfg.S3.SecretAccessKey = internalSecretAccessKey
-		_, err = getFilesService(ctx, &cfg, "postgres", engine, nil)
+		_, err = getFilesService(ctx, &cfg, testExportRetention, "postgres", engine, nil)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "files.s3.secret_access_key")
 		requireNoSecrets(t, err.Error())
@@ -182,7 +185,7 @@ func TestFilesServiceStartsWithoutItsObjectStore(t *testing.T) {
 			cfg := s3FilesConfig(t, endpoint)
 			engine := inmemory.NewStore(clock.RealClock{})
 			started := time.Now()
-			service, err := getFilesService(context.Background(), &cfg, "postgres", engine, nil)
+			service, err := getFilesService(context.Background(), &cfg, testExportRetention, "postgres", engine, nil)
 			require.NoError(t, err)
 			require.NotNil(t, service)
 			assert.Less(t, time.Since(started), 10*time.Second, "the question is bounded")
@@ -218,7 +221,7 @@ func TestFilesServiceWithoutASecretFromVaultIsLoudAndTriesAgain(t *testing.T) {
 	cfg.SigningKey = "vault-kv://secret/maeve/files#signing_key"
 
 	// Vault has no such secret yet: the manager starts, and the log says what is missing
-	provider, err := getFilesService(ctx, &cfg, "postgres", engine, client)
+	provider, err := getFilesService(ctx, &cfg, testExportRetention, "postgres", engine, client)
 	require.NoError(t, err)
 	require.NotNil(t, provider)
 	assert.False(t, provider.Ready())

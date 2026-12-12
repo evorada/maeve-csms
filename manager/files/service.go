@@ -744,6 +744,131 @@ func (s *Service) ReceiveUpload(ctx context.Context, fileId string, r io.Reader,
 	return available, nil
 }
 
+// ManagedFile describes a file that the manager makes itself.
+type ManagedFile struct {
+	OrgId string
+	// Kind is a kind whose files the manager writes (the export of a tenant).
+	Kind     store.FileKind
+	FileName string
+	// ContentType is what the content is, "" when it is not said.
+	ContentType string
+	Metadata    json.RawMessage
+	// CreatedBy is who asked for the file, when somebody did.
+	CreatedBy *string
+}
+
+// WriteManagedFile creates the record of a file that the manager makes itself, stores
+// what write writes as its content, and makes the file available with its size, its
+// SHA-256 (both are computed while the content passes through) and the expiry of its
+// kind. The content goes from write to the object store as it is written and is never all
+// in memory. write gets a context that ends when the content is not wanted any more.
+//
+// When write fails, when the object store does, when nothing was written or more than an
+// object may hold, or when ctx ends, the file is marked failed, what was stored of it is
+// deleted, and the error is returned: no part of a file stays. A panic of write is
+// returned as an error. A kind that the manager does not write is ErrInvalidFile.
+//
+// The record is pending while the content is written and waits no longer than an upload
+// may (the retention of pending files): content that takes longer than that is not
+// accepted.
+func (s *Service) WriteManagedFile(ctx context.Context, in ManagedFile, write func(ctx context.Context, w io.Writer) error) (*store.FileRecord, error) {
+	rules, err := s.Config.rules(in.Kind)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !rules.managerWritten:
+		return nil, fmt.Errorf("%w: the manager does not write a file of the kind %s", ErrInvalidFile, in.Kind)
+	case write == nil:
+		return nil, fmt.Errorf("%w: nothing writes the content", ErrInvalidFile)
+	case utf8.RuneCountInString(in.ContentType) > store.MaxFileContentTypeLength || !utf8.ValidString(in.ContentType) ||
+		strings.ContainsRune(in.ContentType, 0):
+		return nil, fmt.Errorf("%w: the content type cannot be kept", ErrInvalidFile)
+	}
+
+	now := s.now()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("write file: %w", err)
+	}
+	key, err := ObjectKey(s.Config.KeyPrefix, in.OrgId, in.Kind, id.String(), in.FileName, now)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidFile, err)
+	}
+	var contentType *string
+	if in.ContentType != "" {
+		contentType = &in.ContentType
+	}
+	pendingUntil := now.Add(s.Config.Retention.Pending)
+	f := &store.FileRecord{
+		Id:          id.String(),
+		OrgId:       in.OrgId,
+		Kind:        in.Kind,
+		Status:      store.FileStatusPending,
+		ObjectKey:   key,
+		FileName:    in.FileName,
+		ContentType: contentType,
+		Metadata:    in.Metadata,
+		CreatedBy:   in.CreatedBy,
+		CreatedAt:   now,
+		ExpiresAt:   &pendingUntil,
+	}
+	if err := s.Store.CreateFile(ctx, f); err != nil {
+		var refused *store.FileError
+		if errors.As(err, &refused) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidFile, err)
+		}
+		return nil, fmt.Errorf("write file: %w", err)
+	}
+
+	pr, pw := io.Pipe()
+	writeCtx, stopWriting := context.WithCancel(ctx)
+	defer stopWriting()
+	written := make(chan error, 1)
+	go func() {
+		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("the writer of the content panicked: %v", r)
+			}
+			// the end of the content for the object store, or why there is no end
+			_ = pw.CloseWithError(err)
+			written <- err
+		}()
+		err = write(writeCtx, pw)
+	}()
+
+	counted := &countingHash{hash: sha256.New()}
+	limited := &limitedReader{r: pr, limit: rules.maxBytes}
+	_, putErr := s.Objects.Put(ctx, f.ObjectKey, io.TeeReader(limited, counted), -1, in.ContentType)
+	// an object store that gave up leaves the writer writing: its next write fails now
+	if putErr != nil {
+		_ = pr.CloseWithError(putErr)
+	} else {
+		_ = pr.Close()
+	}
+	stopWriting()
+	writeErr := <-written
+
+	switch {
+	case writeErr != nil:
+		s.failUpload(ctx, f)
+		return nil, fmt.Errorf("write file %s: %w", f.Id, writeErr)
+	case putErr != nil:
+		s.failUpload(ctx, f)
+		return nil, fmt.Errorf("write file %s: %w", f.Id, putErr)
+	}
+	if err := s.checkContent(f, rules, counted); err != nil {
+		s.failUpload(ctx, f)
+		return nil, fmt.Errorf("write file %s: %w", f.Id, err)
+	}
+	available, err := s.makeAvailable(ctx, f, rules, counted, f.FileName, contentType)
+	if err != nil {
+		return nil, fmt.Errorf("write file: %w", err)
+	}
+	return available, nil
+}
+
 // Delete deletes the content of a file and marks its record deleted. The record stays.
 // Deleting a file that is deleted already does nothing; a file that does not exist is
 // store.ErrNotFound. Who may delete a file is for the caller to decide (Manageable).

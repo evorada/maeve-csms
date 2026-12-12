@@ -27,6 +27,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
 	"github.com/thoughtworks/maeve-csms/manager/transport/tap"
@@ -85,6 +86,8 @@ func TestBackgroundJobs(t *testing.T) {
 		fileProvider, err := filesvc.NewProvider(&filesvc.Service{Store: engine, Objects: filesvc.NewMemoryObjectStore(), Tenants: engine, Clock: clock.RealClock{}})
 		require.NoError(t, err)
 		withAll.Files = fileProvider
+		withAll.TenantData, err = tenantdata.NewService(engine, fileProvider, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
+		require.NoError(t, err)
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
@@ -93,6 +96,7 @@ func TestBackgroundJobs(t *testing.T) {
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
 			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
 			status.PruneJobName, "presence-rollover", "presence-prune", "pki-rotate", "files-retention",
+			"tenant-data-jobs",
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -104,10 +108,20 @@ func TestBackgroundJobs(t *testing.T) {
 				sessionrules.PurgeJobName: 24 * time.Hour, msglog.JobName: time.Hour,
 				status.PruneJobName: 24 * time.Hour, presence.RolloverJobName: time.Minute,
 				presence.PruneJobName: time.Hour, pki.RotateJobName: time.Hour,
-				filesvc.RetentionJobName: time.Hour,
+				filesvc.RetentionJobName: time.Hour, tenantdata.JobName: 30 * time.Second,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}
+	})
+
+	// an export is a file of the file store: without one there is no export to write
+	t.Run("the exports of the tenants without a file store", func(t *testing.T) {
+		withoutFiles := *settings
+		var err error
+		withoutFiles.TenantData, err = tenantdata.NewService(engine, nil, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry"},
+			jobNames(backgroundJobs(&withoutFiles)))
 	})
 
 	// a manager that cannot create the key of a tenant CA has nothing to renew

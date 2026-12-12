@@ -28,7 +28,9 @@
 // emits pki.certificate_issued in the transaction that records a certificate that the CA
 // of an org signed for a charge station, and the API pki.certificate_revoked in the
 // transaction that records its revocation; their resource is the certificate, by its
-// serial number.
+// serial number. The export of the data of a tenant emits tenant.export_completed when
+// its file is written and tenant.export_failed when it ended without one; their resource
+// is the job.
 //
 // # The envelope
 //

@@ -20,6 +20,11 @@ import (
 // "dev".
 var Version = ""
 
+// ManagerVersion returns the version of the manager as the manifest gives it.
+func ManagerVersion() string {
+	return version()
+}
+
 func version() string {
 	if Version != "" {
 		return Version

@@ -141,6 +141,8 @@ Configuration is defined in TOML.
 | files.s3      | key_prefix                  | string | What every object key starts with, e.g. `"prod/"`, for a bucket that is shared: path segments of letters, digits, `.`, `_` and `-`, each ended by a slash. Default `""`: none |
 | files.s3      | access_key_id               | string | A [secret reference](#the-file-store) to the id of the access key of the object store. Default `"file:/vault/secrets/maeve-files-s3-access-key-id"` |
 | files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
+| tenant_data   | export_url_ttl              | string | How long the URL to an export of the data of a tenant works, e.g. `"24h"` (the default). Positive, `"168h"` (7 days) at most. See [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) |
+| tenant_data   | export_retention            | string | How long the file of an export is kept after it was written, e.g. `"720h"` (the default, 30 days). Positive: an export is never kept for ever |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -473,8 +475,11 @@ hour, not with Firestore storage, see [the message log](#the-message-log)),
 work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
 storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every hour,
 only with a `[pki] key_backend` that creates keys, see
-[the CAs of the tenants](#the-cas-of-the-tenants)), and `files-retention` (every hour,
-only with `[files] enabled`, see [the file store](#the-file-store)). A job runs
+[the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
+only with `[files] enabled`, see [the file store](#the-file-store)), and
+`tenant-data-jobs` (every 30 seconds, only with `[files] enabled` and not with Firestore
+storage, see [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant)).
+A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -1332,7 +1337,9 @@ How an issuing CA is set up with these commands is described in
 #### The file store
 
 With `[files] enabled = true` the manager keeps files for the orgs: the firmware images
-that operators upload, and the diagnostics and log files that charge stations upload.
+that operators upload, the diagnostics and log files that charge stations upload, and
+[the exports of the data of a tenant](#the-export-of-the-data-of-a-tenant) that the
+manager writes itself.
 The content of a file is an object in a bucket of an S3 object store (MinIO); what is
 known about it (its org, kind, name, size, SHA-256, status and expiry) is a row in the
 PostgreSQL storage. The Firestore storage keeps no such rows: with it and
@@ -1408,8 +1415,8 @@ object key starts with `key_prefix` and the id of the org that owns the file:
 {key_prefix}{org id}/{kind}/{yyyy}/{mm}/{file id}/{file name}
 ```
 
-`{kind}` is `firmware`, `diagnostics` or `log`, and the year and the month are those of
-the creation of the file in UTC. Of the name that somebody gave the file only letters,
+`{kind}` is `firmware`, `diagnostics`, `log` or `export`, and the year and the month are
+those of the creation of the file in UTC. Of the name that somebody gave the file only letters,
 digits, `.`, `_` and `-` are kept (100 characters at most, no dots at its start and
 never two in a row); the key is never made from a path that a caller or a charge station
 sent.
@@ -1453,8 +1460,8 @@ Such a URL is a secret for as long as it is valid: the manager logs none.
 that org manage it (complete its upload, delete it). Firmware can also be used by the
 orgs below its owner in the tenant tree, so that an operator shares its firmware with
 its customers by owning it: their charge stations can be told to download it. An org
-next to the owner, and an org above it, never can, and diagnostics and logs never leave
-their org. The file store never looks at the status of a tenant: the files of a
+next to the owner, and an org above it, never can, and diagnostics, logs and exports
+never leave their org. The file store never looks at the status of a tenant: the files of a
 suspended tenant are kept and expire like all others, and its charge stations keep
 uploading and downloading.
 
@@ -1468,12 +1475,163 @@ that failed takes no second, and a new upload is announced instead.
 **Retention.** The job `files-retention` runs every hour. It deletes the content of
 the files whose `retention` is over (counted from the upload) and of the files that
 waited for their upload longer than `retention.pending`, and marks their rows deleted;
-the rows are kept. Firmware has no retention by default. A change of a retention holds
+the rows are kept. Firmware has no retention by default; an export is kept for
+`[tenant_data] export_retention`. A change of a retention holds
 for the files that are uploaded after it. A file that cannot be deleted (the object
 store does not answer) is logged with the failed run and tried again by the next one.
 An object that is written with a pre-signed upload URL after its file was deleted, which
 the URL allows until its lifetime ends, is not found by the job: keep `operator_url_ttl`
 short.
+
+#### The export of the data of a tenant
+
+The platform can ask the manager for a copy of what the manager holds about one tenant:
+for the tenant itself (data portability), and before the tenant is removed. The copy is
+one file, written by a background job and handed out with a URL.
+
+`POST /_control/v1/tenants/{orgId}:export` (operation `exportTenant` of
+[`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)) asks for it and is
+answered at once with `202` and a job. `GET /_control/v1/tenants/{orgId}/jobs/{jobId}`
+(operation `getTenantDataJob`) answers the job as it is now: `queued`, `running`,
+`succeeded` or `failed`. Both are for a service of the platform that has the permission
+`cpms.tenant.manage`, for every tenant, whatever the org of its token. An org that is
+not a tenant is answered with 404 (`tenant_not_found`), a job that the tenant does not
+have with 404 (`job_not_found`). The status of the tenant is not looked at: a tenant that
+is suspended or cancelled is exported like an active one, and an export changes nothing
+of the tenant and never stops its charge stations.
+
+**One export at a time.** While an export of a tenant is queued or running, a second
+request is answered with that same job (again `202`), so a caller can send its request
+again without making a second file. After the job has ended, a request makes a new job.
+
+**The file.** An export is a zip file `cpms-export-{job id}.zip` with one file for each
+dataset and a `manifest.json` at its end:
+
+* `{dataset}.ndjson` has one JSON object on each line, one for each row, with the columns
+  of the dataset in a fixed order. A column without a value is `null`; times are in UTC.
+  A dataset without rows is an empty file.
+* `manifest.json` names the product (`cpms`), the version of the manager, the org, the
+  job, when the export was made (`generated_at`), whether the identifiers of tokens are
+  masked (`masked`), and for each file its name, its number of rows and the SHA-256 of
+  its content.
+
+The datasets, in the order of the file (what other rows refer to comes first):
+
+| Dataset | What it holds |
+|---------|---------------|
+| `tenant`, `tenant_hostnames` | The tenant and its host names. Of its config only the settings that are no secret |
+| `locations`, `evses`, `connectors` | The assets of the org |
+| `stations`, `station_settings`, `station_runtime`, `station_status`, `connector_status`, `station_events`, `device_reports`, `variable_monitoring` | The charge stations of the org and what the manager knows about them |
+| `token_groups`, `tokens` | The tokens of the org |
+| `tariffs`, `tariff_versions` | The tariffs of the org |
+| `transactions`, `transaction_meter_values`, `meter_values`, `cdrs` | The sessions of the org, their meter values and their CDRs |
+| `reservations`, `charging_profiles`, `local_auth_list`, `local_auth_list_versions`, `display_messages` | What was set on the charge stations |
+| `session_rules`, `session_rule_events` | The session rules of the org and when they fired |
+| `commands` | The commands to the charge stations and their results |
+| `status_history`, `presence` | The status history and the presence ledger of the connectors |
+| `trust_anchors`, `station_certificates` | The CA certificates of the org and the certificates that were issued to its charge stations (certificates only, never a key) |
+| `files` | What is known about the files of the org (not their content) |
+| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org |
+
+The rows are those of the org itself, never those of the orgs below or above it. A
+session, with its meter values and its CDR, stays with the org that owned it when it
+started, also after its charge station moved to another org. What the manager keeps for
+each charge station without the org (its settings, its runtime details, its status) is
+exported with the org that the charge station belongs to now.
+
+**What is never exported.** No secret leaves the manager in an export, whoever asks:
+
+* the hashes of the passwords of the charge stations, the hash of the onboarding
+  password in the config of the tenant, and the user names and password hashes of the
+  file transfers;
+* the value of a setting of a charge station whose name says that it is a secret
+  (`AuthorizationKey`, `BasicAuthPassword` and every name with `password`, `passphrase`,
+  `secret`, `privatekey` or `psk` in it), and the values in the payload of a command
+  that the command marked as secret: both are `"***"`;
+* in what a command sent to a charge station and in what the charge station answered,
+  the value of such a setting (`ChangeConfiguration`, `SetVariables` and the answers to
+  `GetConfiguration` and `GetVariables`) and the location of a file transfer (`location`
+  and `remoteLocation`, as in `UpdateFirmware`, `GetDiagnostics` and `GetLog`): a
+  location can hold the user and the password of a file server, a signature or a token
+  of a download, so the whole location is `"***"`, also in a command that an operator
+  made and that marked nothing as secret;
+* the OCPI credentials tokens, and the reference to the private key of a CA;
+* where the content of a file is in the object store, and the identifier of the access
+  token of the request that made a command or a file.
+
+Not part of an export at all: the message log (it is large and is read through the
+API), the requests to charge stations that wait to be sent, the requests for file
+transfers (their locations can hold the credentials of a file server), the events that
+wait for the message bus, and what belongs to the platform and not to one org (the
+contract certificates, the issuing CAs of the platform). The content of the files of the
+org (firmware, diagnostics, logs) is not copied into the export either; the dataset
+`files` lists them, including the export itself as the file that it was while it was
+written.
+
+Every dataset names its columns: a column that is added to a table is not exported
+until it is added to the dataset, and a test of the PostgreSQL storage fails when a
+table or a column of the schema is neither exported nor left out with a reason.
+
+**Masking.** The identifiers of tokens are masked like in the message log: of an
+identifier only its last 4 characters are shown, and one of 4 characters or less not at
+all. That holds for the uid, the contract id, the visual number and the group id of a
+token, wherever they are: in the tokens, the sessions, the CDRs, the reservations, the
+local authorization lists, the session rules for a token and their events, and in the
+payloads, results and progress of the commands. A request with the body
+`{"unmasked": true}` asks for an export with the identifiers as they are. It needs the
+permission `cpms.message_log.read_sensitive` on top; without it the request is answered
+with 403. The manifest and the job say whether an export is masked. While an export of a
+tenant is queued or running, a request for the other choice of masking is answered with
+409 (`export_in_progress`). The secrets above stay out of an unmasked export too. The URL
+to the file of an unmasked export is given only to a caller with that permission:
+another caller gets the job without `download_url`.
+
+**The job.** The job `tenant-data-jobs` looks for exports to write every 30 seconds. The
+rows go from the database to the object store one by one, so an export costs the same
+memory whatever its size (8 MiB for the part of the file that is being sent). Each
+dataset is read on its own: an export is not one snapshot of the database, and a row
+that is written while the export runs can be in one dataset and not yet in another. With
+a read replica the datasets are read from it.
+
+With several instances of the manager each export is written by one of them. While it
+writes, the instance says so every 30 seconds; when it stops or dies, another instance
+starts the export again from the beginning after 5 minutes, with a new file. An export
+that was started 3 times and never ended is given up. An export whose data cannot be
+read, or whose file cannot be written, fails at once and is not tried again: the job is
+`failed` with an `error` in fixed words (never what the database or the object store
+said, which is in the log), and a new request makes a new job. Nothing of a file that
+failed is left in the object store; what an instance that died left behind is removed by
+the retention of the file store after `[files.retention] pending`, which is also the
+longest that writing one export may take.
+
+**The download.** The answer for a job that succeeded has the number of rows of each
+dataset (`counts`), the size and the SHA-256 of the file, and `download_url` with
+`download_expires_at`: a URL to the file as [the file store](#the-file-store) makes it
+(pre-signed, or the endpoint of the manager, by `[files] download_mode`), which works for
+`export_url_ttl` and never longer than the file is kept. Every request for the job makes
+a new URL. The URL is a secret: it is in that answer only (sent with
+`Cache-Control: no-store`), never in a log, in the job or in an event. The file is
+deleted `export_retention` after it was written, by the job `files-retention`; the job
+stays and is answered without a URL from then on.
+
+**Events.** When an export has ended, the manager emits `tenant.export_completed` (with
+the job, the file, its size and SHA-256, the number of rows of each dataset, whether it
+is masked and when the file expires; no URL) or `tenant.export_failed` (with the job
+and the error), for the org of the tenant; see [domain events](#domain-events).
+
+**Without a file store.** An export is a file of the file store. With
+`[files] enabled = false` a request is answered with 503 (`export_not_configured`) and
+no job is made. While the file store waits for a secret from Vault (see
+[the file store](#the-file-store)), requests are taken and the jobs wait until it is
+there. The section is read and checked in both cases: a value that is not valid stops
+the manager at its start with an error that names the key. Firestore storage keeps no
+jobs: both requests are answered with 501.
+
+```toml
+[tenant_data]
+export_url_ttl = "24h"
+export_retention = "720h"
+```
 
 ### Contract certificate validator
 

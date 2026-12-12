@@ -54,6 +54,7 @@ type BaseConfig struct {
 	Vault                     VaultConfig                     `mapstructure:"vault" toml:"vault"`
 	PKI                       PKIConfig                       `mapstructure:"pki" toml:"pki"`
 	Files                     FilesConfig                     `mapstructure:"files" toml:"files"`
+	TenantData                TenantDataConfig                `mapstructure:"tenant_data" toml:"tenant_data"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -255,6 +256,11 @@ var DefaultConfig = BaseConfig{
 			AccessKeyID:     "file:/vault/secrets/maeve-files-s3-access-key-id",
 			SecretAccessKey: "file:/vault/secrets/maeve-files-s3-secret-access-key",
 		},
+	},
+	// no export is made until the control plane asks for one, and none without [files]
+	TenantData: TenantDataConfig{
+		ExportURLTTL:    "24h",
+		ExportRetention: "720h",
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

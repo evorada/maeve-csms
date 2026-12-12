@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
 	"github.com/thoughtworks/maeve-csms/manager/config"
+	"github.com/thoughtworks/maeve-csms/manager/controlplane"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
@@ -108,6 +109,10 @@ the gateway and send appropriate responses.`,
 			Cdrs:         settings.CdrGenerator,
 			SessionRules: settings.SessionRules,
 		}
+		if settings.TenantData != nil {
+			// the manifest of an export names the version that the control plane names
+			settings.TenantData.Version = controlplane.ManagerVersion()
+		}
 		internalDeps := server.InternalDeps{
 			Resolver:       settings.TenantResolver,
 			Engine:         settings.Storage,
@@ -120,6 +125,7 @@ the gateway and send appropriate responses.`,
 			Entitlements:   settings.Entitlements,
 			Commands:       settings.Commands,
 			Usage:          settings.Usage,
+			TenantData:     settings.TenantData,
 		}
 		if tenantCAs != nil {
 			apiDeps.TenantCAs = tenantCAs
@@ -382,6 +388,12 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// nothing while the service waits for a secret from Vault)
 	if settings.Files != nil {
 		jobList = append(jobList, settings.Files.Job())
+	}
+	// the exports of the data of a tenant that the control plane asked for; they are
+	// files of the file service, so there are none without it, and a run without a
+	// queued export does nothing
+	if settings.TenantData != nil && settings.Files != nil {
+		jobList = append(jobList, settings.TenantData.Job())
 	}
 	return jobList
 }

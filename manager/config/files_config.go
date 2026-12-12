@@ -372,7 +372,11 @@ func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Con
 // the provider tries again until the service is made (files.Provider.Run). Nothing stops
 // the manager any more then: a later try that fails for another reason is logged and
 // tried again too.
-func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Provider, error) {
+//
+// exportRetention is how long the exports of the data of a tenant are kept
+// ([tenant_data] export_retention): the file service keeps them, and its retention
+// deletes them.
+func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time.Duration, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Provider, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -383,6 +387,7 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, 
 	if err != nil {
 		return nil, err
 	}
+	settings.Retention.Export = exportRetention
 	// the section is checked as a whole before a secret is read, so that what is wrong
 	// with it is said when the manager starts, whatever Vault says
 	if err := checkFilesSecretReference("files.signing_key", cfg.SigningKey, vault); err != nil {

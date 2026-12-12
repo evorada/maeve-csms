@@ -58,12 +58,14 @@ type Config struct {
 }
 
 // Retention says how long the files of each kind are kept after their upload; 0 keeps
-// them until they are deleted by hand. Pending is how long a file may wait for its
-// upload: it is deleted when the upload did not come by then.
+// them until they are deleted by hand. Export is for the exports of the data of a tenant,
+// counted from when the manager has written them. Pending is how long a file may wait for
+// its upload: it is deleted when the upload did not come by then.
 type Retention struct {
 	Diagnostics time.Duration
 	Log         time.Duration
 	Firmware    time.Duration
+	Export      time.Duration
 	Pending     time.Duration
 }
 
@@ -81,6 +83,9 @@ type kindRules struct {
 	stationUpload  bool
 	// ftpDownload says that a charge station may download the kind over FTP
 	ftpDownload bool
+	// managerWritten says that the manager makes the files of the kind itself
+	// (WriteManagedFile): nobody uploads one
+	managerWritten bool
 }
 
 // rules returns the rules of a kind, or ErrUnknownKind: there is no default.
@@ -92,6 +97,9 @@ func (c Config) rules(kind store.FileKind) (kindRules, error) {
 		return kindRules{retention: c.Retention.Diagnostics, maxBytes: c.MaxStationUploadBytes, stationUpload: true}, nil
 	case store.FileKindLog:
 		return kindRules{retention: c.Retention.Log, maxBytes: c.MaxStationUploadBytes, stationUpload: true}, nil
+	case store.FileKindExport:
+		// as large as an object may be: the export of a tenant is not cut short
+		return kindRules{retention: c.Retention.Export, maxBytes: MaxObjectSize, managerWritten: true}, nil
 	}
 	return kindRules{}, fmt.Errorf("%w: %q", ErrUnknownKind, kind)
 }
@@ -147,7 +155,7 @@ func (c Config) Validate() error {
 		// an upload URL that outlives its pending file could store content for a file
 		// that the retention has deleted
 		return errors.New("files: the lifetime of an operator URL must not be longer than the retention of pending files")
-	case c.Retention.Diagnostics < 0 || c.Retention.Log < 0 || c.Retention.Firmware < 0:
+	case c.Retention.Diagnostics < 0 || c.Retention.Log < 0 || c.Retention.Firmware < 0 || c.Retention.Export < 0:
 		return errors.New("files: a retention must not be negative")
 	}
 	if c.FTPPublicHostName != "" {

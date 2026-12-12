@@ -16,12 +16,12 @@ import (
 // Firmware is the only kind of file that the orgs below its owner may use. A kind that is
 // added later is not inherited unless FileKind.Inherited says so.
 func TestFileKinds(t *testing.T) {
-	assert.Equal(t, []store.FileKind{store.FileKindFirmware, store.FileKindDiagnostics, store.FileKindLog}, store.FileKinds())
+	assert.Equal(t, []store.FileKind{store.FileKindFirmware, store.FileKindDiagnostics, store.FileKindLog, store.FileKindExport}, store.FileKinds())
 	for _, kind := range store.FileKinds() {
 		assert.True(t, kind.Valid(), string(kind))
 		assert.Equal(t, kind == store.FileKindFirmware, kind.Inherited(), string(kind))
 	}
-	for _, kind := range []store.FileKind{"", "export", "Firmware", "firmware "} {
+	for _, kind := range []store.FileKind{"", "report", "Firmware", "firmware "} {
 		assert.False(t, kind.Valid(), string(kind))
 		assert.False(t, kind.Inherited(), string(kind))
 	}

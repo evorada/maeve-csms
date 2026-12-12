@@ -727,6 +727,26 @@ type Tenant struct {
 	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type TenantDataJob struct {
+	ID          pgtype.UUID        `db:"id" json:"id"`
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	Kind        string             `db:"kind" json:"kind"`
+	Status      string             `db:"status" json:"status"`
+	Params      []byte             `db:"params" json:"params"`
+	RequestedBy string             `db:"requested_by" json:"requested_by"`
+	FileID      pgtype.UUID        `db:"file_id" json:"file_id"`
+	ObjectKey   pgtype.Text        `db:"object_key" json:"object_key"`
+	Sha256      pgtype.Text        `db:"sha256" json:"sha256"`
+	SizeBytes   pgtype.Int8        `db:"size_bytes" json:"size_bytes"`
+	Counts      []byte             `db:"counts" json:"counts"`
+	Error       pgtype.Text        `db:"error" json:"error"`
+	Attempts    int32              `db:"attempts" json:"attempts"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	StartedAt   pgtype.Timestamptz `db:"started_at" json:"started_at"`
+	HeartbeatAt pgtype.Timestamptz `db:"heartbeat_at" json:"heartbeat_at"`
+	CompletedAt pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+}
+
 type TenantHostname struct {
 	Hostname string      `db:"hostname" json:"hostname"`
 	OrgID    pgtype.UUID `db:"org_id" json:"org_id"`

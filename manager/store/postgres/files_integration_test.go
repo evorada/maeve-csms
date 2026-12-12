@@ -103,7 +103,7 @@ func TestFileTablesRefuseWhatTheStoreNeverWrites(t *testing.T) {
 	files := `INSERT INTO files (id, org_id, kind, status, object_key, file_name, size_bytes, sha256, metadata, upload_protocol)
 		VALUES (gen_random_uuid(), '` + testOrgA + `', `
 	for name, tc := range map[string]struct{ values, constraint string }{
-		"a kind that is none":         {`'export', 'pending', 'k1', 'n', NULL, NULL, '{}', NULL`, "files_kind_check"},
+		"a kind that is none":         {`'report', 'pending', 'k1', 'n', NULL, NULL, '{}', NULL`, "files_kind_check"},
 		"a status that is none":       {`'firmware', 'uploading', 'k1', 'n', NULL, NULL, '{}', NULL`, "files_status_check"},
 		"a protocol that is none":     {`'firmware', 'pending', 'k1', 'n', NULL, NULL, '{}', 'sftp'`, "files_upload_protocol_check"},
 		"no object key":               {`'firmware', 'pending', '', 'n', NULL, NULL, '{}', NULL`, "files_object_key_check"},
@@ -185,7 +185,7 @@ func TestFileStoreRefusalsLeaveTheTransactionUsable(t *testing.T) {
 		require.ErrorIs(t, s.MarkFileCredentialUsed(ctx, c.Id, fileTestDay), store.ErrInvalidState)
 		// a record that cannot be kept
 		invalid := fileTestRecord(testOrgA, store.FileKindLog, "invalid.log")
-		invalid.Kind = "export"
+		invalid.Kind = "report"
 		require.Error(t, s.CreateFile(ctx, invalid))
 
 		require.NoError(t, s.CreateFile(ctx, fileTestRecord(testOrgA, store.FileKindLog, "after.log")))

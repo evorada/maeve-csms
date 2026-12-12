@@ -37,8 +37,13 @@ events of its orgs again (`GET /_control/v1/events`), lists what a tenant owns
 which also needs the permission `cpms.station.read` and, like the events, a token that
 reaches the org), reads the usage facts of a tenant for a UTC day
 (`GET /_control/v1/tenants/{orgId}/usage?meter=cpms.active_connectors&date=YYYY-MM-DD`,
-see [the usage facts](../manager/config/README.md#the-usage-facts)) and transfers a
-charge station to
+see [the usage facts](../manager/config/README.md#the-usage-facts)), asks for an export
+of the data of a tenant (`POST /_control/v1/tenants/{orgId}:export`, answered with a job
+that `GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows to the URL of the file; an
+export with the identifiers of tokens unmasked also needs the permission
+`cpms.message_log.read_sensitive`, see
+[the export of the data of a tenant](../manager/config/README.md#the-export-of-the-data-of-a-tenant))
+and transfers a charge station to
 another org (`POST /_control/v1/resources/{urn}:transfer`, which also needs the
 permission `cpms.station.write`): the only part of the
 listener that needs a token, and the token must be one of a platform service (subject
@@ -272,9 +277,12 @@ its audit log when an audit device is enabled.
 
 ## The object store of the files
 
-With `[files] enabled = true` the manager keeps the firmware images of the operators and
-the diagnostics and log files of the charge stations in a bucket of an S3 object store
-(MinIO), and what it knows about them in its PostgreSQL storage. The settings and the
+With `[files] enabled = true` the manager keeps the firmware images of the operators,
+the diagnostics and log files of the charge stations and the exports of the data of the
+tenants (see
+[the export of the data of a tenant](../manager/config/README.md#the-export-of-the-data-of-a-tenant))
+in a bucket of an S3 object store (MinIO), and what it knows about them in its PostgreSQL
+storage. The settings and the
 rules (who may use a file, how long it is kept) are described with
 [the configuration](../manager/config/README.md#the-file-store). The manager only uses
 what the infrastructure provides:
@@ -341,7 +349,15 @@ what the infrastructure provides:
 
 A charge station that is told to download firmware, or to upload its diagnostics, gets a
 URL that carries its own short-lived permission (a pre-signed URL, or a token of the file
-endpoint of the manager). It never gets the access key, and the URL is for one file.
+endpoint of the manager). It never gets the access key, and the URL is for one file. The
+same holds for the service of the platform that downloads an export.
+
+An export holds the data of a tenant, with the identifiers of its tokens when it was
+asked for unmasked. It is an object below `{key_prefix}{org id}/export/` and is deleted
+after `[tenant_data] export_retention` (30 days by default). The manager needs nothing
+more of the bucket for it than the policy above. Whoever can read the bucket can read the
+exports: keep the bucket private and, where the object store can do it, encrypted at
+rest.
 
 ## Setting up an issuing CA
 

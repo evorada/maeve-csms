@@ -261,7 +261,9 @@ func TestManifest(t *testing.T) {
 		"cpms.session.rule_triggered",
 		"cpms.pki.intermediate_rotated",
 		"cpms.pki.certificate_issued",
-		"cpms.pki.certificate_revoked"
+		"cpms.pki.certificate_revoked",
+		"cpms.tenant.export_completed",
+		"cpms.tenant.export_failed"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))
@@ -929,6 +931,14 @@ func (r *recorder) GetTenantEntitlements(_ http.ResponseWriter, _ *http.Request,
 	r.calls = append(r.calls, "entitlements "+orgId)
 }
 
+func (r *recorder) ExportTenant(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId) {
+	r.calls = append(r.calls, "export "+orgId)
+}
+
+func (r *recorder) GetTenantDataJob(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId, jobId string) {
+	r.calls = append(r.calls, "job "+jobId+" of "+orgId)
+}
+
 func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 	cases := []struct {
 		method, target string
@@ -938,6 +948,8 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 		{http.MethodPost, "/tenants/" + orgA + ":resume", "resume " + orgA},
 		{http.MethodPut, "/tenants/" + orgA, "put " + orgA},
 		{http.MethodGet, "/tenants/" + orgA + "/entitlements", "entitlements " + orgA},
+		{http.MethodPost, "/tenants/" + orgA + ":export", "export " + orgA},
+		{http.MethodGet, "/tenants/" + orgA + "/jobs/" + orgB, "job " + orgB + " of " + orgA},
 		// an action is not part of the org id of another operation, unless the operation
 		// gets it as the org id and refuses it
 		{http.MethodPut, "/tenants/" + orgA + ":suspend", "put " + orgA + ":suspend"},
@@ -945,6 +957,14 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 		{http.MethodGet, "/tenants/" + orgA + ":suspend", ""},
 		{http.MethodPost, "/tenants/" + orgA, ""},
 		{http.MethodPost, "/tenants/" + orgA + ":archive", ""},
+		{http.MethodPost, "/tenants/" + orgA + ":purge", ""},
+		{http.MethodGet, "/tenants/" + orgA + ":export", ""},
+		{http.MethodPut, "/tenants/" + orgA + ":export", "put " + orgA + ":export"},
+		{http.MethodPost, "/tenants/" + orgA + ":export/", ""},
+		{http.MethodPost, "/tenants/" + orgA + "/jobs/" + orgB, ""},
+		{http.MethodGet, "/tenants/" + orgA + "/jobs", ""},
+		{http.MethodGet, "/tenants/" + orgA + "/jobs/" + orgB + "/file", ""},
+		{http.MethodGet, "/tenants/" + orgA + ":export/jobs/" + orgB, "job " + orgB + " of " + orgA + ":export"},
 		{http.MethodPost, "/tenants/" + orgA + ":suspend/", ""},
 		{http.MethodPost, "/tenants/" + orgA + "/:suspend", ""},
 		{http.MethodPost, "/tenants/:suspend", ""},

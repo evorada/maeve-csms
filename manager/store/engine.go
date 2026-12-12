@@ -51,4 +51,6 @@ type Engine interface {
 	PresenceStore
 	TrustStore
 	FileStore
+	TenantDataJobStore
+	TenantDataStore
 }

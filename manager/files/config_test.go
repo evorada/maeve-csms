@@ -108,7 +108,14 @@ func TestEveryKindHasItsRules(t *testing.T) {
 		rules, err := cfg.rules(kind)
 		require.NoError(t, err, kind)
 		assert.Positive(t, rules.maxBytes, kind)
-		assert.True(t, rules.operatorUpload != rules.stationUpload, "%s is uploaded by an operator or by a charge station", kind)
+		// one of the three makes a file of a kind: an operator, a charge station or the manager
+		makers := 0
+		for _, makes := range []bool{rules.operatorUpload, rules.stationUpload, rules.managerWritten} {
+			if makes {
+				makers++
+			}
+		}
+		assert.Equal(t, 1, makers, "%s is uploaded by an operator or by a charge station, or written by the manager", kind)
 		// what leaves its org by inheritance is what goes out over FTP
 		assert.Equal(t, kind.Inherited(), rules.ftpDownload, kind)
 	}
@@ -119,9 +126,15 @@ func TestEveryKindHasItsRules(t *testing.T) {
 	assert.Equal(t, kindRules{retention: 720 * time.Hour, maxBytes: 100 << 20, stationUpload: true}, diagnostics)
 	logs, _ := cfg.rules(store.FileKindLog)
 	assert.Equal(t, diagnostics, logs)
+	// the export of a tenant: written by the manager, kept as long as the configuration
+	// says, never uploaded and never offered over FTP
+	cfg.Retention.Export = 48 * time.Hour
+	export, _ := cfg.rules(store.FileKindExport)
+	assert.Equal(t, kindRules{retention: 48 * time.Hour, maxBytes: MaxObjectSize, managerWritten: true}, export)
+	assert.False(t, store.FileKindExport.Inherited())
 
 	t.Run("a kind without rules has no default", func(t *testing.T) {
-		for _, kind := range []store.FileKind{"export", "", "Firmware", "firmware "} {
+		for _, kind := range []store.FileKind{"report", "", "Firmware", "firmware "} {
 			rules, err := cfg.rules(kind)
 			require.ErrorIs(t, err, ErrUnknownKind, "%q", kind)
 			assert.Zero(t, rules)

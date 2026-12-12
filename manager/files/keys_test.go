@@ -116,7 +116,7 @@ func TestObjectKey(t *testing.T) {
 			"org":       func() (string, error) { return files.ObjectKey("", "../other", store.FileKindLog, keyFileId, "x", at) },
 			"no org":    func() (string, error) { return files.ObjectKey("", "", store.FileKindLog, keyFileId, "x", at) },
 			"file":      func() (string, error) { return files.ObjectKey("", keyOrgId, store.FileKindLog, "1/2", "x", at) },
-			"kind":      func() (string, error) { return files.ObjectKey("", keyOrgId, "export", keyFileId, "x", at) },
+			"kind":      func() (string, error) { return files.ObjectKey("", keyOrgId, "report", keyFileId, "x", at) },
 			"kind path": func() (string, error) { return files.ObjectKey("", keyOrgId, "../x", keyFileId, "x", at) },
 			"prefix":    func() (string, error) { return files.ObjectKey("../", keyOrgId, store.FileKindLog, keyFileId, "x", at) },
 			"prefix slash": func() (string, error) {
@@ -127,7 +127,7 @@ func TestObjectKey(t *testing.T) {
 			require.Error(t, err, name)
 			assert.Empty(t, key, name)
 		}
-		_, err := files.ObjectKey("", keyOrgId, "export", keyFileId, "x", at)
+		_, err := files.ObjectKey("", keyOrgId, "report", keyFileId, "x", at)
 		assert.ErrorIs(t, err, files.ErrUnknownKind)
 	})
 }
