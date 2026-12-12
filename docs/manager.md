@@ -314,6 +314,10 @@ what the infrastructure provides:
   front of the object store must pass the `Host` header and the path on unchanged.
 * **Conditional writes**: the object store must honour `If-None-Match: *` on
   `PutObject` and `CompleteMultipartUpload`, which is how a file is written once.
+  It must also keep the metadata of an object and return it on `HeadObject`, as every
+  S3 object store does: the manager marks each object that it writes with a random
+  value (`x-amz-meta-write`) and reads it back when a write ended with an error, to
+  see whether the object arrived all the same.
 * **The secrets** (the signing key of the file endpoints, the id and the secret of the
   access key), which never are in the configuration file. They are rendered into the
   pod as files (the defaults of `[files]` name `/vault/secrets/maeve-files-signing-key`,

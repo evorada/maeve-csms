@@ -5,6 +5,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -72,7 +73,8 @@ var (
 //
 // An object is written once: the object store must honour the header If-None-Match: * on
 // a PUT of an object and on the request that completes a multipart upload, as MinIO and
-// AWS S3 do.
+// AWS S3 do. It must also return the metadata of an object: Put marks what it writes, to
+// know its own object when a write ends with an error (see wrote).
 type MinioObjectStore struct {
 	// data talks to the object store
 	data minio.Core
@@ -155,13 +157,6 @@ func (m *MinioObjectStore) CheckBucket(ctx context.Context) error {
 	}
 }
 
-// onlyReader hides everything of a reader but Read. The client sends again what it can
-// read again; a write that must not replace an object is sent once, because a second
-// attempt after an answer that got lost would find the object of the first.
-type onlyReader struct{ r io.Reader }
-
-func (o onlyReader) Read(p []byte) (int, error) { return o.r.Read(p) }
-
 // clean returns the text of an error without the access key, should the object store or
 // the client ever repeat it.
 func (m *MinioObjectStore) clean(err error) string {
@@ -192,12 +187,49 @@ func (m *MinioObjectStore) failure(doing, key string, err error) error {
 	return fmt.Errorf("%s %s: %w", doing, key, err)
 }
 
+// writeMetadata is the name of the metadata of an object (the header X-Amz-Meta-Write)
+// that holds the mark of the call of Put that wrote it: a random value without meaning,
+// which whoever reads the object sees too.
+const writeMetadata = "Write"
+
+// confirmTimeout is how long it may take to ask the object store whether a write arrived,
+// after the context of the write itself is over.
+const confirmTimeout = 10 * time.Second
+
+// marked returns the options of an object that carries the mark of its writer.
+func marked(contentType, mark string) minio.PutObjectOptions {
+	return minio.PutObjectOptions{ContentType: contentType, UserMetadata: map[string]string{writeMetadata: mark}}
+}
+
 // onlyIfNew returns the options of a write that must not replace an object.
-func onlyIfNew(contentType string) minio.PutObjectOptions {
-	opts := minio.PutObjectOptions{ContentType: contentType, DisableMultipart: true}
+func onlyIfNew(opts minio.PutObjectOptions) minio.PutObjectOptions {
+	opts.DisableMultipart = true
 	// If-None-Match: *
 	opts.SetMatchETagExcept("*")
 	return opts
+}
+
+// wrote says whether the object of the key is the one that the call of Put with this mark
+// wrote. The error of a write does not say that: the answer to a write that arrived can
+// get lost, and the client sends a request again on its own when the connection broke or
+// the object store could not serve, so that the object store refuses the second request
+// because of the object of the first. The mark tells the object of this call from the
+// object of another writer, which is what a refused write otherwise means.
+func (m *MinioObjectStore) wrote(ctx context.Context, key, mark string) (minio.ObjectInfo, bool) {
+	// the context of the write may be over: that is often why it failed
+	confirmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), confirmTimeout)
+	defer cancel()
+	object, err := m.data.StatObject(confirmCtx, m.bucket, key, minio.StatObjectOptions{})
+	if err != nil {
+		return minio.ObjectInfo{}, false
+	}
+	return object, object.UserMetadata[writeMetadata] == mark
+}
+
+// confirmed is what Put returns for an object that the object store has, although the
+// write of it ended with an error.
+func confirmed(key, contentType string, size int64, object minio.ObjectInfo) ObjectInfo {
+	return uploadedInfo(key, contentType, size, minio.UploadInfo{ETag: object.ETag, LastModified: object.LastModified})
 }
 
 func uploadedInfo(key, contentType string, size int64, uploaded minio.UploadInfo) ObjectInfo {
@@ -216,6 +248,11 @@ func uploadedInfo(key, contentType string, size int64, uploaded minio.UploadInfo
 // completes the upload carries that condition. An upload that fails is aborted, so that
 // its parts do not stay in the bucket. Content that is not as long as it was announced is
 // found before the object appears.
+//
+// The client sends a request again when the connection broke or the object store could not
+// serve. A write that ends with an error may therefore have arrived all the same: Put then
+// asks the object store whether the object of the key carries the mark of this call, and
+// returns it as written when it does (see wrote).
 func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (info ObjectInfo, err error) {
 	if key == "" {
 		return ObjectInfo{}, errors.New("put object: no key")
@@ -238,7 +275,7 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 		if size >= 0 && int64(n) != size {
 			return ObjectInfo{}, mismatch(strconv.Itoa(n))
 		}
-		return m.putOnce(ctx, key, buf[:n], contentType)
+		return m.putOnce(ctx, key, buf[:n], contentType, rand.Text())
 	}
 	if readErr != nil {
 		return ObjectInfo{}, fmt.Errorf("put object %s: %w", key, readErr)
@@ -247,7 +284,8 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 		return ObjectInfo{}, mismatch("more")
 	}
 
-	uploadId, err := m.data.NewMultipartUpload(ctx, m.bucket, key, minio.PutObjectOptions{ContentType: contentType})
+	mark := rand.Text()
+	uploadId, err := m.data.NewMultipartUpload(ctx, m.bucket, key, marked(contentType, mark))
 	if err != nil {
 		return ObjectInfo{}, m.failure("put object", key, err)
 	}
@@ -302,6 +340,9 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 	onlyNew.SetMatchETagExcept("*")
 	uploaded, err := m.data.CompleteMultipartUpload(ctx, m.bucket, key, uploadId, parts, onlyNew)
 	if err != nil {
+		if object, ours := m.wrote(ctx, key, mark); ours {
+			return confirmed(key, contentType, total, object), nil
+		}
 		return ObjectInfo{}, m.failure("put object", key, err)
 	}
 	return uploadedInfo(key, contentType, total, uploaded), nil
@@ -309,10 +350,14 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 
 // putOnce sends an object with one request, which the object store refuses when the key
 // has an object.
-func (m *MinioObjectStore) putOnce(ctx context.Context, key string, content []byte, contentType string) (ObjectInfo, error) {
+func (m *MinioObjectStore) putOnce(ctx context.Context, key string, content []byte, contentType, mark string) (ObjectInfo, error) {
 	size := int64(len(content))
-	uploaded, err := m.data.Client.PutObject(ctx, m.bucket, key, onlyReader{bytes.NewReader(content)}, size, onlyIfNew(contentType))
+	// the client can read the content again, so what it sends again is the whole content
+	uploaded, err := m.data.Client.PutObject(ctx, m.bucket, key, bytes.NewReader(content), size, onlyIfNew(marked(contentType, mark)))
 	if err != nil {
+		if object, ours := m.wrote(ctx, key, mark); ours {
+			return confirmed(key, contentType, size, object), nil
+		}
 		return ObjectInfo{}, m.failure("put object", key, err)
 	}
 	return uploadedInfo(key, contentType, size, uploaded), nil

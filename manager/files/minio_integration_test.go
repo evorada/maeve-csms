@@ -15,9 +15,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -274,6 +276,136 @@ func TestMinioObjectStoreInParts(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		_, err = objects.Stat(ctx, key)
 		require.ErrorIs(t, err, files.ErrObjectNotFound)
+		assert.Empty(t, incompleteUploads(t, prefix))
+	})
+}
+
+// lossyProxy passes the requests of a client on to the object store, and can lose the
+// answer to one of them: the object store did what was asked, and the client sees only
+// that its connection broke.
+type lossyProxy struct {
+	target string
+
+	mu sync.Mutex
+	// lose says which request loses its answer; it is used once
+	lose func(r *http.Request) bool
+	lost []string
+}
+
+func (p *lossyProxy) loseNext(lose func(r *http.Request) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lose, p.lost = lose, nil
+}
+
+func (p *lossyProxy) lostAnswers() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.lost...)
+}
+
+func (p *lossyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	out, err := http.NewRequestWithContext(r.Context(), r.Method, p.target+r.URL.RequestURI(), r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	out.Header = r.Header.Clone()
+	// the signature of the request covers the host that the client named
+	out.Host = r.Host
+	out.ContentLength = r.ContentLength
+	res, err := http.DefaultTransport.RoundTrip(out)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	p.mu.Lock()
+	lose := p.lose != nil && p.lose(r)
+	if lose {
+		p.lose = nil
+		p.lost = append(p.lost, fmt.Sprintf("%s %d", r.Method, res.StatusCode))
+	}
+	p.mu.Unlock()
+	if lose {
+		dropConnection(w)
+		return
+	}
+	for name, values := range res.Header {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(res.StatusCode)
+	_, _ = w.Write(body)
+}
+
+// The answer to a write that arrived gets lost on its way. The client sends the request
+// again, and the object store refuses it because of the object of the first request: the
+// writer must get its object, not the error of the second request.
+func TestMinioObjectStoreWhenTheAnswerToAWriteGetsLost(t *testing.T) {
+	if minioUseSSL {
+		t.Skip("the proxy of this test speaks plain HTTP to the object store")
+	}
+	ctx := context.Background()
+	prefix := runPrefix(t)
+	direct := newMinioObjectStore(t)
+	proxy := &lossyProxy{target: "http://" + minioEndpoint}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	cfg := minioConfig()
+	cfg.Endpoint = strings.TrimPrefix(server.URL, "http://")
+	objects, err := files.NewMinioObjectStore(cfg, minioCredentials())
+	require.NoError(t, err)
+	require.NoError(t, objects.CheckBucket(ctx))
+
+	t.Run("an object that is sent with one request", func(t *testing.T) {
+		key := prefix + "one-request.bin"
+		proxy.loseNext(func(r *http.Request) bool {
+			return r.Method == http.MethodPut && !r.URL.Query().Has("partNumber")
+		})
+
+		info, err := objects.Put(ctx, key, strings.NewReader("firmware"), 8, "application/octet-stream")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"PUT 200"}, proxy.lostAnswers(), "the object store wrote the object, and its answer did not arrive")
+		assert.EqualValues(t, 8, info.Size)
+
+		got, stat := readObject(t, direct, key, -1, -1)
+		assert.Equal(t, "firmware", string(got))
+		assert.Equal(t, stat.ETag, info.ETag)
+
+		// the object of another writer is still not taken for the own one
+		_, err = objects.Put(ctx, key, strings.NewReader("another"), -1, "")
+		require.ErrorIs(t, err, files.ErrObjectExists)
+		got, _ = readObject(t, direct, key, -1, -1)
+		assert.Equal(t, "firmware", string(got))
+	})
+
+	t.Run("an object that is sent in parts", func(t *testing.T) {
+		key := prefix + "parts.bin"
+		content, sum := randomContent(t, 8<<20+4321)
+		proxy.loseNext(func(r *http.Request) bool {
+			return r.Method == http.MethodPost && r.URL.Query().Has("uploadId")
+		})
+
+		info, err := objects.Put(ctx, key, bytes.NewReader(content), -1, "application/octet-stream")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"POST 200"}, proxy.lostAnswers(), "the object store completed the upload, and its answer did not arrive")
+		assert.EqualValues(t, len(content), info.Size)
+
+		got, stat := readObject(t, direct, key, -1, -1)
+		gotSum := sha256.Sum256(got)
+		assert.Equal(t, sum, hex.EncodeToString(gotSum[:]))
+		assert.Equal(t, stat.ETag, info.ETag)
+		assert.Empty(t, incompleteUploads(t, prefix))
+
+		// the object of another writer is still not taken for the own one
+		_, err = objects.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "")
+		require.ErrorIs(t, err, files.ErrObjectExists)
 		assert.Empty(t, incompleteUploads(t, prefix))
 	})
 }

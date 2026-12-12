@@ -1422,6 +1422,17 @@ the first for as long as the URL is valid. The manager sends content in parts of
 and holds one part in memory at a time, so an upload through the manager costs 8 MiB of
 memory while it runs, whatever its size.
 
+A write to the object store can end with an error although the object arrived: the
+answer got lost, or the connection broke and the request was sent again, so that the
+object store refused the second request because of the object of the first. The manager
+therefore gives every object that it writes a random mark in the metadata of the object
+(the header `x-amz-meta-write`), and after a write that ended with an error it asks the
+object store whether the object under the key carries the mark of that write. If it
+does, the write counts as done; if the object is of another writer, the key is taken,
+as before. The mark has no meaning and is no secret: whoever downloads the object sees
+it among the headers of the answer. An object that was uploaded with a pre-signed URL
+has no mark.
+
 **URLs.** A file is uploaded and downloaded with a URL that is valid for a limited time
 and for that one file:
 
