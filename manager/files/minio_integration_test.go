@@ -34,7 +34,8 @@ import (
 )
 
 // The object store of the integration tests. Without settings a MinIO server is started in
-// a container. TEST_MINIO_IMAGE names another image of MinIO. TEST_S3_ENDPOINT (host:port)
+// a container, which is how the pipeline runs these tests too (the job integration-tests
+// of the Manager workflow). TEST_MINIO_IMAGE names another image of MinIO. TEST_S3_ENDPOINT (host:port)
 // uses an object store that runs already, as a service container of a pipeline does, with
 // TEST_S3_ACCESS_KEY_ID and TEST_S3_SECRET_ACCESS_KEY, and TEST_S3_USE_SSL=true for TLS;
 // the tests create a bucket of their own there.
