@@ -117,6 +117,9 @@ func (s *Store) putTenant(ctx context.Context, put tenantPut) error {
 		}
 	case err != nil:
 		return fmt.Errorf("lock: %w", err)
+	case store.TenantStatus(existing.Status).Purged():
+		// under the lock of the row: the purge cannot begin or end meanwhile
+		return store.ErrTenantPurged
 	case existing.Slug != put.insert.Slug || existing.OrgKey != put.insert.OrgKey:
 		return store.ErrTenantImmutable
 	default:
@@ -258,6 +261,89 @@ func (s *Store) SetTenantStatus(ctx context.Context, orgId string, status store.
 		return false, fmt.Errorf("set tenant status of %s: %w", orgId, err)
 	}
 	return rows > 0, nil
+}
+
+func (s *Store) BeginTenantPurge(ctx context.Context, orgId string) error {
+	id, err := pgUUID(orgId)
+	if err != nil {
+		return fmt.Errorf("begin the purge of tenant %q: %w", orgId, store.ErrNotFound)
+	}
+	rows, err := s.writeQueries(ctx).BeginTenantPurge(ctx, id)
+	if err != nil {
+		return fmt.Errorf("begin the purge of tenant %s: %w", orgId, err)
+	}
+	if rows == 0 {
+		return s.tenantStatusRefused(ctx, id, "begin the purge of tenant "+orgId)
+	}
+	return nil
+}
+
+func (s *Store) RevertTenantPurge(ctx context.Context, orgId string) error {
+	id, err := pgUUID(orgId)
+	if err != nil {
+		return fmt.Errorf("take back the purge of tenant %q: %w", orgId, store.ErrNotFound)
+	}
+	rows, err := s.writeQueries(ctx).RevertTenantPurge(ctx, id)
+	if err != nil {
+		return fmt.Errorf("take back the purge of tenant %s: %w", orgId, err)
+	}
+	if rows == 0 {
+		return s.tenantStatusRefused(ctx, id, "take back the purge of tenant "+orgId)
+	}
+	return nil
+}
+
+func (s *Store) FinishTenantPurge(ctx context.Context, orgId string) error {
+	id, err := pgUUID(orgId)
+	if err != nil {
+		return fmt.Errorf("finish the purge of tenant %q: %w", orgId, store.ErrNotFound)
+	}
+	what := "finish the purge of tenant " + orgId
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin transaction: %w", what, err)
+	}
+	defer rollback(ctx, tx)
+	q := New(tx)
+
+	rows, err := q.FinishTenantPurge(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if rows == 0 {
+		status, err := q.GetTenantStatus(ctx, id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+		case err != nil:
+			return fmt.Errorf("%s: %w", what, err)
+		case store.TenantStatus(status) != store.TenantStatusPurged:
+			return fmt.Errorf("%s: the tenant is %s: %w", what, status, store.ErrInvalidState)
+		}
+		// purged already: the hostnames are looked at once more, nothing else
+	}
+	if _, err := q.DeletePurgedTenantHostnames(ctx, id); err != nil {
+		return fmt.Errorf("%s: hostnames: %w", what, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("%s: commit: %w", what, err)
+	}
+	return nil
+}
+
+// tenantStatusRefused says why a change of the status of a tenant matched no row: the
+// tenant is not there (ErrNotFound) or its status does not allow the change
+// (ErrInvalidState). The change itself was decided by its statement; this only names
+// the reason.
+func (s *Store) tenantStatusRefused(ctx context.Context, id pgtype.UUID, what string) error {
+	status, err := s.writeQueries(ctx).GetTenantStatus(ctx, id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Errorf("%s: %w", what, store.ErrNotFound)
+	case err != nil:
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return fmt.Errorf("%s: the tenant is %s: %w", what, status, store.ErrInvalidState)
 }
 
 // isUniqueViolation reports whether err is a violation of the named unique constraint.

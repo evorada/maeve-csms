@@ -22,10 +22,11 @@ type TenantDataJobKind string
 const (
 	// TenantDataJobExport makes a file with the data of the tenant.
 	TenantDataJobExport TenantDataJobKind = "export"
-	// TenantDataJobArchive and TenantDataJobPurge are kinds that the store keeps and that
-	// nothing creates or runs yet.
+	// TenantDataJobArchive writes the legal archive of a cancelled tenant.
 	TenantDataJobArchive TenantDataJobKind = "archive"
-	TenantDataJobPurge   TenantDataJobKind = "purge"
+	// TenantDataJobPurge deletes the data of a cancelled tenant whose legal archive is
+	// complete.
+	TenantDataJobPurge TenantDataJobKind = "purge"
 )
 
 // TenantDataJobKinds returns every kind of job that a store keeps.
@@ -567,8 +568,9 @@ func (d *TenantDatasetSpec) EncodeRow(values map[string]json.RawMessage) (json.R
 	return out.Bytes(), nil
 }
 
-// TenantDataStore reads the data of a tenant dataset by dataset. Nothing here deletes.
-// Firestore returns ErrNotImplemented.
+// TenantDataStore reads the data of a tenant dataset by dataset, and deletes it for the
+// purge of the tenant (TenantPurgeStore): nothing else here deletes. Firestore returns
+// ErrNotImplemented.
 type TenantDataStore interface {
 	// ExportTenantDataset calls emit for every row of the dataset that belongs to the org,
 	// in the order of the dataset, with the row as one JSON object that has exactly the
@@ -581,6 +583,9 @@ type TenantDataStore interface {
 
 	// TenantArchiveStore reads what the legal archive of a tenant holds, in one snapshot.
 	TenantArchiveStore
+
+	// TenantPurgeStore deletes the data of a tenant that is being purged.
+	TenantPurgeStore
 }
 
 func plain(names ...string) []TenantDataColumn {

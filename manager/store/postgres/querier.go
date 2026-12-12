@@ -17,6 +17,9 @@ type Querier interface {
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
 	ApplicableSessionRules(ctx context.Context, arg ApplicableSessionRulesParams) ([]SessionRule, error)
+	// The purge of a tenant changes its status with the three statements below. Each looks
+	// at the status and writes it in one step.
+	BeginTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	// A tariff moves to a new version only when it still has the version that the caller
 	// saw and is not deleted: no row is changed otherwise. The row stays locked until the
 	// transaction ends, so that two new versions of one tariff are made one after the other.
@@ -113,6 +116,10 @@ type Querier interface {
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
 	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	// The hostnames of a purged tenant go, unless a charge station that has the org key of
+	// the tenant in its station key is in another org now: it was transferred, and still
+	// connects through a hostname of this tenant.
+	DeletePurgedTenantHostnames(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteResetRequest(ctx context.Context, chargeStationID string) error
@@ -148,6 +155,9 @@ type Querier interface {
 	// The end of a job is written only while it is running in the attempt of the caller: a
 	// runner whose job was claimed again writes nothing.
 	FinishTenantDataJob(ctx context.Context, arg FinishTenantDataJobParams) (int64, error)
+	// What is left of a purged tenant: the org id, the place in the tree, the slug and the
+	// org key.
+	FinishTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	GetActivePlatformIssuingCA(ctx context.Context) (PlatformIssuingCa, error)
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
 	GetActiveTenantDataJob(ctx context.Context, arg GetActiveTenantDataJobParams) (TenantDataJob, error)
@@ -234,6 +244,7 @@ type Querier interface {
 	GetTenantByOrgKey(ctx context.Context, orgKey string) (GetTenantByOrgKeyRow, error)
 	GetTenantDataJob(ctx context.Context, arg GetTenantDataJobParams) (TenantDataJob, error)
 	GetTenantIdentityForUpdate(ctx context.Context, orgID pgtype.UUID) (GetTenantIdentityForUpdateRow, error)
+	GetTenantStatus(ctx context.Context, orgID pgtype.UUID) (string, error)
 	GetTokenAnyOrg(ctx context.Context, uid string) (Token, error)
 	GetTokenForOrg(ctx context.Context, arg GetTokenForOrgParams) (Token, error)
 	GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup, error)
@@ -389,6 +400,7 @@ type Querier interface {
 	ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]ConnectorStatusHistory, error)
 	// The changes of one timeline in a period, the oldest first.
 	ListStatusHistoryRange(ctx context.Context, arg ListStatusHistoryRangeParams) ([]ConnectorStatusHistory, error)
+	// A tenant that is being purged or is purged is not one that a caller can reach.
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
 	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
@@ -481,6 +493,9 @@ type Querier interface {
 	RemoveStationEvses(ctx context.Context, stationKey string) error
 	// A deleted tariff takes no new name: no row is changed.
 	RenameTariff(ctx context.Context, arg RenameTariffParams) (int64, error)
+	// Back to cancelled, as long as no purge job of the org has recorded that it deleted
+	// the CDRs: after that the purge does not go back.
+	RevertTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	// The unused credentials of a file for a purpose and exactly one command (or those without
 	// a command) lose their hash.
 	RevokeFileCredentials(ctx context.Context, arg RevokeFileCredentialsParams) (int64, error)

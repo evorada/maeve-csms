@@ -202,7 +202,10 @@ answered with `403` and the error `tenant_suspended`, and everything else stays 
 connect, authorize and charge as before, and nothing of the tenant is deleted. Suspending a cancelled tenant
 changes nothing: it stays cancelled. `POST /_control/v1/tenants/{orgId}:resume` makes a tenant active again,
 whether it was suspended or cancelled. A cancelled tenant is what
-[the legal archive](#the-legal-archive-of-a-tenant) is written for.
+[the legal archive](#the-legal-archive-of-a-tenant) is written for, and what
+[a purge](#the-purge-of-a-tenant) deletes. A tenant that is being purged (`purging`) or
+is purged (`purged`) is the only one whose charge stations are refused; the API answers
+its charge stations and every write for it with `404`.
 
 The entitlements that the platform sends with a tenant (`mode = "multi"`) can limit its connectors with
 `cpms.connectors.max`. While the `enforcement` of that limit is `hard`, a new charge station is not registered
@@ -1812,6 +1815,114 @@ bucket = "maeve-legal-archive"
 access_key_id = "vault-kv://secret/maeve/legal-archive#access_key_id"
 secret_access_key = "vault-kv://secret/maeve/legal-archive#secret_access_key"
 ```
+
+#### The purge of a tenant
+
+When a cancelled tenant has its legal archive, the platform can ask the manager to
+delete its data: `DELETE /_control/v1/tenants/{orgId}?mode=purge` (operation
+`purgeTenant` of [`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)),
+for a service of the platform with the permission `cpms.tenant.manage`. **A purge
+cannot be undone.** It has no setting of its own: it uses the file store (`[files]`) to
+delete the content of the files of the tenant, and never the legal archive.
+
+**The order.** Cancel the tenant (`POST /_control/v1/tenants/{orgId}:cancel`), hand it
+its export if it wants one (`POST /_control/v1/tenants/{orgId}:export`: after a purge
+there is nothing left to export), write its legal archive
+(`POST /_control/v1/tenants/{orgId}:archive`) and wait until that job has succeeded, then
+ask for the purge. The request is answered at once with `202` and a job, which
+`GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows like the other jobs. A request
+for a tenant that is purged already is answered with `200` and the job that purged it; a
+request while a purge is in progress with `202` and that job.
+
+**What the platform must check, and what the manager checks.** The tenant must be
+`cancelled`; the last legal archive of the org that succeeded must hold exactly the CDRs
+that the org has now and be retained beyond now; no export and no archive of the org may
+be queued or running; no session of the org may wait for its CDR; no session of the org
+that has not ended may have shown activity (its start, a change, a meter value) in the
+last 24 hours (a session that has been silent longer is deleted without a CDR); and no
+row of another org may refer to a row of the org (a connector, an EVSE, a charge station
+at a location, a token group, a token or a credit CDR). The credential with which a
+charge station of an org below downloads a file of the org (a firmware it inherits)
+refuses nothing: it is deleted with the file, and opens nothing once the file is gone.
+What is checked, in this order:
+the org id (400), `mode` (400), whether the storage keeps jobs (501: Firestore), the
+tenancy mode (409 `single_mode`: in mode `single` the charge stations of one org cannot
+be refused), the tenant (404), then the conflicts, each with 409 and its code:
+`tenant_not_cancelled`, `archive_in_progress`, `export_in_progress`, `archive_required`,
+`archive_stale` (a CDR was made after the archive: ask for a new archive), `cdrs_pending`,
+`sessions_active` and `foreign_references`. Nothing is queued then and nothing changes.
+
+**The job.** The job `tenant-data-jobs` runs the purge, one instance of the manager at a
+time, in these steps:
+
+1. It checks everything again: the request may be minutes old. A check that fails ends
+   the job as failed with the code as its error, and the tenant stays `cancelled`.
+   While the org has files whose content is not deleted yet and the file store is not
+   ready, the job stays queued; without a file store at all it fails with fixed words
+   and changes nothing.
+2. It makes the tenant `purging`. **From this moment the charge stations of the org are
+   refused:** the lookup of the gateway answers them like a charge station that the
+   manager does not know, what they still send (messages, connections and
+   disconnections) is dropped and recorded nowhere, no CDR is made for the org, the API
+   answers every operation on a charge station of the org and every write for the org
+   like one on something that does not exist (`404`), and the control plane answers the
+   tenant like one that does not exist (`404`; `PUT` with `409 tenant_purged`),
+   except for the purge itself and its job. Until then the tenant is cancelled as before:
+   `active`, `suspended` and `cancelled` never refuse a charge station, a session or a
+   command.
+3. It waits until every instance of the manager refuses the org: `[tenancy] cache_ttl`,
+   then the 5 minutes for which the message log and the status history remember the
+   org of a charge station, and 30 seconds more; about 6 minutes with the default
+   `cache_ttl`. Then it checks once more that the archive is complete and that no CDR
+   is pending. When not, the tenant is `cancelled` again, the job fails with the code
+   and nothing is deleted.
+4. It deletes the CDRs of the org in one transaction that compares their number with
+   the number of CDRs of the archive, and rolls back when they differ (the tenant is
+   `cancelled` again, `archive_stale`, nothing deleted). The sessions without an org of
+   their own that these CDRs name go in the same transaction. **That transaction is the
+   point of no return:** the job records in it against which archive the CDRs were
+   deleted, and from then on it only goes forward.
+5. It deletes the content of every file of the org from the file store, of every kind
+   and status, exports included.
+6. It deletes the rows of the org, table by table in an order in which no foreign key
+   deletes or changes a row of another org (except the credentials of other orgs to a
+   file of the org, which go with the file), in batches of at most 5 000 rows, each its
+   own transaction, and goes over the tables again until a whole pass deletes nothing
+   (5 passes at most: then the job fails and the tenant stays `purging`).
+7. It makes the tenant `purged` and ends the job with the number of rows that it deleted
+   per dataset and table (`counts`, with `cdrs`, `legacy_sessions` and
+   `file_objects`), and the event `tenant.purged` in the same transaction; a job that
+   fails emits `tenant.purge_failed` with its error. The start and the end of a purge
+   are logged with the org id, the job id and the counts.
+
+A job can be stopped anywhere (the instance dies, the database fails). Another instance
+starts it again after 5 minutes without a heartbeat, from the first step, and finds done
+what is done; after 3 starts it fails. A purge that failed after its first delete leaves
+the tenant `purging`: a new request makes a new job, which goes on without the checks
+of the request.
+
+**What is deleted.** Every row of the org, in every table: its charge stations and every
+row that is kept by the key of one of them (status, settings, certificates, reports,
+requests and the rest; a station whose row is gone belongs to the tenant whose org key
+its key starts with), its sessions with their meter values (also on a charge station
+that is in another org now), its CDRs, tokens and token groups, tariffs with their
+versions, locations, EVSEs and connectors, reservations, charging profiles, commands,
+session rules, the status history, the presence ledger, the message log, the trust
+anchors and the certificates issued for its stations, its OCPI parties and
+registrations, its files with their credentials, its export jobs, and its domain events
+that were published. Nothing
+of another org: a session of another org on a charge station that is in the purged org
+now stays, complete, and the tenants below the purged one are not touched.
+
+**What is kept.** The row of the tenant as a tombstone: the org id, the place in the
+tree, the slug and the org key, which are never given to another tenant, and the org
+key keeps the station keys of the org from ever belonging to another one. Its parties,
+entitlements and config are cleared, and so are its hostnames, unless a charge station
+that was transferred to another org still connects through them. Kept as well: the
+archive and purge jobs of the org (they say where the legal archive is and what was
+deleted), the domain events of the org that were not published yet (they are published
+and go with the retention of the outbox), and the legal archive, which the purge does
+not touch at all.
 
 ### Contract certificate validator
 

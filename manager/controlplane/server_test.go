@@ -194,7 +194,7 @@ func TestOnlyAPlatformServiceThatMayManageTenantsIsLetThrough(t *testing.T) {
 		rr := f.do(http.MethodGet, "/no-such-path", f.provisioner(), "")
 		assert.Equal(t, http.StatusNotFound, rr.Code)
 		assert.JSONEq(t, `{"status":"Not Found","error":"not_found"}`, rr.Body.String())
-		rr = f.do(http.MethodDelete, "/tenants/"+orgA, f.provisioner(), "")
+		rr = f.do(http.MethodPatch, "/tenants/"+orgA, f.provisioner(), "")
 		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 		assert.JSONEq(t, `{"status":"Method Not Allowed","error":"method_not_allowed"}`, rr.Body.String())
 	})
@@ -265,7 +265,9 @@ func TestManifest(t *testing.T) {
 		"cpms.tenant.export_completed",
 		"cpms.tenant.export_failed",
 		"cpms.tenant.archive_completed",
-		"cpms.tenant.archive_failed"
+		"cpms.tenant.archive_failed",
+		"cpms.tenant.purged",
+		"cpms.tenant.purge_failed"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))
@@ -1023,6 +1025,10 @@ func (r *recorder) ArchiveTenant(_ http.ResponseWriter, _ *http.Request, orgId c
 	r.calls = append(r.calls, "archive "+orgId)
 }
 
+func (r *recorder) PurgeTenant(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId, params controlplane.PurgeTenantParams) {
+	r.calls = append(r.calls, "purge "+orgId+" "+string(params.Mode))
+}
+
 func (r *recorder) GetTenantDataJob(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId, jobId string) {
 	r.calls = append(r.calls, "job "+jobId+" of "+orgId)
 }
@@ -1046,10 +1052,14 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 		{http.MethodGet, "/tenants/" + orgA + ":suspend/entitlements", "entitlements " + orgA + ":suspend"},
 		{http.MethodGet, "/tenants/" + orgA + ":suspend", ""},
 		{http.MethodPost, "/tenants/" + orgA, ""},
-		// nothing deletes the data of a tenant
+		// the data of a tenant is deleted by a purge only, which names itself
+		{http.MethodDelete, "/tenants/" + orgA + "?mode=purge", "purge " + orgA + " purge"},
+		{http.MethodDelete, "/tenants/" + orgA + "?mode=all", "purge " + orgA + " all"},
 		{http.MethodPost, "/tenants/" + orgA + ":purge", ""},
 		{http.MethodDelete, "/tenants/" + orgA + ":archive", ""},
+		{http.MethodDelete, "/tenants/" + orgA + ":archive?mode=purge", "purge " + orgA + ":archive purge"},
 		{http.MethodDelete, "/tenants/" + orgA, ""},
+		{http.MethodDelete, "/tenants/" + orgA + "/jobs/" + orgB + "?mode=purge", ""},
 		{http.MethodGet, "/tenants/" + orgA + ":archive", ""},
 		{http.MethodPut, "/tenants/" + orgA + ":archive", "put " + orgA + ":archive"},
 		{http.MethodPost, "/tenants/" + orgA + ":archive/", ""},

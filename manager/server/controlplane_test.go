@@ -71,7 +71,7 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 	}
 	sort.Strings(specified)
 	require.Equal(t, specified, registered)
-	require.Len(t, registered, 14, "a new operation: check that the tests of the control plane cover it")
+	require.Len(t, registered, 15, "a new operation: check that the tests of the control plane cover it")
 
 	result := make([]controlPlaneRoute, 0, len(registered)+1)
 	for _, route := range registered {
@@ -89,6 +89,10 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 		// the usage needs the meter and the day
 		if strings.HasSuffix(target, "/usage") {
 			target += "?meter=" + usage.MeterActiveConnectors + "&date=" + time.Now().UTC().Format(time.DateOnly)
+		}
+		// the purge needs its mode
+		if method == http.MethodDelete {
+			target += "?mode=purge"
 		}
 		result = append(result, controlPlaneRoute{method: method, target: target})
 	}
@@ -117,6 +121,12 @@ func isExport(route controlPlaneRoute) bool {
 // only written for a tenant that is cancelled.
 func isArchive(route controlPlaneRoute) bool {
 	return strings.HasSuffix(route.target, ":archive")
+}
+
+// isPurge reports whether the route asks for the purge of the data of a tenant, which is
+// only done for a tenant that is cancelled.
+func isPurge(route controlPlaneRoute) bool {
+	return route.method == http.MethodDelete
 }
 
 // isJob reports whether the route reads a job on the data of a tenant.
@@ -282,8 +292,9 @@ func TestControlPlaneRefusesEveryCallerButAPlatformServiceThatMayManageTenants(t
 				assert.Equal(t, http.StatusAccepted, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
 				continue
 			}
-			if isArchive(route) {
-				// let through: the tenant is not cancelled, and only a cancelled tenant is archived
+			if isArchive(route) || isPurge(route) {
+				// let through: the tenant is not cancelled, and only a cancelled tenant is
+				// archived or purged
 				assert.Equal(t, http.StatusConflict, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
 				assert.Contains(t, rr.Body.String(), `"error":"tenant_not_cancelled"`)
 				continue

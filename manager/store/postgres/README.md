@@ -321,8 +321,7 @@ the files of an org reads from the replica. See
 ### The jobs on the data of a tenant
 
 `tenant_data_jobs` has the jobs that the control plane asks for on the data of a tenant:
-an export or a legal archive today (the kind `purge` is known to the table and never
-made yet). A job belongs to one org, and an org has one queued or running job of a kind
+an export, a legal archive or a purge. A job belongs to one org, and an org has one queued or running job of a kind
 at most (a partial unique index), so that a request that is sent twice gets the same job.
 
 An instance claims the oldest job with `FOR UPDATE SKIP LOCKED`, sets it running, and
@@ -365,6 +364,38 @@ and holds back the cleanup of rows that change meanwhile. See
 `SetTenantStatus` is one conditional statement: a tenant that is cancelled is not
 suspended by it (the row stays as it is), every other change of the status is written,
 and `updated_at` moves only when the status changes.
+
+**The purge** deletes the rows of one org (`store/postgres/tenant_purge.go`), and nothing
+else in the store deletes the data of a tenant. Which tables it deletes from, in which
+order and by which rule is said in one place, the registry of the purge
+(`store.TenantPurgeTables`): a table that refers to another one comes before it, so that
+no foreign key deletes or changes a row on its own, and a row that a row of another org
+refers to is left (a purge is refused while there is one). The one exception: a file
+credential of another org to a file of the org goes with the file (`ON DELETE CASCADE`),
+on purpose: it opens nothing once the file is gone. The CDRs are not in it: they
+go only with `DeleteTenantCdrs`, in one transaction that compares their number with the
+legal archive and records in the purge job that they went. The tables that a purge
+deletes nothing from are in `store.TenantPurgeKept` with their reason (the row of the
+tenant stays as a tombstone). Every delete has the org as `$1`, deletes at most one batch
+(5 000 rows, picked by `ctid` and checked against the org again) in a transaction of its
+own, and deletes only while the tenant is `purging`: the statement looks at the status
+itself. Rows belong to an org as they do for an export: by `org_id`, by the charge
+station (the org that has it now, or the tenant whose org key starts the key of a station
+that is not registered any more), by the session or by the tariff.
+
+Two integration tests read the schema: `TestEveryTableIsPurgedOrKeptOnPurpose` fails for
+a table that the purge neither deletes from nor keeps with a reason, and
+`TestEveryForeignKeyIsDecidedForThePurge` for a foreign key whose `ON DELETE` rule has not
+been decided for the purge. **A migration that adds a table or a foreign key also says
+what a purge does with it.** `TestPurgeDeletesEveryRowOfTheOrgAndNoRowOfAnother` fills
+every table for two orgs, purges one through the job and compares every row of the other
+before and after, with a charge station transferred in each direction.
+
+The statuses `purging` and `purged` (migration `000063`) are set only by
+`BeginTenantPurge` (from `cancelled`), `RevertTenantPurge` (back to `cancelled`, refused
+once a purge job has recorded that the CDRs went) and `FinishTenantPurge`; `PutTenant` and
+`SetTenantStatus` change no tenant that has one of them. The down migration makes such a
+tenant `cancelled`.
 
 ## Troubleshooting
 

@@ -20,8 +20,9 @@ var (
 	// ErrOrgRequired is returned when a caller that has no org of its own here must
 	// name the org of what it creates.
 	ErrOrgRequired = errors.New("orgId is required")
-	// ErrTenantSuspended is returned for an org whose tenant is suspended or cancelled:
-	// nothing may be created or changed for it through the API.
+	// ErrTenantSuspended is returned for an org whose tenant is suspended or cancelled,
+	// is being purged or is purged: nothing may be created or changed for it through the
+	// API.
 	ErrTenantSuspended = errors.New("tenant suspended")
 )
 
@@ -44,7 +45,9 @@ type Scoper struct {
 // Single mode: the default org when it is the org of the caller, otherwise nothing.
 // Multi mode: the org of the caller with the scope self; the provisioned orgs of
 // Tenants.ListSubtreeOrgIds with the scope subtree (the org of the caller is only part
-// of it when it is a tenant here); nothing with any other scope.
+// of it when it is a tenant here); nothing with any other scope. A tenant that is being
+// purged or is purged is in the scope of no caller: everything of it is answered like
+// something that does not exist, whether it is read or written.
 //
 // The answer is kept for the request when the context has a scope cache (see
 // WithScopeCache). The slice must not be changed.
@@ -85,6 +88,17 @@ func (s *Scoper) orgIds(ctx context.Context, p *Principal) ([]string, error) {
 
 	switch p.OrgScope {
 	case OrgScopeSelf:
+		// a tenant that is being purged or is purged is not reached by anybody: the
+		// store leaves it out of a subtree too
+		if s.Resolver != nil {
+			purged, err := s.Resolver.OrgPurged(ctx, orgId)
+			if err != nil {
+				return nil, fmt.Errorf("read the status of tenant %s: %w", orgId, err)
+			}
+			if purged {
+				return nil, nil
+			}
+		}
 		return []string{orgId}, nil
 	case OrgScopeSubtree:
 		if s.Tenants == nil {
@@ -126,6 +140,9 @@ func (s *Scoper) InScope(ctx context.Context, p *Principal, orgId string) (bool,
 // that does not exist yet would belong to the default org in single mode, and in multi
 // mode to the tenant that has the org key that the station key starts with: the org is
 // "" when there is no such tenant.
+//
+// A charge station of a tenant that is being purged or is purged has no org to do
+// anything for: the error is ErrTenantPurged, as with Resolver.OrgIdForStation.
 func (s *Scoper) StationOrg(ctx context.Context, stationKey string) (orgId string, exists bool, err error) {
 	if s == nil || s.Resolver == nil || s.Resolver.Stations == nil {
 		return "", false, errors.New("no charge station store")
@@ -135,7 +152,13 @@ func (s *Scoper) StationOrg(ctx context.Context, stationKey string) (orgId strin
 		return "", false, fmt.Errorf("lookup org of charge station %s: %w", stationKey, err)
 	}
 	if auth != nil {
-		return normalizeOrgId(StationOrgId(auth, s.defaultOrgId())), true, nil
+		orgId := normalizeOrgId(StationOrgId(auth, s.defaultOrgId()))
+		if s.Mode == ModeMulti {
+			if err := s.Resolver.checkOrg(ctx, orgId); err != nil {
+				return "", true, fmt.Errorf("charge station %s: %w", stationKey, err)
+			}
+		}
+		return orgId, true, nil
 	}
 
 	if s.Mode != ModeMulti {
@@ -147,6 +170,9 @@ func (s *Scoper) StationOrg(ctx context.Context, stationKey string) (orgId strin
 	}
 	if tenant == nil {
 		return "", false, nil
+	}
+	if tenant.Status.Purged() {
+		return "", false, fmt.Errorf("charge station %s: %w", stationKey, ErrTenantPurged)
 	}
 	return normalizeOrgId(tenant.OrgId), false, nil
 }
@@ -179,13 +205,15 @@ func (s *Scoper) TargetOrg(ctx context.Context, p *Principal, requested string) 
 }
 
 // CheckWritable returns ErrTenantSuspended when nothing may be created or changed for
-// the org through the API, because its tenant is suspended or cancelled. An org that is
+// the org through the API, because its tenant is suspended or cancelled (or is being
+// purged or is purged, which no caller reaches: see OrgIds). An org that is
 // not a tenant here is writable, and so is every org in single mode. Any other error
 // means that the status of the tenant could not be read: the caller must not write then.
 //
 // It is only for what a caller of the API creates or changes. Reading, commands to a
 // charge station and the messages of the charge stations themselves never depend on
-// the status of a tenant.
+// whether a tenant is active, suspended or cancelled. Only a tenant that is being purged
+// or is purged is refused there too (Resolver.OrgIdForStation, StationGate).
 //
 // The status comes from the cache of the resolver: a change through the control plane
 // of this manager is seen at once, a change through another instance after the cache
@@ -208,7 +236,7 @@ func (s *Scoper) CheckWritable(ctx context.Context, orgId string) error {
 		return nil
 	}
 	switch tenant.Status {
-	case store.TenantStatusSuspended, store.TenantStatusCancelled:
+	case store.TenantStatusSuspended, store.TenantStatusCancelled, store.TenantStatusPurging, store.TenantStatusPurged:
 		return ErrTenantSuspended
 	}
 	return nil

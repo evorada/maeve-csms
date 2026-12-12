@@ -33,7 +33,24 @@ const (
 	codeArchiveNotConfigured = "archive_not_configured"
 	codeArchiveInProgress    = "archive_in_progress"
 	codeTenantNotCancelled   = "tenant_not_cancelled"
+	codeTenantPurged         = "tenant_purged"
+	codeSingleMode           = "single_mode"
 )
+
+// fieldMode is the query parameter of a purge.
+const fieldMode = "mode"
+
+// purgeMessages say why a purge is refused, by the code of the refusal.
+var purgeMessages = map[string]string{
+	tenantdata.PurgeTenantNotCancelled: "only a cancelled tenant is purged: cancel the tenant first",
+	tenantdata.PurgeArchiveInProgress:  "an archive of the tenant is queued or running: wait until it has ended",
+	tenantdata.PurgeExportInProgress:   "an export of the tenant is queued or running: wait until it has ended",
+	tenantdata.PurgeArchiveRequired:    "no legal archive of the tenant has succeeded: ask for one first",
+	tenantdata.PurgeArchiveStale:       "the last legal archive of the tenant does not hold every CDR that it has now, or is not retained beyond now: ask for a new one",
+	tenantdata.PurgeCdrsPending:        "a session of the tenant has ended and waits for its CDR",
+	tenantdata.PurgeSessionsActive:     "a session of the tenant has not ended and had activity in the last 24 hours",
+	tenantdata.PurgeForeignReferences:  "a row of another org refers to a row of the tenant",
+}
 
 // maxExportRequestBytes is the most bytes of the body of a request for an export, and
 // maxArchiveRequestBytes of one for a legal archive: a reason of the longest length in
@@ -329,4 +346,52 @@ func (s *Server) GetTenantDataJob(w http.ResponseWriter, r *http.Request, orgId 
 	// the answer can hold a URL that is a secret: nothing on the way keeps it
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// PurgeTenant asks for the purge of the data of a cancelled tenant whose legal archive is
+// complete, and answers with its job: 202 while it is to be done, 200 when the tenant is
+// purged already. The data is deleted later by a job of the manager; the request never
+// waits for it and changes nothing but the job. The order of what is checked is that of
+// the spec.
+func (s *Server) PurgeTenant(w http.ResponseWriter, r *http.Request, orgId OrgId, params PurgeTenantParams) {
+	id, ok := canonicalOrgId(orgId)
+	if !ok {
+		writeInvalid(w, invalid(fieldOrgId, "must be a UUID"))
+		return
+	}
+	if params.Mode != PurgeTenantParamsModePurge {
+		writeInvalid(w, invalid(fieldMode, "must be "+string(PurgeTenantParamsModePurge)))
+		return
+	}
+	if s.TenantData == nil {
+		writeError(w, http.StatusNotImplemented, codeNotImplemented)
+		return
+	}
+	if s.Mode != tenancy.ModeMulti {
+		// the manager cannot tell the charge stations of one org from those of another
+		writeProblem(w, http.StatusConflict, codeSingleMode, "",
+			"the manager runs in tenancy mode single: it cannot refuse the charge stations of one org, so it purges none")
+		return
+	}
+	ctx := r.Context()
+	principal, ok := tenancy.FromContext(ctx)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, codeUnauthenticated)
+		return
+	}
+
+	job, done, err := s.TenantData.RequestPurge(ctx, id, principal.Subject)
+	var refused *tenantdata.PurgeRefusal
+	switch {
+	case errors.Is(err, tenantdata.ErrTenantNotFound):
+		writeError(w, http.StatusNotFound, codeTenantNotFound)
+	case errors.As(err, &refused):
+		writeProblem(w, http.StatusConflict, refused.Code, "", purgeMessages[refused.Code])
+	case err != nil:
+		s.readError(w, "request the purge of a tenant", err)
+	case done:
+		writeJSON(w, http.StatusOK, tenantDataJob(job))
+	default:
+		writeJSON(w, http.StatusAccepted, tenantDataJob(job))
+	}
 }

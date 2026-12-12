@@ -579,3 +579,46 @@ func TestOnlyLookupsAreServed(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rr.Code, target)
 	}
 }
+
+// The charge stations of a tenant that is being purged or is purged are not known to the
+// gateway any more: not the registered ones, not the ones that would onboard, and not
+// through another host. A station that was transferred from it to another org still
+// connects through the host of that org.
+func TestStationAuthOfAPurgingTenantIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	_, engine := multiTenantHandler(t)
+	// a station with the org key of A that belongs to B now
+	require.NoError(t, engine.SetChargeStationAuth(ctx, "aaaa.MOVED", &store.ChargeStationAuth{Base64SHA256Password: passwordB, OrgId: orgB}))
+	found, err := engine.SetTenantStatus(ctx, orgA, store.TenantStatusCancelled)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, engine.BeginTenantPurge(ctx, orgA))
+
+	for _, step := range []store.TenantStatus{store.TenantStatusPurging, store.TenantStatusPurged} {
+		if step == store.TenantStatusPurged {
+			require.NoError(t, engine.FinishTenantPurge(ctx, orgA))
+		}
+		resolver := &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine, DefaultOrgId: defaultOrg}
+		handler := internalapi.NewHandler(resolver, engine)
+
+		for name, target := range map[string]string{
+			"a registered station":          stationAuthUrl("a.example", "CP001"),
+			"a station that would onboard":  stationAuthUrl("a.example", "CP002"),
+			"the station of the other host": stationAuthUrl("b.example", "CP001"),
+		} {
+			status, body := get(t, handler, target)
+			if name == "the station of the other host" {
+				assert.Equal(t, http.StatusOK, status, "%s %s", step, name)
+				continue
+			}
+			assert.Equal(t, http.StatusNotFound, status, "%s %s", step, name)
+			assert.JSONEq(t, `{"status":"Not Found","error":"unknown_station"}`, body, "%s %s", step, name)
+		}
+		// the host of A stays while a station that left A still connects through it
+		status, _ := get(t, handler, stationAuthUrl("a.example", "MOVED"))
+		assert.Equal(t, http.StatusOK, status, step)
+	}
+	tenant, err := engine.GetTenant(ctx, orgA)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.example"}, tenant.Hostnames)
+}

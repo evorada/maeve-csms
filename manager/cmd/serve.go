@@ -22,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
 	"golang.org/x/exp/slog"
@@ -135,17 +136,7 @@ the gateway and send appropriate responses.`,
 		apiServer := server.New("api", cfg.Api.Addr, nil, server.NewApiHandler(apiDeps))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, internalTLS, server.NewInternalHandler(internalDeps))
 
-		// every OCPP message is a sign of life of its station (Connectivity is nil when the
-		// storage does not track connectivity)
-		ocpp16Handler, ocpp201Handler := settings.Ocpp16Handler, settings.Ocpp201Handler
-		if settings.Connectivity != nil {
-			if ocpp16Handler != nil {
-				ocpp16Handler = settings.Connectivity.WrapHandler(ocpp16Handler)
-			}
-			if ocpp201Handler != nil {
-				ocpp201Handler = settings.Connectivity.WrapHandler(ocpp201Handler)
-			}
-		}
+		ocpp16Handler, ocpp201Handler, connectionEventHandler := stationHandlers(settings)
 
 		// the frames that are observed from now on are written to the message log, in the
 		// background; it is closed after everything that sends or handles frames has
@@ -213,8 +204,8 @@ the gateway and send appropriate responses.`,
 
 		// the connection events of the gateways, when the transport carries them
 		var connectionEvents transport.Connection
-		if listener, ok := settings.MsgListener.(transport.ConnectionEventListener); ok && settings.Connectivity != nil {
-			connectionEvents, err = listener.ListenConnectionEvents(context.Background(), settings.Connectivity)
+		if listener, ok := settings.MsgListener.(transport.ConnectionEventListener); ok && connectionEventHandler != nil {
+			connectionEvents, err = listener.ListenConnectionEvents(context.Background(), connectionEventHandler)
 			if err != nil {
 				errCh <- err
 			}
@@ -270,6 +261,30 @@ the gateway and send appropriate responses.`,
 
 		return err
 	},
+}
+
+// stationHandlers returns what handles the OCPP messages of the charge stations and the
+// connection events of the gateways; a handler is nil when there is nothing to handle.
+//
+// Every OCPP message is a sign of life of its station (Connectivity is nil when the
+// storage does not track connectivity). In front of everything stands the gate of the
+// tenants that are being purged: what a charge station of such a tenant still sends is
+// dropped before anything handles, records or counts it.
+func stationHandlers(settings *config.Config) (ocpp16, ocpp201 transport.MessageHandler, connectionEvents transport.ConnectionEventHandler) {
+	gate := tenancy.NewStationGate(settings.TenantResolver)
+	wrap := func(handler transport.MessageHandler) transport.MessageHandler {
+		if handler == nil {
+			return nil
+		}
+		if settings.Connectivity != nil {
+			handler = settings.Connectivity.WrapHandler(handler)
+		}
+		return gate.WrapHandler(handler)
+	}
+	if settings.Connectivity != nil {
+		connectionEvents = gate.WrapConnectionEvents(settings.Connectivity)
+	}
+	return wrap(settings.Ocpp16Handler), wrap(settings.Ocpp201Handler), connectionEvents
 }
 
 // closeMessageLog has the recorder of the message log (when there is one) write the
@@ -394,11 +409,12 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	if settings.Files != nil {
 		jobList = append(jobList, settings.Files.Job())
 	}
-	// the exports and the legal archives of the data of a tenant that the control plane
-	// asked for. An export is a file of the file service and an archive is written to
-	// the legal archive: the job takes only the kinds whose store is there, so it runs
-	// with either, and a run without a queued job does nothing
-	if settings.TenantData != nil && (settings.Files != nil || settings.LegalArchive != nil) {
+	// the exports, the legal archives and the purges of the data of a tenant that the
+	// control plane asked for. An export is a file of the file service and an archive is
+	// written to the legal archive: the job takes only the kinds whose store is there. A
+	// purge needs neither, so the job is always there, and a run without a queued job
+	// does nothing
+	if settings.TenantData != nil {
 		jobList = append(jobList, settings.TenantData.Job())
 	}
 	return jobList

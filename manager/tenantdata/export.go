@@ -63,6 +63,9 @@ const (
 	errRead      = "the data of the tenant could not be read"
 	errWrite     = "the export file could not be written"
 	errTooLarge  = "the export is larger than a file may be"
+	// errExportPurged ends an export job whose tenant is purging or purged when the job
+	// starts: no new file is written for a tenant whose files are being deleted.
+	errExportPurged = "the tenant is being purged or is purged: nothing is exported"
 )
 
 // writeError marks an error of writing the file, to tell it from one of reading the data.
@@ -70,6 +73,25 @@ type writeError struct{ err error }
 
 func (e *writeError) Error() string { return e.err.Error() }
 func (e *writeError) Unwrap() error { return e.err }
+
+// fail ends a claimed job failed with fixed words and emits its event.
+func (s *Service) fail(ctx context.Context, job *store.TenantDataJob, reason string) error {
+	now := store.TenantDataTimestamp(s.Clock.Now())
+	finished := *job
+	finished.CompletedAt = &now
+	finished.Status = store.TenantDataJobFailed
+	finished.Error = &reason
+	finished.Counts = nil
+	err := s.finish(ctx, &finished, failedEvent(job, reason))
+	if errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound) {
+		slog.Warn(jobLogNames[job.Kind]+": the job was claimed again before it could be ended", "job", job.Id, "org", job.OrgId)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", jobLogNames[job.Kind], job.Id, err)
+	}
+	return nil
+}
 
 // errJobLost is the cause with which the work on a job is stopped when the job is not the
 // job of this runner any more.
@@ -98,6 +120,16 @@ var errReadDataset = errors.New("read dataset")
 // old, and a later run claims it again.
 func (s *Service) runExport(ctx context.Context, service *files.Service, job *store.TenantDataJob) error {
 	masked := Masked(job)
+	// an export that was asked for a moment before the purge of its tenant began writes
+	// nothing
+	tenant, err := s.Tenants.GetTenant(ctx, job.OrgId)
+	if err != nil {
+		return fmt.Errorf("tenant export %s: %w", job.Id, err)
+	}
+	if tenant != nil && tenant.Status.Purged() {
+		slog.Error("tenant export failed", "job", job.Id, "org", job.OrgId, "attempt", job.Attempts, "err", errExportPurged)
+		return s.fail(ctx, job, errExportPurged)
+	}
 	runCtx, done := s.working(ctx, job)
 
 	counts := map[string]int64{}

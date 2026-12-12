@@ -1171,14 +1171,22 @@ func TestWriteIsRefusedWhenTheStatusOfTheTenantCannotBeRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, location)
 
-	// reading and commands do not need the status
-	for _, operation := range []string{"GET /cs/{csId}/status", "POST /cs/{csId}/reset", "POST /cs/{csId}/stop-transaction", "GET /token"} {
+	// reading and commands to a charge station need the status too, only to know whether
+	// the tenant is being purged: what cannot be shown not to be purged is not answered
+	for _, operation := range []string{"GET /cs/{csId}/status", "POST /cs/{csId}/reset", "POST /cs/{csId}/stop-transaction"} {
 		next.calls = 0
 		method, path := target(operation, stationOfA)
 		rr := serve(spied, as(callerOfA, method, path, ""))
-		require.Equal(t, http.StatusNoContent, rr.Code, operation)
-		assert.Equal(t, 1, next.calls, operation)
+		require.Equal(t, http.StatusInternalServerError, rr.Code, operation)
+		assert.JSONEq(t, internalErrorBody, rr.Body.String(), operation)
+		assert.Zero(t, next.calls, operation)
 	}
+	// an operation without a charge station leaves the scope to the handler
+	next.calls = 0
+	method, path := target("GET /token", stationOfA)
+	rr := serve(spied, as(callerOfA, method, path, ""))
+	require.Equal(t, http.StatusNoContent, rr.Code)
+	assert.Equal(t, 1, next.calls)
 }
 
 func TestSingleModeDoesNotLookAtTheStatusOfATenant(t *testing.T) {
@@ -1224,4 +1232,45 @@ func TestSpecSaysWhichOperationsASuspendedTenantCannotCall(t *testing.T) {
 				strings.Contains(*forbidden.Value.Description, "tenant_suspended"), "%s %s", method, path)
 		}
 	}
+}
+
+// A tenant that is being purged is reached by nobody: its charge stations are answered
+// like ones that do not exist, for reading, writing and commands, and nothing is created
+// for it.
+func TestPurgingTenantIsNotReached(t *testing.T) {
+	ctx := context.Background()
+	m := newMultiTenant(t)
+	index := permissionIndex(t)
+	r := m.router(t)
+	spied, next := newSpyRouter(m.scoper, index, "")
+	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
+
+	m.setTenantStatus(t, orgA, store.TenantStatusCancelled)
+	require.NoError(t, m.engine.BeginTenantPurge(ctx, orgA))
+	m.scoper.Resolver.Invalidate(orgA)
+
+	for _, operation := range []string{"GET /cs/{csId}/status", "POST /cs/{csId}/reset", "PATCH /cs/{csId}/configuration", "POST /cs/{csId}/stop-transaction"} {
+		next.calls = 0
+		method, path := target(operation, stationOfA)
+		rr := serve(spied, as(callerOfA, method, path, ""))
+		assert.Equal(t, http.StatusNotFound, rr.Code, operation)
+		assert.Zero(t, next.calls, operation)
+	}
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"a token":          serve(r, as(callerOfA, http.MethodPost, "/token", tokenBody("NEWTOKEN", ""))),
+		"a location":       serve(r, as(callerOfA, http.MethodPost, "/location/loc-a", locationBody("Of A", ""))),
+		"a charge station": serve(r, as(callerOfA, http.MethodPost, "/cs/aaaa.NEW", `{"securityProfile":2}`)),
+	} {
+		// as for an org that the caller does not reach
+		assert.Equal(t, http.StatusNotFound, rr.Code, "%s: %s", name, rr.Body.String())
+	}
+	token, err := m.engine.LookupTokenForOrg(ctx, orgA, "NEWTOKEN")
+	require.NoError(t, err)
+	assert.Nil(t, token)
+	location, err := m.engine.LookupLocation(ctx, "loc-a")
+	require.NoError(t, err)
+	assert.Nil(t, location)
+	auth, err := m.engine.LookupChargeStationAuth(ctx, "aaaa.NEW")
+	require.NoError(t, err)
+	assert.Nil(t, auth)
 }

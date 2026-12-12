@@ -45,7 +45,12 @@ export with the identifiers of tokens unmasked also needs the permission
 [the export of the data of a tenant](../manager/config/README.md#the-export-of-the-data-of-a-tenant)),
 asks for the legal archive of a cancelled tenant
 (`POST /_control/v1/tenants/{orgId}:archive`, answered with a job of the same kind, see
-[the legal archive of a tenant](../manager/config/README.md#the-legal-archive-of-a-tenant))
+[the legal archive of a tenant](../manager/config/README.md#the-legal-archive-of-a-tenant)),
+asks for the purge of a cancelled tenant whose legal archive is complete
+(`DELETE /_control/v1/tenants/{orgId}?mode=purge`, answered with a job of the same kind:
+it deletes every row of the org and cannot be undone, and the charge stations of the org
+are refused from the moment it starts, see
+[the purge of a tenant](../manager/config/README.md#the-purge-of-a-tenant))
 and transfers a charge station to
 another org (`POST /_control/v1/resources/{urn}:transfer`, which also needs the
 permission `cpms.station.write`): the only part of the
@@ -371,7 +376,13 @@ object lock, when the platform asks for it. What is written, and when, is descri
 manager only writes there: it cannot change or delete what it wrote, and it has no call,
 no job and no setting that does. The order is always: the platform cancels the tenant
 (`POST /_control/v1/tenants/{orgId}:cancel`), then asks for the archive
-(`POST /_control/v1/tenants/{orgId}:archive`).
+(`POST /_control/v1/tenants/{orgId}:archive`), and only when that job has succeeded for
+the purge of the tenant (`DELETE /_control/v1/tenants/{orgId}?mode=purge`), which deletes
+the data of the tenant in the database and the file store and never touches the archive.
+Before it asks for the purge the platform checks that it has handed the tenant its export
+if it wants one, that no session of the tenant is still charging and that no other org
+refers to what the tenant owns; the manager checks the status, the archive, an export or
+archive in progress, the sessions and the references again and refuses with a code (see [the purge of a tenant](../manager/config/README.md#the-purge-of-a-tenant)).
 
 The infrastructure provides:
 

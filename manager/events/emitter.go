@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.opentelemetry.io/otel/propagation"
 	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
@@ -71,6 +72,10 @@ type OutboxEmitter struct {
 
 // Emit checks the events and stores them with one AppendOutboxEvents call. When one of
 // them is not valid or its org cannot be found, none is stored and the error returned.
+//
+// An event of a charge station whose tenant is being purged or is purged
+// (tenancy.ErrTenantPurged) is dropped and the others are stored: nothing is written for
+// such a tenant, and a change of many charge stations of many orgs does not fail for it.
 func (e *OutboxEmitter) Emit(ctx context.Context, events ...Event) error {
 	if len(events) == 0 {
 		return nil
@@ -81,13 +86,21 @@ func (e *OutboxEmitter) Emit(ctx context.Context, events ...Event) error {
 
 	traceParent := traceParentFrom(ctx)
 	ctxActor := ActorFrom(ctx)
-	outbox := make([]*store.OutboxEvent, len(events))
-	for i, ev := range events {
+	outbox := make([]*store.OutboxEvent, 0, len(events))
+	for _, ev := range events {
 		stored, err := e.outboxEvent(ctx, ev, traceParent, ctxActor)
+		if errors.Is(err, tenancy.ErrTenantPurged) {
+			slog.Debug("dropped an event of a charge station whose tenant is being purged",
+				"type", ev.Type, "chargeStationId", ev.StationKey)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("emit event %q: %w", ev.Type, err)
 		}
-		outbox[i] = stored
+		outbox = append(outbox, stored)
+	}
+	if len(outbox) == 0 {
+		return nil
 	}
 
 	err := e.Store.AppendOutboxEvents(ctx, outbox...)

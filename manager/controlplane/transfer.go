@@ -212,12 +212,27 @@ func (s *Server) transferInTx(ctx context.Context, urn URN, req *transferRequest
 		return nil, notFound
 	}
 	owner, err := s.stationOwner(ctx, cs)
+	if errors.Is(err, tenancy.ErrTenantPurged) {
+		// a charge station of a tenant that is being purged does not leave it: it is
+		// answered like one that does not exist
+		return nil, notFound
+	}
 	if err != nil {
 		return nil, err
 	}
 	// a station of another org is answered like one that does not exist
 	if owner != urn.OrgId {
 		return nil, notFound
+	}
+	// the status as the store has it now, not as an instance remembers it
+	if _, err := uuid.Parse(owner); err == nil {
+		source, err := s.Tenants.GetTenant(ctx, owner)
+		if err != nil {
+			return nil, fmt.Errorf("look up tenant %s: %w", owner, err)
+		}
+		if source != nil && source.Status.Purged() {
+			return nil, notFound
+		}
 	}
 	if cs.State == store.StationStateDecommissioned {
 		return nil, refuse(http.StatusConflict, codeInvalidState, "", "the charge station is decommissioned")
@@ -235,7 +250,7 @@ func (s *Server) transferInTx(ctx context.Context, urn URN, req *transferRequest
 	if err != nil {
 		return nil, fmt.Errorf("look up tenant %s: %w", req.toOrgId, err)
 	}
-	if target == nil || target.Status == store.TenantStatusSuspended || target.Status == store.TenantStatusCancelled {
+	if target == nil || target.Status == store.TenantStatusSuspended || target.Status == store.TenantStatusCancelled || target.Status.Purged() {
 		return nil, refuse(http.StatusConflict, codeTargetNotActive, fieldToOrgId, "must be a tenant that is active")
 	}
 

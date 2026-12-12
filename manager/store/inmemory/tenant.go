@@ -26,6 +26,9 @@ func (s *Store) PutTenant(_ context.Context, tenant *store.Tenant) error {
 	defer s.Unlock()
 
 	existing := s.tenants[t.OrgId]
+	if existing != nil && existing.Status.Purged() {
+		return fmt.Errorf("put tenant %s: %w", t.OrgId, store.ErrTenantPurged)
+	}
 	if existing != nil && (existing.Slug != t.Slug || existing.OrgKey != t.OrgKey) {
 		return fmt.Errorf("put tenant %s: %w", t.OrgId, store.ErrTenantImmutable)
 	}
@@ -138,7 +141,8 @@ func (s *Store) ListSubtreeOrgIds(_ context.Context, orgId string) ([]string, er
 
 	orgIds := make([]string, 0)
 	for _, tenant := range s.tenants {
-		if tenant.OrgId == id || pathHasLabel(tenant.Path, label) {
+		// a tenant that is being purged or is purged is not one that a caller can reach
+		if (tenant.OrgId == id || pathHasLabel(tenant.Path, label)) && !tenant.Status.Purged() {
 			orgIds = append(orgIds, tenant.OrgId)
 		}
 	}
@@ -161,7 +165,8 @@ func (s *Store) SetTenantStatus(_ context.Context, orgId string, status store.Te
 	defer s.Unlock()
 
 	tenant := s.tenants[id]
-	if tenant == nil {
+	// a tenant that is being purged or is purged is answered like one that is not there
+	if tenant == nil || tenant.Status.Purged() {
 		return false, nil
 	}
 	// under the lock, as the one statement of PostgreSQL: a cancelled tenant is not
@@ -172,6 +177,88 @@ func (s *Store) SetTenantStatus(_ context.Context, orgId string, status store.Te
 	tenant.Status = status
 	tenant.UpdatedAt = s.clock.Now().UTC()
 	return true, nil
+}
+
+// purgeTenant returns the tenant whose purge changes its status. The caller holds the
+// lock: what it looks at and what it writes is one step, as the statements of PostgreSQL
+// are.
+func (s *Store) purgeTenant(orgId, what string) (*store.Tenant, error) {
+	id, err := canonicalOrgId(orgId)
+	if err != nil {
+		return nil, fmt.Errorf("%s of tenant %q: %w", what, orgId, store.ErrNotFound)
+	}
+	tenant := s.tenants[id]
+	if tenant == nil {
+		return nil, fmt.Errorf("%s of tenant %s: %w", what, orgId, store.ErrNotFound)
+	}
+	return tenant, nil
+}
+
+func (s *Store) BeginTenantPurge(_ context.Context, orgId string) error {
+	s.Lock()
+	defer s.Unlock()
+	tenant, err := s.purgeTenant(orgId, "begin the purge")
+	if err != nil {
+		return err
+	}
+	if tenant.Status != store.TenantStatusCancelled {
+		return fmt.Errorf("begin the purge of tenant %s: the tenant is %s: %w", orgId, tenant.Status, store.ErrInvalidState)
+	}
+	tenant.Status = store.TenantStatusPurging
+	tenant.UpdatedAt = s.clock.Now().UTC()
+	return nil
+}
+
+func (s *Store) RevertTenantPurge(_ context.Context, orgId string) error {
+	s.Lock()
+	defer s.Unlock()
+	tenant, err := s.purgeTenant(orgId, "take back the purge")
+	if err != nil {
+		return err
+	}
+	if tenant.Status != store.TenantStatusPurging {
+		return fmt.Errorf("take back the purge of tenant %s: the tenant is %s: %w", orgId, tenant.Status, store.ErrInvalidState)
+	}
+	if _, deleted := s.tenantPurgeProgress(tenant.OrgId); deleted {
+		return fmt.Errorf("take back the purge of tenant %s: its CDRs are deleted: %w", orgId, store.ErrInvalidState)
+	}
+	tenant.Status = store.TenantStatusCancelled
+	tenant.UpdatedAt = s.clock.Now().UTC()
+	return nil
+}
+
+func (s *Store) FinishTenantPurge(_ context.Context, orgId string) error {
+	s.Lock()
+	defer s.Unlock()
+	tenant, err := s.purgeTenant(orgId, "finish the purge")
+	if err != nil {
+		return err
+	}
+	switch tenant.Status {
+	case store.TenantStatusPurging:
+		tenant.Status = store.TenantStatusPurged
+		tenant.Parties = []store.TenantParty{}
+		tenant.Entitlements = json.RawMessage("{}")
+		tenant.Config = json.RawMessage("{}")
+		tenant.UpdatedAt = s.clock.Now().UTC()
+	case store.TenantStatusPurged:
+		// the hostnames are looked at once more, nothing else
+	default:
+		return fmt.Errorf("finish the purge of tenant %s: the tenant is %s: %w", orgId, tenant.Status, store.ErrInvalidState)
+	}
+	// a charge station that was transferred to another org still connects through a
+	// hostname of this tenant: the hostnames stay as long as there is one
+	prefix := tenant.OrgKey + "."
+	for stationKey, auth := range s.chargeStationAuth {
+		if strings.HasPrefix(stationKey, prefix) && stationOrgId(auth.OrgId) != tenant.OrgId {
+			return nil
+		}
+	}
+	for _, hostname := range tenant.Hostnames {
+		delete(s.tenantsByHost, hostname)
+	}
+	tenant.Hostnames = []string{}
+	return nil
 }
 
 // canonicalOrgId returns the lowercase text form of an org id, which must be a UUID.

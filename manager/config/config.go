@@ -643,7 +643,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 	// nothing runs until the control plane asks for an export or an archive
-	c.TenantData, err = getTenantDataService(tenantData, legalArchive, cfg.Storage.Type, c.Storage, c.Files, c.LegalArchive, c.Events)
+	c.TenantData, err = getTenantDataService(tenantData, legalArchive, cfg.Storage.Type, c.Storage, c.Files, c.LegalArchive, c.Events, c.TenantResolver)
 	if err != nil {
 		return nil, err
 	}

@@ -32,7 +32,8 @@
 // its file is written and tenant.export_failed when it ended without one; their resource
 // is the job. The legal archive of a tenant emits tenant.archive_completed when its
 // manifest is written and tenant.archive_failed when it ended without one, in the same
-// way.
+// way, and the purge of a tenant tenant.purged when the data of the tenant is deleted
+// and tenant.purge_failed when the purge ended without that.
 //
 // # The envelope
 //

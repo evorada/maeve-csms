@@ -30,6 +30,10 @@ func TestTenantDataStore(t *testing.T) {
 	storetest.TestTenantDataStore(t, emptyTestStore)
 }
 
+func TestTenantPurgeStore(t *testing.T) {
+	storetest.TestTenantPurgeStore(t, emptyTestStore)
+}
+
 func TestTenantArchiveStore(t *testing.T) {
 	storetest.TestTenantArchiveStore(t, emptyTestStore)
 }

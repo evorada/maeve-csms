@@ -690,6 +690,10 @@ func (g *Generator) storeCorrection(ctx context.Context, result *CorrectionResul
 		return err
 	}
 
+	// no CDR is written for a tenant that is being purged: a correction neither
+	if err := g.refused(ctx, credit.OrgId); err != nil {
+		return err
+	}
 	// the events first, as for the first CDR of a transaction (store)
 	if g.Events != nil {
 		emitted := []events.Event{createdEvent(credit)}

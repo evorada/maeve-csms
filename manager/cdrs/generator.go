@@ -53,6 +53,16 @@ const (
 // CDRs, and CDRs are made for the transactions that end after that.
 var ErrNoCdr = errors.New("no CDR is made for the transaction: it had ended before CDRs were made")
 
+// ErrTenantPurged is the error of a CDR that is not made because the tenant that it
+// would belong to is being purged or is purged: nothing is stored for such a tenant.
+var ErrTenantPurged = errors.New("no CDR is made for the transaction: its tenant is being purged or is purged")
+
+// TenantGate says whether an org is a tenant that is being purged or is purged
+// (*tenancy.Resolver).
+type TenantGate interface {
+	OrgPurged(ctx context.Context, orgId string) (bool, error)
+}
+
 // The token types of a CDR (OCPI TokenType).
 const (
 	tokenTypeAppUser = "APP_USER"
@@ -129,6 +139,26 @@ type Generator struct {
 	Tenants tariffs.TenantConfigs
 	// Clock gives the time of a correction. Nil is the real clock.
 	Clock clock.PassiveClock
+	// Purges says for which orgs no CDR is made any more: the tenants that are being
+	// purged or are purged. Nil: none. A tenant that is active, suspended or cancelled
+	// gets its CDRs.
+	Purges TenantGate
+}
+
+// refused returns ErrTenantPurged for an org that gets no CDR any more. When the status
+// of the tenant cannot be read no CDR is made either.
+func (g *Generator) refused(ctx context.Context, orgId string) error {
+	if g.Purges == nil {
+		return nil
+	}
+	purged, err := g.Purges.OrgPurged(ctx, orgId)
+	if err != nil {
+		return fmt.Errorf("status of the tenant %s: %w", orgId, err)
+	}
+	if purged {
+		return ErrTenantPurged
+	}
+	return nil
 }
 
 var _ sessions.CdrGenerator = (*Generator)(nil)
@@ -355,6 +385,11 @@ func (g *Generator) generate(ctx context.Context, final *sessions.FinalRating) (
 // transaction got its CDR in the meantime (the end of the transaction and the Sweeper
 // can meet), nothing is written and that CDR is returned.
 func (g *Generator) store(ctx context.Context, cdr *store.Cdr) (*store.Cdr, error) {
+	// every CDR of an ended transaction is written here: a tenant that is being purged
+	// gets none, and no event
+	if err := g.refused(ctx, cdr.OrgId); err != nil {
+		return nil, err
+	}
 	write := func(ctx context.Context) error {
 		// the event first: a store whose transactions hold back nothing but the events
 		// (the in-memory store) then keeps neither when the CDR is refused
@@ -405,6 +440,9 @@ func (g *Generator) orgId(ctx context.Context, tx *store.Transaction) (string, e
 	}
 	if g.Orgs != nil {
 		orgId, err := g.Orgs.OrgIdForStation(ctx, tx.ChargeStationId)
+		if errors.Is(err, tenancy.ErrTenantPurged) {
+			return "", ErrTenantPurged
+		}
 		if err != nil {
 			return "", fmt.Errorf("org of charge station %s: %w", tx.ChargeStationId, err)
 		}

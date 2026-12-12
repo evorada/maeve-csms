@@ -414,6 +414,22 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e2","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
 				`"error":"the legal archive could not be written"}`,
 		},
+		"tenant.purged": {
+			payload: events.TenantPurgedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e3", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Counts: map[string]int64{"cdrs": 12, "tokens": 3, "file_objects": 1},
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e3","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"counts":{"cdrs":12,"file_objects":1,"tokens":3}}`,
+		},
+		"tenant.purge_failed": {
+			payload: events.TenantPurgeFailedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e3", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Error: "archive_stale",
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e3","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"error":"archive_stale"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -441,7 +457,7 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 27)
+	assert.Len(t, events.AllTypes, 29)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
@@ -449,7 +465,7 @@ func TestAllTypesCanBeEmitted(t *testing.T) {
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
 		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
 		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
-		"tenant.archive_completed", "tenant.archive_failed",
+		"tenant.archive_completed", "tenant.archive_failed", "tenant.purged", "tenant.purge_failed",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

@@ -210,7 +210,8 @@ func checkArchiveReason(reason string) error {
 //     An archive store that is configured and not ready yet does not refuse the request:
 //     the job waits for it.
 //  2. A date or a reason that cannot be taken is an *InvalidRequestError.
-//  3. An org that is not a tenant is ErrTenantNotFound.
+//  3. An org that is not a tenant is ErrTenantNotFound, and so is a tenant that is
+//     purging or purged.
 //  4. A tenant that is not cancelled is ErrTenantNotCancelled.
 //  5. While an archive of the org is queued or running, a request that asks the same gets
 //     that job: the same reason, and the same date or, as that job, no date. A request
@@ -230,7 +231,7 @@ func (s *Service) RequestArchive(ctx context.Context, orgId, requestedBy, retain
 	if err := checkArchiveReason(reason); err != nil {
 		return nil, err
 	}
-	id, tenant, err := s.lookupTenant(ctx, orgId)
+	id, tenant, err := s.servedTenant(ctx, orgId)
 	if err != nil {
 		return nil, err
 	}

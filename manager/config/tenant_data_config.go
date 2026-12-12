@@ -11,7 +11,9 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/files"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 )
 
@@ -51,13 +53,15 @@ func parseTenantDataConfig(cfg *TenantDataConfig) (tenantDataSettings, error) {
 	return parsed, nil
 }
 
-// getTenantDataService creates what asks for and writes the exports and the legal
-// archives of the data of the tenants. It is nil with Firestore storage, which keeps no
-// jobs. provider is nil when [files] is not enabled: the service refuses every export
-// then. archive is nil when [legal_archive] is not enabled: the service refuses every
-// archive then. With neither, its job has nothing to do.
+// getTenantDataService creates what asks for and runs the exports, the legal archives
+// and the purges of the data of the tenants. It is nil with Firestore storage, which
+// keeps no jobs. provider is nil when [files] is not enabled: the service refuses every
+// export then. archive is nil when [legal_archive] is not enabled: the service refuses
+// every archive then. A purge needs neither. resolver is the tenant resolver of this
+// manager: a purge makes it forget the tenant at once, and waits until the resolvers of
+// the other instances have forgotten it too.
 func getTenantDataService(settings tenantDataSettings, legalArchive legalArchiveSettings, storageType string, engine store.Engine,
-	provider *files.Provider, archive *files.ArchiveProvider, emitter events.Emitter) (*tenantdata.Service, error) {
+	provider *files.Provider, archive *files.ArchiveProvider, emitter events.Emitter, resolver *tenancy.Resolver) (*tenantdata.Service, error) {
 	if storageType == "firestore" {
 		slog.Warn("the data of a tenant cannot be exported or archived: the firestore storage keeps no jobs for it")
 		return nil, nil
@@ -74,5 +78,12 @@ func getTenantDataService(settings tenantDataSettings, legalArchive legalArchive
 		return nil, err
 	}
 	service.Archive = archive
+	if resolver != nil {
+		service.Invalidate = resolver.Invalidate
+		// the resolvers of the other instances forget the tenant after their TTL; what
+		// records about the charge stations keeps the org that it read until then for its
+		// own TTL
+		service.PurgeWait = resolver.CacheLifetime() + msglog.DefaultOrgCacheTTL + tenantdata.PurgeRefuseMargin
+	}
 	return service, nil
 }

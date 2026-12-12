@@ -62,3 +62,9 @@ func TestEveryTenantDatasetIsExported(t *testing.T) {
 		assert.Zero(t, count, string(name))
 	}
 }
+
+func TestTenantPurgeStore(t *testing.T) {
+	storetest.TestTenantPurgeStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}

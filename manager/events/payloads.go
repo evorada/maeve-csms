@@ -577,3 +577,32 @@ type TenantArchiveFailedData struct {
 	OrgId string `json:"org_id"`
 	Error string `json:"error"`
 }
+
+// TenantPurgedData is the payload of tenant.purged: the data of a cancelled tenant whose
+// legal archive is complete was deleted, as it was asked for through the control plane.
+// It is emitted in the org of the tenant; its resource is the job. It cannot be undone.
+//
+// Counts is the number of rows that were deleted per dataset, and per table for the
+// tables that are no dataset: cdrs for the CDRs, legacy_sessions for the sessions without
+// an org of their own that went with their CDRs, and file_objects for the files whose
+// content was deleted from the file store. The legal archive is not touched. The event
+// itself stays in the outbox until it is published and goes with the retention of the
+// outbox.
+type TenantPurgedData struct {
+	JobId  string           `json:"job_id"`
+	OrgId  string           `json:"org_id"`
+	Counts map[string]int64 `json:"counts"`
+}
+
+// TenantPurgeFailedData is the payload of tenant.purge_failed: a purge of a tenant ended
+// without the tenant being purged. It is emitted in the org of the tenant; its resource
+// is the job. Error says why: the code with which the purge was refused when the job
+// found that it may not run (as tenant_not_cancelled or archive_stale; nothing was
+// deleted then and the tenant is cancelled as before), or words that hold no secret and
+// no data of the tenant. A purge that failed after it began to delete leaves the tenant
+// purging; a new request goes on with it.
+type TenantPurgeFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}

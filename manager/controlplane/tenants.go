@@ -110,7 +110,8 @@ func (s *Server) requestTenantCA(tenant *store.Tenant) {
 }
 
 // SuspendTenant stops the tenant from changing its data through the API. It does not
-// touch its charge stations.
+// touch its charge stations. Like resuming and cancelling, it answers a tenant that is
+// being purged or is purged like one that is not there: the store changes nothing.
 func (s *Server) SuspendTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) {
 	s.setTenantStatus(w, r, orgId, store.TenantStatusSuspended)
 }
@@ -165,7 +166,8 @@ func (s *Server) GetTenantEntitlements(w http.ResponseWriter, r *http.Request, o
 		s.storeError(w, "get tenant", id, err)
 		return
 	}
-	if tenant == nil {
+	// a tenant that is being purged or is purged is answered like one that is not there
+	if tenant == nil || tenant.Status.Purged() {
 		writeError(w, http.StatusNotFound, codeTenantNotFound)
 		return
 	}
@@ -230,6 +232,8 @@ func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId 
 // said only goes to the log.
 func (s *Server) storeError(w http.ResponseWriter, action, orgId string, err error) {
 	switch {
+	case errors.Is(err, store.ErrTenantPurged):
+		writeProblem(w, http.StatusConflict, codeTenantPurged, "", "the tenant is being purged or is purged: it is not provisioned again")
 	case errors.Is(err, store.ErrTenantImmutable):
 		writeError(w, http.StatusConflict, codeImmutableField)
 	case errors.Is(err, store.ErrTenantConflict):

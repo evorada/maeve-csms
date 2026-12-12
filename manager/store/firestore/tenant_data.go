@@ -49,3 +49,29 @@ func (s *Store) ExportTenantDataset(context.Context, string, store.TenantDataset
 func (s *Store) ReadTenantArchive(context.Context, string, func(store.TenantArchiveSnapshot) error) error {
 	return fmt.Errorf("ReadTenantArchive: %w", store.ErrNotImplemented)
 }
+
+// The purge of a tenant is not implemented either: this backend has no tenants.
+
+func (s *Store) TenantPurgeChecks(context.Context, string, time.Time) (*store.TenantPurgeChecks, error) {
+	return nil, fmt.Errorf("TenantPurgeChecks: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) TenantPurgeProgress(context.Context, string) (store.TenantPurgeProgress, bool, error) {
+	return store.TenantPurgeProgress{}, false, fmt.Errorf("TenantPurgeProgress: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) DeleteTenantCdrs(context.Context, *store.TenantDataJob, string, int64, time.Time) (int64, error) {
+	return 0, fmt.Errorf("DeleteTenantCdrs: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) PurgeTenantTable(context.Context, string, string, int) (int64, error) {
+	return 0, fmt.Errorf("PurgeTenantTable: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) PurgeTenantDataset(context.Context, string, store.TenantDataset, int) (int64, error) {
+	return 0, fmt.Errorf("PurgeTenantDataset: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) CountTenantRows(context.Context, string) (map[string]int64, error) {
+	return nil, fmt.Errorf("CountTenantRows: %w", store.ErrNotImplemented)
+}

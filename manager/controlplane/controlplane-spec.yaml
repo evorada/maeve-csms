@@ -97,13 +97,130 @@ paths:
         '409':
           description: |
             `immutable_field` when the slug or the org key differs from the stored one,
-            `conflict` when the slug, the org key or a hostname belongs to another tenant
+            `conflict` when the slug, the org key or a hostname belongs to another tenant,
+            `tenant_purged` when the tenant is being purged or is purged: such a tenant is
+            not provisioned again, and nothing of the document is stored
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '501':
           $ref: '#/components/responses/NotImplemented'
+    delete:
+      operationId: purgeTenant
+      summary: Ask for the purge of a cancelled tenant whose legal archive is complete
+      description: |
+        Makes a job that deletes the data of the org of the tenant, and answers at once
+        with the job: the data is deleted later, by a job of the manager. Read the job
+        (`GET /tenants/{orgId}/jobs/{jobId}`) until its status is `succeeded` or
+        `failed`. The events `cpms.tenant.purged` and `cpms.tenant.purge_failed` say the
+        same. **A purge cannot be undone.**
+
+        The order is: cancel the tenant (`POST /tenants/{orgId}:cancel`), write its legal
+        archive (`POST /tenants/{orgId}:archive`) and wait until that job has succeeded,
+        then ask for the purge. Before it asks, the platform should have handed the
+        tenant its export (`POST /tenants/{orgId}:export`) if it wants one: after the
+        purge nothing of the data is left to export.
+
+        A purge deletes every row of the org: its charge stations and everything that is
+        kept for them, its sessions with their meter values, its CDRs, tokens, tariffs,
+        locations, commands, files (with their content in the file store, exports
+        included), message log, status history, presence ledger and the rest, and
+        nothing of another org. Kept are: the row of the tenant, as a tombstone with its
+        org id, its place in the tree, its slug and its org key (its status is `purged`;
+        its parties, entitlements and config are cleared, and so are its hostnames unless
+        a charge station that was transferred to another org still connects through
+        them); its archive jobs and its purge jobs, which say where its legal archive is
+        and what was deleted; the domain events of the org that are not published yet;
+        and the legal archive itself, which the manager never touches. The sessions of
+        the org stay with the org: a session of the org on a charge station that is in
+        another org now is deleted, the charge station is not; a session of another org
+        on a charge station of the org is kept. The tenants below the tenant are not
+        touched.
+
+        From the moment the job starts, the charge stations of the org are refused: the
+        manager answers their lookup like one of a charge station that it does not know,
+        drops what they still send, makes no CDR for them, and the API and this control
+        plane answer the tenant like one that does not exist (only this call and
+        `GET /tenants/{orgId}/jobs/{jobId}` still answer). Until the job starts, the tenant
+        is cancelled as before and its charge stations keep charging. The job waits until
+        every instance of the manager refuses the org (about 6 minutes with the default
+        settings), then checks the legal archive once more; until its first delete it
+        goes back to `cancelled` when that check fails. Its first delete is the CDRs of
+        the org, compared in the same step with the number of CDRs of the archive.
+
+        The tenant must be `cancelled`, the last legal archive of the org that succeeded
+        must hold exactly the CDRs that the org has now and be retained beyond now, and
+        nothing of the org may be in progress. What is checked, in this order: the org id
+        (400); `mode` (400); whether the manager keeps jobs (501); whether it runs in
+        tenancy mode `multi` (409 `single_mode`: in mode `single` it cannot refuse the
+        charge stations of one org); the tenant (404); a purged tenant (200 with the job
+        that purged it); a purge in progress (202 with that job); a tenant that is
+        `purging` after a purge failed (202 with a new job, without the checks below:
+        the job checks again what it still needs); then each of the conflicts of the 409
+        below, in its order. The job itself checks all of them again when it starts.
+      parameters:
+        - name: mode
+          in: query
+          required: true
+          description: Must be `purge`
+          schema:
+            type: string
+            enum:
+              - purge
+      responses:
+        '200':
+          description: The tenant is purged already; the purge job that succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantDataJob'
+        '202':
+          description: The purge job; the one that is in progress when there is one
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantDataJob'
+        '400':
+          description: The org id is not a UUID, or `mode` is missing or not `purge`; `field` names which
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/TenantNotFound'
+        '409':
+          description: |
+            Nothing is queued and nothing is changed. In the order in which they are
+            checked: `single_mode`: the manager runs in tenancy mode `single`;
+            `tenant_not_cancelled`: the tenant is not cancelled; `archive_in_progress`:
+            an archive of the org is queued or running; `export_in_progress`: an export of
+            the org is queued or running; `archive_required`: no legal archive of the org
+            has succeeded; `archive_stale`: the last legal archive that succeeded does not
+            hold exactly the CDRs that the org has now (a CDR was made after it: ask for a
+            new archive), or it is not retained beyond now; `cdrs_pending`: a session of
+            the org has ended and waits for its CDR; `sessions_active`: a session of the
+            org has not ended and had activity in the last 24 hours (its start, a change,
+            a meter value); `foreign_references`: a row of another org refers to a row of
+            the org (a connector, an EVSE, a charge station, a location, a token group, a
+            token or a CDR of another org that names a tariff, a location, an EVSE, a
+            charge station, a token group or a CDR of the org; a file credential of a
+            charge station of another org to a file of the org refuses nothing: it is
+            deleted with the file)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The storage of the manager keeps no jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /tenants/{orgId}:suspend:
     parameters:
       - $ref: '#/components/parameters/OrgId'
@@ -114,7 +231,8 @@ paths:
         Sets the status of the tenant to `suspended`. Charge stations stay connected and
         charging goes on. Suspending a suspended tenant changes nothing. A cancelled tenant
         is not suspended: it stays `cancelled`, and the answer says so. Only
-        `POST /tenants/{orgId}:resume` takes a cancellation back.
+        `POST /tenants/{orgId}:resume` takes a cancellation back. A tenant that is being
+        purged or is purged is answered with 404 and not changed.
       responses:
         '200':
           description: The state of the tenant after the request
@@ -138,7 +256,12 @@ paths:
     post:
       operationId: resumeTenant
       summary: Resume a tenant
-      description: Sets the status of the tenant to `active`, whether it was suspended or cancelled. Resuming an active tenant changes nothing.
+      description: |
+        Sets the status of the tenant to `active`, whether it was suspended or cancelled.
+        Resuming an active tenant changes nothing. A cancelled tenant whose purge was
+        asked for and has not started yet is resumed, and its purge job then fails
+        (`tenant_not_cancelled`) without deleting anything. A tenant that is being purged
+        or is purged is answered with 404 and not changed: a purge is not taken back.
       responses:
         '200':
           description: The state of the tenant after the request
@@ -170,7 +293,9 @@ paths:
         answers the same. `POST /tenants/{orgId}:resume` makes the tenant active again.
 
         A cancelled tenant is what `POST /tenants/{orgId}:archive` asks for: the legal
-        archive is written for a tenant that is cancelled.
+        archive is written for a tenant that is cancelled, and `DELETE /tenants/{orgId}`
+        purges it after that. A tenant that is being purged or is purged is answered with
+        404 and not changed.
       responses:
         '200':
           description: The state of the tenant after the request
@@ -194,7 +319,10 @@ paths:
     get:
       operationId: getTenantEntitlements
       summary: Read the entitlements of a tenant
-      description: Returns the entitlement document that the manager stores for the tenant, so that the platform can see which version is applied.
+      description: |
+        Returns the entitlement document that the manager stores for the tenant, so that
+        the platform can see which version is applied. A tenant that is being purged or is
+        purged is answered with 404.
       parameters:
         - name: If-None-Match
           in: header
@@ -243,7 +371,8 @@ paths:
         ids and URNs, so that the platform can reconcile them with the usage facts. Only
         the resources whose own org is `orgId` count, never those of the orgs below it; a
         charge station that was transferred counts in its new org only. The org must be
-        the org of the token or, with the org scope `subtree`, a tenant below it.
+        the org of the token or, with the org scope `subtree`, a tenant below it. A tenant
+        that is being purged or is purged is answered with 404.
 
         The ids, which a page is ordered by (byte by byte), depend on the type:
         - `station`: the station key
@@ -332,7 +461,8 @@ paths:
         Returns what the org used on a UTC day, as the facts that billing counts: one row
         for each subject of the meter that counts on that day, with its quantity. Only
         the facts of the org itself are returned, never those of the orgs below it. A
-        tenant that is suspended or cancelled gets its facts like an active one.
+        tenant that is suspended or cancelled gets its facts like an active one; a tenant
+        that is being purged or is purged is answered with 404.
 
         The meter `cpms.active_connectors` has one row with the quantity 1 for each
         connector that was registered to the org on that day while its charge station was
@@ -423,8 +553,9 @@ paths:
         permission `cpms.message_log.read_sensitive`. A masked export cannot be read
         back as the data that it was made from.
 
-        A tenant of any status can be exported: active, suspended or cancelled. An org has
-        one export in progress at most: while one is queued or running, the same request
+        A tenant of any status can be exported: active, suspended or cancelled. A tenant
+        that is being purged or is purged is answered with 404. An org has one export in
+        progress at most: while one is queued or running, the same request
         answers with that job. After a job has ended, a request makes a new job.
       requestBody:
         required: false
@@ -491,7 +622,8 @@ paths:
         the same.
 
         Only a tenant with the status `cancelled` is archived: cancel it first
-        (`POST /tenants/{orgId}:cancel`). Charge stations of a cancelled tenant keep
+        (`POST /tenants/{orgId}:cancel`). A tenant that is being purged or is purged is
+        answered with 404. Charge stations of a cancelled tenant keep
         charging, so an archive holds what there was when it was written: ask again for a
         new one when CDRs were made after it.
 
@@ -610,6 +742,10 @@ paths:
         when it has succeeded, the key of its manifest in the bucket of the legal archive
         (`manifest_key`), with the SHA-256 and the size of the manifest. It never carries
         a URL.
+
+        The jobs of a tenant that is being purged or is purged are still answered: its
+        archive jobs and its purge jobs are kept. Its export jobs are deleted by the
+        purge.
       responses:
         '200':
           description: The job
@@ -756,8 +892,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '404':
           description: |
-            There is no such charge station in the org of the URN, or the action is not
-            `transfer`
+            There is no such charge station in the org of the URN (also when that org is
+            a tenant that is being purged or is purged), or the action is not `transfer`
           content:
             application/json:
               schema:
@@ -769,8 +905,8 @@ paths:
               transfers it all the same: the running session keeps the old org)
             - `location_shared`: `move_location` is `always`, and other charge stations or
               their EVSEs are at the location of the station
-            - `target_not_active`: `to_org_id` is not a tenant, or the tenant is suspended
-              or cancelled
+            - `target_not_active`: `to_org_id` is not a tenant, or the tenant is
+              suspended, cancelled, being purged or purged
             - `entitlement_exceeded`: the connectors of the station would take the target
               beyond its `cpms.connectors.max`
             - `invalid_state`: the station is decommissioned, or an approval of the
@@ -983,6 +1119,12 @@ components:
             - active
             - suspended
             - cancelled
+            - purging
+            - purged
+          description: |
+            `purging` while the data of the tenant is being deleted, `purged` when it is
+            deleted. The calls that answer with this state answer a tenant with one of these
+            two statuses with an error instead.
         entitlements_version:
           type: integer
           format: int64
@@ -1452,7 +1594,7 @@ components:
             - export
             - archive
             - purge
-          description: What the job does. `export` and `archive` jobs are made today.
+          description: What the job does
         status:
           type: string
           enum:
@@ -1485,7 +1627,12 @@ components:
             format: int64
           description: |
             The number of rows per dataset, when the job has succeeded. Of an archive:
-            `cdrs`, `sessions` and `tariff_versions`.
+            `cdrs`, `sessions` and `tariff_versions`. Of a purge: the rows that were
+            deleted per dataset, and per table for a table that is no dataset, with
+            `cdrs` for the CDRs, `legacy_sessions` for the sessions without an org of
+            their own that went with the CDRs that named them, and `file_objects` for the
+            files whose content was deleted from the file store. A purge that failed
+            carries what it deleted until then.
         sha256:
           type: string
           description: |

@@ -27,6 +27,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/thoughtworks/maeve-csms/manager/transport/nats/natstest"
@@ -114,14 +115,14 @@ func TestBackgroundJobs(t *testing.T) {
 		}
 	})
 
-	// an export is a file of the file store and an archive is written to the legal
-	// archive: with neither there is nothing that the job could write
+	// a purge needs neither the file store nor the legal archive: the job is there
+	// without them, for the purges
 	t.Run("the jobs of the tenants without a file store and without a legal archive", func(t *testing.T) {
 		withoutFiles := *settings
 		var err error
 		withoutFiles.TenantData, err = tenantdata.NewService(engine, nil, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry"},
+		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry", tenantdata.JobName},
 			jobNames(backgroundJobs(&withoutFiles)))
 	})
 
@@ -386,4 +387,92 @@ func TestClosePresenceWritesTheSightingsThatAreStillBuffered(t *testing.T) {
 
 func TestClosePresenceWithoutATracker(t *testing.T) {
 	assert.NotPanics(t, func() { closePresence(nil, time.Second) })
+}
+
+// recordingHandler notes the charge stations whose messages it got.
+type recordingHandler struct {
+	stations []string
+}
+
+func (h *recordingHandler) Handle(_ context.Context, chargeStationId string, _ *transport.Message) {
+	h.stations = append(h.stations, chargeStationId)
+}
+
+// The gate stands before everything that handles or records what the charge stations
+// send: the messages of both versions of OCPP, the connectivity tracker and the
+// connection events of the gateways.
+func TestStationHandlersDropWhatTheStationsOfAPurgingTenantSend(t *testing.T) {
+	ctx := context.Background()
+	const (
+		orgA = "0193b2c4-0000-7000-8000-0000000000a1"
+		orgB = "0193b2c4-0000-7000-8000-0000000000b2"
+	)
+	engine := inmemory.NewStore(clock.RealClock{})
+	for _, tenant := range []*store.Tenant{
+		{OrgId: orgA, Path: store.OrgPathLabel(orgA), Slug: "tenant-a", OrgKey: "aaaa"},
+		{OrgId: orgB, Path: store.OrgPathLabel(orgB), Slug: "tenant-b", OrgKey: "bbbb"},
+	} {
+		require.NoError(t, engine.PutTenant(ctx, tenant))
+	}
+	require.NoError(t, engine.SetChargeStationAuth(ctx, "aaaa.CP001", &store.ChargeStationAuth{OrgId: orgA}))
+	require.NoError(t, engine.SetChargeStationAuth(ctx, "bbbb.CP001", &store.ChargeStationAuth{OrgId: orgB}))
+	resolver := &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine, DefaultOrgId: store.LegacyOrgId}
+	v16, v201 := &recordingHandler{}, &recordingHandler{}
+	settings := &config.Config{
+		TenantResolver: resolver,
+		Ocpp16Handler:  v16,
+		Ocpp201Handler: v201,
+		Connectivity:   &connectivity.Tracker{Store: engine, Tx: engine, Events: events.NopEmitter{}},
+	}
+	ocpp16, ocpp201, connectionEvents := stationHandlers(settings)
+	require.NotNil(t, connectionEvents)
+
+	send := func() {
+		v16.stations, v201.stations = nil, nil
+		for _, station := range []string{"aaaa.CP001", "aaaa.NEW", "bbbb.CP001"} {
+			message := &transport.Message{MessageType: transport.MessageTypeCall, Action: "Heartbeat", MessageId: "1"}
+			ocpp16.Handle(ctx, station, message)
+			ocpp201.Handle(ctx, station, message)
+			connectionEvents.HandleConnectionEvent(ctx, &transport.ConnectionEvent{
+				Type: transport.ConnectionEventConnected, StationKey: station, ConnectionId: "c-" + station, GatewayId: "gw-1", At: time.Now().UTC(),
+			})
+		}
+	}
+
+	// a cancelled tenant is served
+	_, err := engine.SetTenantStatus(ctx, orgA, store.TenantStatusCancelled)
+	require.NoError(t, err)
+	send()
+	assert.Equal(t, []string{"aaaa.CP001", "aaaa.NEW", "bbbb.CP001"}, v16.stations)
+	assert.Equal(t, []string{"aaaa.CP001", "aaaa.NEW", "bbbb.CP001"}, v201.stations)
+
+	// a purging one is not: nothing of its stations is handled or written
+	require.NoError(t, engine.BeginTenantPurge(ctx, orgA))
+	resolver.Invalidate(orgA)
+	for _, table := range []string{"charge_station_runtime"} {
+		_, err := engine.PurgeTenantTable(ctx, orgA, table, store.TenantPurgeBatchSize)
+		require.NoError(t, err)
+	}
+	beforeA, err := engine.CountTenantRows(ctx, orgA)
+	require.NoError(t, err)
+	beforeB, err := engine.CountTenantRows(ctx, orgB)
+	require.NoError(t, err)
+	send()
+	assert.Equal(t, []string{"bbbb.CP001"}, v16.stations)
+	assert.Equal(t, []string{"bbbb.CP001"}, v201.stations)
+	afterA, err := engine.CountTenantRows(ctx, orgA)
+	require.NoError(t, err)
+	assert.Equal(t, beforeA, afterA)
+	afterB, err := engine.CountTenantRows(ctx, orgB)
+	require.NoError(t, err)
+	assert.Equal(t, beforeB, afterB, "the connection of B was recorded before, and is recorded again")
+
+	t.Run("without a connectivity tracker there are no connection events to gate", func(t *testing.T) {
+		settings.Connectivity = nil
+		ocpp16, _, connectionEvents := stationHandlers(settings)
+		assert.Nil(t, connectionEvents)
+		v16.stations = nil
+		ocpp16.Handle(ctx, "aaaa.CP001", &transport.Message{MessageType: transport.MessageTypeCall, Action: "Heartbeat", MessageId: "1"})
+		assert.Empty(t, v16.stations)
+	})
 }

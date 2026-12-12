@@ -87,8 +87,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Service asks for and runs the jobs on the data of the tenants: the export and the legal
-// archive. Make it with NewService.
+// Service asks for and runs the jobs on the data of the tenants: the export, the legal
+// archive and the purge. Make it with NewService.
 type Service struct {
 	Jobs    store.TenantDataJobStore
 	Data    store.TenantDataStore
@@ -114,6 +114,18 @@ type Service struct {
 	HeartbeatInterval time.Duration
 	StaleAfter        time.Duration
 	MaxAttempts       int
+
+	// Invalidate makes this instance of the manager forget what it remembers of a tenant,
+	// so that it sees at once that the tenant is purging; nil when nothing remembers. The
+	// other instances see it when the cache of their tenant resolver has run out.
+	Invalidate func(orgId string)
+	// PurgeWait is how long a purge waits after it made the tenant purging before it
+	// deletes anything: longer than the caches of the org of a charge station of every
+	// instance (the TTL of the tenant resolver, then that of the org cache of what
+	// records about the stations, and PurgeRefuseMargin). DefaultPurgeWait when 0.
+	PurgeWait time.Duration
+	// Sleep waits for d or until ctx ends; nil waits on the clock of the machine.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // NewService returns the service. files is nil when the manager has no file store:
@@ -193,6 +205,20 @@ func (s *Service) tenant(ctx context.Context, orgId string) (string, error) {
 	return id, err
 }
 
+// servedTenant returns the canonical id of the org and the tenant that it is, for what
+// is done for a tenant that still has its data. A tenant that is purging or purged is no
+// such tenant: ErrTenantNotFound, as for an org that is not a tenant.
+func (s *Service) servedTenant(ctx context.Context, orgId string) (string, *store.Tenant, error) {
+	id, tenant, err := s.lookupTenant(ctx, orgId)
+	if err != nil {
+		return "", nil, err
+	}
+	if tenant.Status.Purged() {
+		return "", nil, fmt.Errorf("%w: %s is %s", ErrTenantNotFound, id, tenant.Status)
+	}
+	return id, tenant, nil
+}
+
 // lookupTenant returns the canonical id of the org and the tenant that it is.
 func (s *Service) lookupTenant(ctx context.Context, orgId string) (string, *store.Tenant, error) {
 	id, err := uuid.Parse(orgId)
@@ -212,7 +238,8 @@ func (s *Service) lookupTenant(ctx context.Context, orgId string) (string, *stor
 // RequestExport asks for an export of the data of the org and returns its job, which a
 // later run of the job writes. requestedBy is the subject of who asks.
 //
-// The tenant may have any status. While an export of the org is queued or running, a
+// The tenant may have any status but purging and purged, which are ErrTenantNotFound: its
+// data is being deleted or is gone. While an export of the org is queued or running, a
 // second request gets that job; when it asks for the other choice of masking, it is
 // refused with ErrExportInProgress. After a job has ended, a request makes a new one.
 //
@@ -225,7 +252,7 @@ func (s *Service) RequestExport(ctx context.Context, orgId, requestedBy string, 
 	if s.Files == nil {
 		return nil, ErrNotConfigured
 	}
-	org, err := s.tenant(ctx, orgId)
+	org, _, err := s.servedTenant(ctx, orgId)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +282,8 @@ func (s *Service) RequestExport(ctx context.Context, orgId, requestedBy string, 
 }
 
 // GetJob returns a job of the org. An org that is not a tenant is ErrTenantNotFound, a
-// job that the org does not have store.ErrNotFound.
+// job that the org does not have store.ErrNotFound. The jobs of a tenant that is purging
+// or purged are still answered: its archive jobs and its purge jobs are kept.
 func (s *Service) GetJob(ctx context.Context, orgId, jobId string) (*store.TenantDataJob, error) {
 	org, err := s.tenant(ctx, orgId)
 	if err != nil {
@@ -345,10 +373,12 @@ var (
 	abandonedErrors = map[store.TenantDataJobKind]string{
 		store.TenantDataJobExport:  errAbandoned,
 		store.TenantDataJobArchive: errArchiveAbandoned,
+		store.TenantDataJobPurge:   errPurgeAbandoned,
 	}
 	jobLogNames = map[store.TenantDataJobKind]string{
 		store.TenantDataJobExport:  "tenant export",
 		store.TenantDataJobArchive: "tenant archive",
+		store.TenantDataJobPurge:   "tenant purge",
 	}
 )
 
@@ -359,7 +389,9 @@ var (
 // Only the kinds of job that can run now are claimed: an export needs the file store, a
 // legal archive the object store of the legal archive. Without them, and while they are
 // not ready, their jobs stay queued and a later run takes them; the one does not wait for
-// the other. A running job whose runner is gone (its heartbeat is old) is claimed again
+// the other. A purge needs neither and is claimed also when the manager has no file
+// store and no legal archive; only while a file store is configured and not ready yet do
+// the purges stay queued, because a purge deletes the files of its tenant through it. A running job whose runner is gone (its heartbeat is old) is claimed again
 // and starts from the beginning, with a new file; one that was claimed as often as a job
 // may be ends failed.
 func (s *Service) RunOnce(ctx context.Context) (bool, error) {
@@ -369,11 +401,16 @@ func (s *Service) RunOnce(ctx context.Context) (bool, error) {
 		archive files.ArchiveStore
 	)
 	// not ready yet: nothing is failed, the next run tries again
+	purges := s.Files == nil
 	if s.Files != nil {
 		if ready, err := s.Files.Service(); err == nil {
 			service = ready
 			kinds = append(kinds, store.TenantDataJobExport)
+			purges = true
 		}
+	}
+	if purges {
+		kinds = append(kinds, store.TenantDataJobPurge)
 	}
 	if s.Archive != nil {
 		if ready, err := s.Archive.Store(); err == nil {
@@ -425,13 +462,16 @@ func (s *Service) RunOnce(ctx context.Context) (bool, error) {
 		return true, s.runExport(ctx, service, job)
 	case store.TenantDataJobArchive:
 		return true, s.runArchive(ctx, archive, job)
+	case store.TenantDataJobPurge:
+		// the purge gets the file service and not the object store of the legal archive
+		return true, s.runPurge(ctx, service, job)
 	}
 	// the store gives only the kinds that were asked for
 	return true, fmt.Errorf("tenant data jobs: the job %s has the kind %q that was not claimed", job.Id, job.Kind)
 }
 
-// failedEvent is the event of a job that ended failed: tenant.export_failed or
-// tenant.archive_failed, with the fixed words of why.
+// failedEvent is the event of a job that ended failed: tenant.export_failed,
+// tenant.archive_failed or tenant.purge_failed, with the fixed words of why.
 func failedEvent(job *store.TenantDataJob, reason string) events.Event {
 	event := events.Event{
 		Type:         events.TypeTenantExportFailed,
@@ -441,9 +481,13 @@ func failedEvent(job *store.TenantDataJob, reason string) events.Event {
 		Actor:        job.RequestedBy,
 		Data:         events.TenantExportFailedData{JobId: job.Id, OrgId: job.OrgId, Error: reason},
 	}
-	if job.Kind == store.TenantDataJobArchive {
+	switch job.Kind {
+	case store.TenantDataJobArchive:
 		event.Type = events.TypeTenantArchiveFailed
 		event.Data = events.TenantArchiveFailedData{JobId: job.Id, OrgId: job.OrgId, Error: reason}
+	case store.TenantDataJobPurge:
+		event.Type = events.TypeTenantPurgeFailed
+		event.Data = events.TenantPurgeFailedData{JobId: job.Id, OrgId: job.OrgId, Error: reason}
 	}
 	return event
 }

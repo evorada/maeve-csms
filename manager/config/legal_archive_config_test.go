@@ -18,6 +18,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/files/filestest"
+	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/pki/pkitest"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
@@ -101,6 +102,12 @@ func TestLegalArchiveDefaults(t *testing.T) {
 		assert.Nil(t, settings.LegalArchive)
 		require.NotNil(t, settings.TenantData)
 		assert.Nil(t, settings.TenantData.Archive)
+		// a purge makes this instance forget the tenant, and waits until the caches of the
+		// org of a charge station of every instance have run out
+		assert.NotNil(t, settings.TenantData.Invalidate)
+		assert.Equal(t, settings.TenantResolver.CacheLifetime()+msglog.DefaultOrgCacheTTL+tenantdata.PurgeRefuseMargin,
+			settings.TenantData.PurgeWait)
+		assert.Equal(t, tenantdata.DefaultPurgeWait, settings.TenantData.PurgeWait)
 
 		cancelledTenant(t, settings)
 		_, err = settings.TenantData.RequestArchive(ctx, filesTestOrg, "svc:provisioner", "", "")

@@ -4,6 +4,7 @@ package ocpp16_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -268,7 +269,9 @@ func TestAuthorizeReturnsOrgResolverError(t *testing.T) {
 }
 
 // The status of a tenant only stops what is created or changed through the API: the
-// charge stations of a suspended tenant authorize and charge like any other.
+// charge stations of a suspended tenant authorize and charge like any other. So do those
+// of a tenant whose legal archive is written and whose purge is asked for: only the
+// purge itself, when it starts, refuses them.
 func TestStationOfASuspendedTenantStillAuthorizesAndCharges(t *testing.T) {
 	const orgA = "0193b2c4-0000-7000-8000-0000000000a1"
 	ctx := context.Background()
@@ -287,9 +290,26 @@ func TestStationOfASuspendedTenantStillAuthorizesAndCharges(t *testing.T) {
 	stations := []string{"aaaa.cs001", "aaaa.cs002"}
 	require.NoError(t, engine.SetChargeStationAuth(ctx, stations[0], &store.ChargeStationAuth{OrgId: orgA}))
 	resolver := &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine}
+	gate := tenancy.NewStationGate(resolver)
 	idTag := "MYRFIDCARD"
 
-	for _, status := range []store.TenantStatus{store.TenantStatusSuspended, store.TenantStatusCancelled} {
+	// a legal archive that succeeded, and a purge that is queued
+	_, _, err = engine.CreateTenantDataJob(ctx, &store.TenantDataJob{
+		OrgId: orgA, Kind: store.TenantDataJobArchive, RequestedBy: "svc:provisioner", CreatedAt: now,
+		Params: json.RawMessage(`{"retain_until":"2036-01-01T00:00:00Z"}`),
+	})
+	require.NoError(t, err)
+	archive, err := engine.ClaimTenantDataJob(ctx, []store.TenantDataJobKind{store.TenantDataJobArchive}, now, time.Minute, 3)
+	require.NoError(t, err)
+	completed := store.TenantDataTimestamp(now)
+	archive.Status, archive.CompletedAt, archive.Counts = store.TenantDataJobSucceeded, &completed, map[string]int64{"cdrs": 0}
+	require.NoError(t, engine.FinishTenantDataJob(ctx, archive))
+	_, _, err = engine.CreateTenantDataJob(ctx, &store.TenantDataJob{
+		OrgId: orgA, Kind: store.TenantDataJobPurge, RequestedBy: "svc:provisioner", CreatedAt: now,
+	})
+	require.NoError(t, err)
+
+	for _, status := range []store.TenantStatus{store.TenantStatusActive, store.TenantStatusSuspended, store.TenantStatusCancelled} {
 		found, err := engine.SetTenantStatus(ctx, orgA, status)
 		require.NoError(t, err)
 		require.True(t, found)
@@ -297,6 +317,10 @@ func TestStationOfASuspendedTenantStillAuthorizesAndCharges(t *testing.T) {
 
 		for _, chargeStationId := range stations {
 			name := string(status) + " " + chargeStationId
+
+			refused, err := gate.Refused(ctx, chargeStationId)
+			require.NoError(t, err, name)
+			assert.False(t, refused, name)
 
 			resp, err := handlers.AuthorizeHandler{TokenStore: engine, OrgResolver: resolver, Clock: clk}.
 				HandleCall(ctx, chargeStationId, &types.AuthorizeJson{IdTag: idTag})
