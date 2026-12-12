@@ -847,9 +847,6 @@ var refusedForSuspendedTenant = []string{
 	"DELETE /token-groups/{groupId}/members/{tokenUid}",
 	"POST /token",
 	"DELETE /token/{tokenUid}",
-	"POST /trust-anchors",
-	"DELETE /trust-anchors/{anchorId}",
-	"POST /cs/{csId}/issued-certificates/{serialNumber}/revoke",
 	"PUT /cs/{csId}/ocpp16-security-extension",
 }
 
@@ -919,13 +916,12 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 	bodies["PATCH /tariffs/{tariffId}"] = `{"name":"Renamed"}`
 	bodies["POST /token-groups"] = `{"name":"Fleet"}`
 	bodies["PUT /token-groups/{groupId}"] = `{"name":"Renamed"}`
-	// a trust anchor that A uploaded, and the certificate of another CA of A
+	// a trust anchor that A uploaded: the operations of the station PKI are not refused
+	// (TestTrustAnchorsOfASuspendedTenant, TestRevokeIssuedCertificate), and the spy
+	// that stands in for them here must leave it alone
 	anchor, err := pki.NewUploadedTrustAnchor("", orgA, "Site CA", m.siteCA(t, "Site CA").Pem)
 	require.NoError(t, err)
 	require.NoError(t, m.engine.AddTrustAnchor(ctx, anchor))
-	assetPaths["DELETE /trust-anchors/{anchorId}"] = "/trust-anchors/" + anchor.Id
-	bodies["POST /trust-anchors"] = uploadBody(t, m.siteCA(t, "Depot CA").Pem, "", "")
-	bodies["POST /cs/{csId}/issued-certificates/{serialNumber}/revoke"] = revokeBody("keyCompromise")
 
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
