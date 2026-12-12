@@ -116,6 +116,11 @@ type TenantStore interface {
 	// itself is not provisioned here (for example a partner org without cpms), because
 	// labels are globally unique.
 	ListSubtreeOrgIds(ctx context.Context, orgId string) ([]string, error)
-	// SetTenantStatus returns (false, nil) if the tenant does not exist.
+	// SetTenantStatus sets the status of the tenant and returns (false, nil) if the tenant
+	// does not exist. A cancelled tenant is not suspended: asked to be, it stays cancelled
+	// and the call returns (true, nil); only setting it active takes a cancellation back.
+	// The store decides that and writes in one step, so that a suspension that comes
+	// together with a cancellation never undoes it. A call that leaves the status as it
+	// is leaves UpdatedAt too.
 	SetTenantStatus(ctx context.Context, orgId string, status TenantStatus) (bool, error)
 }

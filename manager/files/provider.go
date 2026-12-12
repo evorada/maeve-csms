@@ -25,6 +25,97 @@ const (
 	DefaultProviderRetryMax   = time.Minute
 )
 
+// deferred hands out a value that is made when the manager starts or, when it could not be
+// made then, later. It is what Provider and ArchiveProvider have in common: get answers
+// with an error until the value is made, and Run tries again until it is. Whoever needs
+// the value asks for it each time and does not keep it, because it can come later. It is
+// safe for concurrent use.
+type deferred[T any] struct {
+	// RetryPause and RetryMax are the first and the longest pause between two tries of
+	// Run. Set them before Run is called.
+	RetryPause time.Duration
+	RetryMax   time.Duration
+
+	// what names the value in the log, and notReady is the error of get while it is not
+	// made
+	what     string
+	notReady error
+	// build makes the value, and says whether it made one
+	build func(ctx context.Context) (T, bool, error)
+
+	mu    sync.RWMutex
+	value T
+	made  bool
+	// cause is why the last try made no value
+	cause error
+}
+
+// get returns the value. While it is not made the error wraps notReady and the reason of
+// the last try.
+func (d *deferred[T]) get() (T, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !d.made {
+		var none T
+		return none, fmt.Errorf("%w: %w", d.notReady, d.cause)
+	}
+	return d.value, nil
+}
+
+// Ready reports whether what the provider hands out is made.
+func (d *deferred[T]) Ready() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.made
+}
+
+// Run tries to make what the provider hands out until it is made or ctx ends: first after
+// RetryPause, then after twice the pause of the try before, RetryMax at most. Each try
+// that fails is logged. It returns at once when it is there already. Every replica of the
+// manager runs it for itself: each one reads the secrets on its own.
+func (d *deferred[T]) Run(ctx context.Context) {
+	if d.Ready() {
+		return
+	}
+	pause := d.RetryPause
+	if pause <= 0 {
+		pause = DefaultProviderRetryPause
+	}
+	longest := max(d.RetryMax, pause)
+	for {
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		value, made, err := d.build(ctx)
+		if err == nil && !made {
+			err = fmt.Errorf("no %s was made", d.what)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			pause = min(2*pause, longest)
+			d.mu.Lock()
+			d.cause = err
+			d.mu.Unlock()
+			slog.Error("the "+d.what+" is still off: it could not be made, and the manager tries again",
+				"retry_in", pause.String(), "err", err)
+			continue
+		}
+		d.mu.Lock()
+		d.value, d.made = value, true
+		d.cause = nil
+		d.mu.Unlock()
+		slog.Info("the " + d.what + " is on: it could be made now")
+		return
+	}
+}
+
 // Provider hands out the file service. The service is there from the start when it could
 // be made while the manager started. When it could not be made because Vault did not give
 // a secret, the manager starts without it, so that the charge stations are served:
@@ -33,17 +124,16 @@ const (
 //
 // Make one with NewProvider or NewDeferredProvider. It is safe for concurrent use.
 type Provider struct {
-	// RetryPause and RetryMax are the first and the longest pause between two tries of
-	// Run. Set them before Run is called.
-	RetryPause time.Duration
-	RetryMax   time.Duration
+	deferred[*Service]
+}
 
-	build func(ctx context.Context) (*Service, error)
-
-	mu      sync.RWMutex
-	service *Service
-	// cause is why the last try made no service
-	cause error
+func newProvider() *Provider {
+	return &Provider{deferred[*Service]{
+		RetryPause: DefaultProviderRetryPause,
+		RetryMax:   DefaultProviderRetryMax,
+		what:       "file service",
+		notReady:   ErrNotReady,
+	}}
 }
 
 // NewProvider returns the provider of a file service that is made.
@@ -51,7 +141,9 @@ func NewProvider(service *Service) (*Provider, error) {
 	if service == nil {
 		return nil, errors.New("files: no file service")
 	}
-	return &Provider{RetryPause: DefaultProviderRetryPause, RetryMax: DefaultProviderRetryMax, service: service}, nil
+	p := newProvider()
+	p.value, p.made = service, true
+	return p, nil
 }
 
 // NewDeferredProvider returns the provider of a file service that could not be made yet:
@@ -64,7 +156,13 @@ func NewDeferredProvider(build func(ctx context.Context) (*Service, error), caus
 	case cause == nil:
 		return nil, errors.New("files: no reason why the file service is not made")
 	}
-	return &Provider{RetryPause: DefaultProviderRetryPause, RetryMax: DefaultProviderRetryMax, build: build, cause: cause}, nil
+	p := newProvider()
+	p.build = func(ctx context.Context) (*Service, bool, error) {
+		service, err := build(ctx)
+		return service, service != nil, err
+	}
+	p.cause = cause
+	return p, nil
 }
 
 // Service returns the file service. While it is not made the error wraps ErrNotReady and
@@ -72,66 +170,7 @@ func NewDeferredProvider(build func(ctx context.Context) (*Service, error), caus
 // value of a secret. A caller that answers a request says that the file service is not
 // available now and keeps the reason for the log.
 func (p *Provider) Service() (*Service, error) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.service == nil {
-		return nil, fmt.Errorf("%w: %w", ErrNotReady, p.cause)
-	}
-	return p.service, nil
-}
-
-// Ready reports whether the file service is made.
-func (p *Provider) Ready() bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.service != nil
-}
-
-// Run tries to make the file service until it is made or ctx ends: first after
-// RetryPause, then after twice the pause of the try before, RetryMax at most. Each try
-// that fails is logged. It returns at once when the service is there already. Every
-// replica of the manager runs it for itself: each one reads the secrets on its own.
-func (p *Provider) Run(ctx context.Context) {
-	if p.Ready() {
-		return
-	}
-	pause := p.RetryPause
-	if pause <= 0 {
-		pause = DefaultProviderRetryPause
-	}
-	longest := max(p.RetryMax, pause)
-	for {
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-
-		service, err := p.build(ctx)
-		if err == nil && service == nil {
-			err = errors.New("no file service was made")
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			pause = min(2*pause, longest)
-			p.mu.Lock()
-			p.cause = err
-			p.mu.Unlock()
-			slog.Error("the file service is still off: it could not be made, and the manager tries again",
-				"retry_in", pause.String(), "err", err)
-			continue
-		}
-		p.mu.Lock()
-		p.service = service
-		p.cause = nil
-		p.mu.Unlock()
-		slog.Info("the file service is on: it could be made now")
-		return
-	}
+	return p.get()
 }
 
 // Job returns the job that runs Service.EnforceRetention every RetentionJobInterval. A run

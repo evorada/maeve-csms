@@ -16,7 +16,8 @@ import (
 )
 
 // TenantDataConfig configures the exports of the data of a tenant that the control plane
-// asks for. An export is a file of the file store: without [files] there are none.
+// asks for. An export is a file of the file store: without [files] there are none. The
+// legal archive of a tenant has a section of its own ([legal_archive]).
 type TenantDataConfig struct {
 	// ExportURLTTL is how long the URL to an export works.
 	ExportURLTTL string `mapstructure:"export_url_ttl" toml:"export_url_ttl"`
@@ -50,17 +51,28 @@ func parseTenantDataConfig(cfg *TenantDataConfig) (tenantDataSettings, error) {
 	return parsed, nil
 }
 
-// getTenantDataService creates what asks for and writes the exports of the data of the
-// tenants. It is nil with Firestore storage, which keeps no jobs. provider is nil when
-// [files] is not enabled: the service refuses every export then, and its job has nothing
-// to do.
-func getTenantDataService(settings tenantDataSettings, storageType string, engine store.Engine, provider *files.Provider, emitter events.Emitter) (*tenantdata.Service, error) {
+// getTenantDataService creates what asks for and writes the exports and the legal
+// archives of the data of the tenants. It is nil with Firestore storage, which keeps no
+// jobs. provider is nil when [files] is not enabled: the service refuses every export
+// then. archive is nil when [legal_archive] is not enabled: the service refuses every
+// archive then. With neither, its job has nothing to do.
+func getTenantDataService(settings tenantDataSettings, legalArchive legalArchiveSettings, storageType string, engine store.Engine,
+	provider *files.Provider, archive *files.ArchiveProvider, emitter events.Emitter) (*tenantdata.Service, error) {
 	if storageType == "firestore" {
-		slog.Warn("the data of a tenant cannot be exported: the firestore storage keeps no jobs for it")
+		slog.Warn("the data of a tenant cannot be exported or archived: the firestore storage keeps no jobs for it")
 		return nil, nil
 	}
 	if emitter == nil {
 		emitter = events.NopEmitter{}
 	}
-	return tenantdata.NewService(engine, provider, emitter, clock.RealClock{}, tenantdata.Config{ExportURLTTL: settings.exportURLTTL})
+	service, err := tenantdata.NewService(engine, provider, emitter, clock.RealClock{}, tenantdata.Config{
+		ExportURLTTL:     settings.exportURLTTL,
+		ArchivePrefix:    legalArchive.prefix,
+		ArchiveRetention: legalArchive.defaultRetention,
+	})
+	if err != nil {
+		return nil, err
+	}
+	service.Archive = archive
+	return service, nil
 }

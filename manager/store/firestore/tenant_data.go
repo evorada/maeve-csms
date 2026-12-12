@@ -12,7 +12,7 @@ import (
 )
 
 // The Firestore backend keeps no jobs on the data of a tenant and exports nothing: the
-// export of a tenant cannot be used on it.
+// export and the legal archive of a tenant cannot be used on it.
 
 func (s *Store) CreateTenantDataJob(context.Context, *store.TenantDataJob) (*store.TenantDataJob, bool, error) {
 	return nil, false, fmt.Errorf("CreateTenantDataJob: %w", store.ErrNotImplemented)
@@ -44,4 +44,8 @@ func (s *Store) FailStaleTenantDataJobs(context.Context, []store.TenantDataJobKi
 
 func (s *Store) ExportTenantDataset(context.Context, string, store.TenantDataset, func(json.RawMessage) error) (int64, error) {
 	return 0, fmt.Errorf("ExportTenantDataset: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) ReadTenantArchive(context.Context, string, func(store.TenantArchiveSnapshot) error) error {
+	return fmt.Errorf("ReadTenantArchive: %w", store.ErrNotImplemented)
 }

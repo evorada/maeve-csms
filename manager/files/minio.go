@@ -5,7 +5,9 @@ package files
 import (
 	"bytes"
 	"context"
+	"crypto/md5" // #nosec G501 -- for the Content-MD5 of S3, see partChecksum
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -145,6 +147,14 @@ func (m *MinioObjectStore) CheckBucket(ctx context.Context) error {
 	case err == nil:
 		return fmt.Errorf("object store: %w: %q at %s (the manager never creates a bucket)", ErrBucketNotFound, m.bucket, m.endpoint)
 	}
+	return m.checkFailure(err)
+}
+
+// checkFailure is the error of a question about the bucket that the object store did not
+// answer with what was asked for: ErrObjectStoreUnreachable when it did not answer or
+// cannot serve now, and an error that is neither that nor ErrBucketNotFound when it
+// refused the request.
+func (m *MinioObjectStore) checkFailure(err error) error {
 	response := minio.ToErrorResponse(err)
 	switch {
 	case response.StatusCode == 0:
@@ -196,9 +206,30 @@ const writeMetadata = "Write"
 // after the context of the write itself is over.
 const confirmTimeout = 10 * time.Second
 
-// marked returns the options of an object that carries the mark of its writer.
-func marked(contentType, mark string) minio.PutObjectOptions {
-	return minio.PutObjectOptions{ContentType: contentType, UserMetadata: map[string]string{writeMetadata: mark}}
+// marked returns the options of an object that carries the mark of its writer. With
+// retainUntil the object is written with an object lock: the retention mode GOVERNANCE
+// until that time. Nothing in this package ever sends another mode, and nothing shortens
+// or lifts a retention.
+func marked(contentType, mark string, retainUntil *time.Time) minio.PutObjectOptions {
+	opts := minio.PutObjectOptions{ContentType: contentType, UserMetadata: map[string]string{writeMetadata: mark}}
+	if retainUntil != nil {
+		opts.Mode = minio.Governance
+		opts.RetainUntilDate = retainUntil.UTC()
+		// an object store asks for the MD5 of what a request with an object lock carries
+		opts.SendContentMd5 = true
+	}
+	return opts
+}
+
+// partChecksum returns the options of one part of an upload. A part of an object that is
+// written with an object lock carries its MD5, which the object store asks for.
+func partChecksum(part []byte, retained bool) minio.PutObjectPartOptions {
+	if !retained {
+		return minio.PutObjectPartOptions{}
+	}
+	// #nosec G401 -- Content-MD5 is the checksum of the transfer that S3 asks for with an object lock; it protects nothing
+	sum := md5.Sum(part)
+	return minio.PutObjectPartOptions{Md5Base64: base64.StdEncoding.EncodeToString(sum[:])}
 }
 
 // onlyIfNew returns the options of a write that must not replace an object.
@@ -253,7 +284,16 @@ func uploadedInfo(key, contentType string, size int64, uploaded minio.UploadInfo
 // serve. A write that ends with an error may therefore have arrived all the same: Put then
 // asks the object store whether the object of the key carries the mark of this call, and
 // returns it as written when it does (see wrote).
-func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (info ObjectInfo, err error) {
+func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (ObjectInfo, error) {
+	return m.put(ctx, key, r, size, contentType, nil)
+}
+
+// put is Put, and with retainUntil the write of an object with an object lock (see
+// marked): the single request, or the request that starts the upload in parts, carries the
+// retention, so that the object has it from the moment it appears. Everything else is the
+// same: the object is written once, a write whose answer got lost is known by its mark,
+// and an upload that fails is aborted, which removes its parts and never an object.
+func (m *MinioObjectStore) put(ctx context.Context, key string, r io.Reader, size int64, contentType string, retainUntil *time.Time) (info ObjectInfo, err error) {
 	if key == "" {
 		return ObjectInfo{}, errors.New("put object: no key")
 	}
@@ -275,7 +315,7 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 		if size >= 0 && int64(n) != size {
 			return ObjectInfo{}, mismatch(strconv.Itoa(n))
 		}
-		return m.putOnce(ctx, key, buf[:n], contentType, rand.Text())
+		return m.putOnce(ctx, key, buf[:n], contentType, rand.Text(), retainUntil)
 	}
 	if readErr != nil {
 		return ObjectInfo{}, fmt.Errorf("put object %s: %w", key, readErr)
@@ -285,7 +325,7 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 	}
 
 	mark := rand.Text()
-	uploadId, err := m.data.NewMultipartUpload(ctx, m.bucket, key, marked(contentType, mark))
+	uploadId, err := m.data.NewMultipartUpload(ctx, m.bucket, key, marked(contentType, mark, retainUntil))
 	if err != nil {
 		return ObjectInfo{}, m.failure("put object", key, err)
 	}
@@ -305,7 +345,7 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 		if number > maxStreamParts {
 			return ObjectInfo{}, fmt.Errorf("put object %s: %w: more than %d parts", key, ErrFileTooLarge, maxStreamParts)
 		}
-		part, partErr := m.data.PutObjectPart(ctx, m.bucket, key, uploadId, number, bytes.NewReader(buf[:n]), int64(n), minio.PutObjectPartOptions{})
+		part, partErr := m.data.PutObjectPart(ctx, m.bucket, key, uploadId, number, bytes.NewReader(buf[:n]), int64(n), partChecksum(buf[:n], retainUntil != nil))
 		if partErr != nil {
 			return ObjectInfo{}, m.failure("put object", key, partErr)
 		}
@@ -350,10 +390,10 @@ func (m *MinioObjectStore) Put(ctx context.Context, key string, r io.Reader, siz
 
 // putOnce sends an object with one request, which the object store refuses when the key
 // has an object.
-func (m *MinioObjectStore) putOnce(ctx context.Context, key string, content []byte, contentType, mark string) (ObjectInfo, error) {
+func (m *MinioObjectStore) putOnce(ctx context.Context, key string, content []byte, contentType, mark string, retainUntil *time.Time) (ObjectInfo, error) {
 	size := int64(len(content))
 	// the client can read the content again, so what it sends again is the whole content
-	uploaded, err := m.data.Client.PutObject(ctx, m.bucket, key, bytes.NewReader(content), size, onlyIfNew(marked(contentType, mark)))
+	uploaded, err := m.data.Client.PutObject(ctx, m.bucket, key, bytes.NewReader(content), size, onlyIfNew(marked(contentType, mark, retainUntil)))
 	if err != nil {
 		if object, ours := m.wrote(ctx, key, mark); ours {
 			return confirmed(key, contentType, size, object), nil

@@ -243,11 +243,11 @@ func resolveFilesSecret(ctx context.Context, key, ref string, vault *pki.VaultCl
 }
 
 // checkS3Endpoint checks a host of the object store: a host with or without a port, and
-// nothing else.
-func checkS3Endpoint(key, sslKey, endpoint string) error {
+// nothing else. needed names the setting that makes the key required.
+func checkS3Endpoint(key, sslKey, endpoint, needed string) error {
 	switch {
 	case endpoint == "":
-		return fmt.Errorf(`%s is required with files.backend "s3"`, key)
+		return fmt.Errorf(`%s is required with %s`, key, needed)
 	case strings.Contains(endpoint, "://"):
 		return fmt.Errorf("%s must be a host and a port without a scheme, e.g. minio.minio.svc:9000 (%s says whether TLS is used): %q", key, sslKey, endpoint)
 	case strings.ContainsAny(endpoint, "/?#@ "):
@@ -264,10 +264,11 @@ func checkFilesObjectStoreConfig(cfg *FilesConfig, vault *pki.VaultClient) error
 		return nil
 	}
 	s3 := &cfg.S3
-	if err := checkS3Endpoint("files.s3.endpoint", "files.s3.use_ssl", s3.Endpoint); err != nil {
+	const needed = `files.backend "s3"`
+	if err := checkS3Endpoint("files.s3.endpoint", "files.s3.use_ssl", s3.Endpoint, needed); err != nil {
 		return err
 	}
-	if err := checkS3Endpoint("files.s3.public_endpoint", "files.s3.public_use_ssl", s3.PublicEndpoint); err != nil {
+	if err := checkS3Endpoint("files.s3.public_endpoint", "files.s3.public_use_ssl", s3.PublicEndpoint, needed); err != nil {
 		return err
 	}
 	switch {

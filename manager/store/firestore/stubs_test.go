@@ -513,6 +513,9 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ExportTenantDataset(ctx, "0193b2c4-0000-7000-8000-000000000001", "tenant", func(json.RawMessage) error { return nil })
 			return err
 		},
+		"ReadTenantArchive": func() error {
+			return s.ReadTenantArchive(ctx, "0193b2c4-0000-7000-8000-000000000001", func(store.TenantArchiveSnapshot) error { return nil })
+		},
 		"DeleteSessionRuleEventsBefore": func() error {
 			_, err := s.DeleteSessionRuleEventsBefore(ctx, time.Now(), 10)
 			return err

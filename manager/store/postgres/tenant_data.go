@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -446,4 +447,177 @@ func (s *Store) ExportTenantDataset(ctx context.Context, orgId string, dataset s
 		return count, fmt.Errorf("export dataset %s: %w", dataset, err)
 	}
 	return count, nil
+}
+
+// The statements that read the sets of the legal archive are made from
+// store.TenantArchiveSets, once, as the statements of the datasets are.
+var (
+	tenantArchiveStatementsOnce sync.Once
+	tenantArchiveStatements     map[store.TenantArchiveSet]string
+	errTenantArchiveStatements  error
+)
+
+// TenantArchiveStatement returns the statement that reads a set of the legal archive: it
+// selects the columns of the set by name, of the rows that belong to the archive of one
+// org, in the order of the set, and gives each row as one JSON object. $1 is the id of
+// the org, and every part of the statement that reads a table with an org filters by it.
+func TenantArchiveStatement(a *store.TenantArchiveSetSpec) (string, error) {
+	rows, err := a.Rows()
+	if err != nil {
+		return "", err
+	}
+	if err := store.CheckTenantDatasets([]store.TenantDatasetSpec{*rows}, nil); err != nil {
+		return "", err
+	}
+	columns := make([]string, len(rows.Columns))
+	for i, c := range rows.Columns {
+		columns[i] = "t." + quoteIdentifier(c.Name)
+	}
+	order := make([]string, len(rows.OrderBy))
+	for i, name := range rows.OrderBy {
+		order[i] = "t." + quoteIdentifier(name)
+	}
+	// the CDRs of the org: what the other sets are chosen by
+	const cdrsOfTheOrg = `FROM cdrs c WHERE c.org_id = $1`
+	var member string
+	switch a.Name {
+	case store.TenantArchiveCdrs:
+		member = `t."org_id" = $1`
+	case store.TenantArchiveSessions:
+		// a transaction that was made before its charge station had an org has the org
+		// of no tenant, and its CDR the org of the charge station
+		member = `(t."charge_station_id", t."id") IN (SELECT c.station_key, c.transaction_id ` + cdrsOfTheOrg + `)` +
+			` AND t."org_id" IN ($1, '` + store.LegacyOrgId + `'::uuid)`
+	case store.TenantArchiveTariffVersions:
+		member = `(t."tariff_id", t."version") IN (SELECT c.tariff_id, c.tariff_version ` + cdrsOfTheOrg +
+			` AND c.tariff_id IS NOT NULL AND c.tariff_version IS NOT NULL)` +
+			` AND t."tariff_id" IN (SELECT tf.id FROM tariffs tf WHERE tf.org_id = $1)`
+	default:
+		return "", fmt.Errorf("archive set %s: the store does not know which rows belong to it", a.Name)
+	}
+	return "SELECT row_to_json(r) FROM (SELECT " + strings.Join(columns, ", ") +
+		" FROM " + quoteIdentifier(rows.Table) + " t WHERE " + member +
+		" ORDER BY " + strings.Join(order, ", ") + ") r", nil
+}
+
+func tenantArchiveStatement(name store.TenantArchiveSet) (string, error) {
+	tenantArchiveStatementsOnce.Do(func() {
+		if err := store.CheckTenantArchiveSets(store.TenantArchiveSets, store.TenantDatasets); err != nil {
+			errTenantArchiveStatements = err
+			return
+		}
+		statements := make(map[store.TenantArchiveSet]string, len(store.TenantArchiveSets))
+		for i := range store.TenantArchiveSets {
+			statement, err := TenantArchiveStatement(&store.TenantArchiveSets[i])
+			if err != nil {
+				errTenantArchiveStatements = err
+				return
+			}
+			statements[store.TenantArchiveSets[i].Name] = statement
+		}
+		tenantArchiveStatements = statements
+	})
+	if errTenantArchiveStatements != nil {
+		return "", errTenantArchiveStatements
+	}
+	statement, found := tenantArchiveStatements[name]
+	if !found {
+		return "", fmt.Errorf("unknown set of the legal archive %q", name)
+	}
+	return statement, nil
+}
+
+// tenantArchiveSnapshot reads the sets of the legal archive of one org in one transaction.
+type tenantArchiveSnapshot struct {
+	tx  pgx.Tx
+	org pgtype.UUID
+	// closed is set when the transaction ended: the snapshot is gone
+	closed atomic.Bool
+}
+
+func (a *tenantArchiveSnapshot) ReadSet(ctx context.Context, set store.TenantArchiveSet, emit func(row json.RawMessage) error) (int64, error) {
+	spec, found := store.FindTenantArchiveSet(set)
+	if !found {
+		return 0, fmt.Errorf("unknown set of the legal archive %q", set)
+	}
+	if emit == nil {
+		return 0, fmt.Errorf("archive set %s: nothing takes the rows", set)
+	}
+	if a.closed.Load() {
+		return 0, fmt.Errorf("archive set %s: the snapshot is closed", set)
+	}
+	statement, err := tenantArchiveStatement(set)
+	if err != nil {
+		return 0, err
+	}
+	encode, err := spec.Rows()
+	if err != nil {
+		return 0, err
+	}
+	rows, err := a.tx.Query(ctx, statement, a.org)
+	if err != nil {
+		return 0, fmt.Errorf("archive set %s: %w", set, err)
+	}
+	defer rows.Close()
+
+	var count int64
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return count, fmt.Errorf("archive set %s: %w", set, err)
+		}
+		var values map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return count, fmt.Errorf("archive set %s: a row is not a JSON object", set)
+		}
+		row, err := encode.EncodeRow(values)
+		if err != nil {
+			return count, err
+		}
+		if err := emit(row); err != nil {
+			return count, err
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return count, fmt.Errorf("archive set %s: %w", set, err)
+	}
+	return count, nil
+}
+
+// ReadTenantArchive opens one read-only transaction with the isolation REPEATABLE READ on
+// the primary and reads every set in it: PostgreSQL then answers every statement from the
+// snapshot that the first of them took, so the sets fit together and the number of the
+// CDRs is exact for that moment. It does not read from a replica: a replica can be behind,
+// and what the purge later compares with is on the primary. The transaction is open as
+// long as read runs, which holds back the clean-up of dead rows in the database for that
+// time; it writes nothing and locks no row. The times are in UTC.
+func (s *Store) ReadTenantArchive(ctx context.Context, orgId string, read func(snapshot store.TenantArchiveSnapshot) error) error {
+	if read == nil {
+		return fmt.Errorf("read tenant archive: nothing reads the snapshot")
+	}
+	if txFrom(ctx) != nil {
+		return fmt.Errorf("read tenant archive: the snapshot is a transaction of its own and cannot be read inside another")
+	}
+	org, err := pgUUID(orgId)
+	if err != nil {
+		return fmt.Errorf("read tenant archive: %w", err)
+	}
+	if _, err := tenantArchiveStatement(store.TenantArchiveCdrs); err != nil {
+		return err
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("read tenant archive: %w", err)
+	}
+	snapshot := &tenantArchiveSnapshot{tx: tx, org: org}
+	// nothing is written: the rollback ends the transaction, and the time zone with it
+	defer func() {
+		snapshot.closed.Store(true)
+		rollback(ctx, tx)
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
+		return fmt.Errorf("read tenant archive: %w", err)
+	}
+	return read(snapshot)
 }

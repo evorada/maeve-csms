@@ -30,7 +30,9 @@
 // transaction that records its revocation; their resource is the certificate, by its
 // serial number. The export of the data of a tenant emits tenant.export_completed when
 // its file is written and tenant.export_failed when it ended without one; their resource
-// is the job.
+// is the job. The legal archive of a tenant emits tenant.archive_completed when its
+// manifest is written and tenant.archive_failed when it ended without one, in the same
+// way.
 //
 // # The envelope
 //

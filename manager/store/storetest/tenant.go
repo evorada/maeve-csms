@@ -353,6 +353,73 @@ func TestTenantStore(t *testing.T, newStore func(t *testing.T) store.TenantStore
 		assert.Equal(t, store.TenantStatusActive, getTenant(t, s, tenantOrgPartner).Status)
 	})
 
+	t.Run("a cancelled tenant is not suspended", func(t *testing.T) {
+		s := newStore(t)
+		set := func(status store.TenantStatus) *store.Tenant {
+			t.Helper()
+			found, err := s.SetTenantStatus(ctx, tenantOrgPartner, status)
+			require.NoError(t, err)
+			require.True(t, found, "the tenant exists, whatever becomes of its status")
+			return getTenant(t, s, tenantOrgPartner)
+		}
+		require.NoError(t, s.PutTenant(ctx, partnerTenant()))
+
+		// cancelled from active and from suspended
+		assert.Equal(t, store.TenantStatusCancelled, set(store.TenantStatusCancelled).Status)
+		assert.Equal(t, store.TenantStatusActive, set(store.TenantStatusActive).Status, "active again takes the cancellation back")
+		assert.Equal(t, store.TenantStatusSuspended, set(store.TenantStatusSuspended).Status)
+		cancelled := set(store.TenantStatusCancelled)
+		assert.Equal(t, store.TenantStatusCancelled, cancelled.Status)
+
+		// a suspension does not undo the cancellation, and changes nothing
+		kept := set(store.TenantStatusSuspended)
+		assert.Equal(t, store.TenantStatusCancelled, kept.Status)
+		assert.Equal(t, cancelled.UpdatedAt, kept.UpdatedAt)
+
+		// cancelled once more: nothing changes
+		again := set(store.TenantStatusCancelled)
+		assert.Equal(t, store.TenantStatusCancelled, again.Status)
+		assert.Equal(t, cancelled.UpdatedAt, again.UpdatedAt)
+
+		assert.Equal(t, store.TenantStatusActive, set(store.TenantStatusActive).Status)
+	})
+
+	t.Run("a suspension that comes together with a cancellation never undoes it", func(t *testing.T) {
+		s := newStore(t)
+		require.NoError(t, s.PutTenant(ctx, partnerTenant()))
+
+		const suspensions = 8
+		for round := 0; round < 5; round++ {
+			_, err := s.SetTenantStatus(ctx, tenantOrgPartner, store.TenantStatusActive)
+			require.NoError(t, err)
+
+			start := make(chan struct{})
+			errs := make(chan error, suspensions+1)
+			var wg sync.WaitGroup
+			for i := 0; i <= suspensions; i++ {
+				status := store.TenantStatusSuspended
+				if i == suspensions/2 {
+					status = store.TenantStatusCancelled
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, err := s.SetTenantStatus(ctx, tenantOrgPartner, status)
+					errs <- err
+				}()
+			}
+			close(start)
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				require.NoError(t, err)
+			}
+			require.Equal(t, store.TenantStatusCancelled, getTenant(t, s, tenantOrgPartner).Status,
+				"whichever came first, the tenant is cancelled")
+		}
+	})
+
 	t.Run("subtree of an org", func(t *testing.T) {
 		s := newStore(t)
 		// root (not provisioned) > partner > child 1, child 2; root > unrelated

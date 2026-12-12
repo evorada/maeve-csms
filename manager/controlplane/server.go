@@ -68,8 +68,9 @@ type Server struct {
 	// TenantCAs is asked for the CA of a tenant whose config registers its charge
 	// stations with certificates by default. Nil asks for nothing.
 	TenantCAs TenantCARequester
-	// TenantData asks for the exports of the data of a tenant and reads their jobs. Nil,
-	// with a storage that keeps no jobs, answers a request for them with 501.
+	// TenantData asks for the exports and the legal archives of the data of a tenant and
+	// reads their jobs. Nil, with a storage that keeps no jobs, answers a request for
+	// them with 501.
 	TenantData *tenantdata.Service
 }
 

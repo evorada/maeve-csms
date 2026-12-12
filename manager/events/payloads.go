@@ -546,3 +546,34 @@ type TenantExportFailedData struct {
 	OrgId string `json:"org_id"`
 	Error string `json:"error"`
 }
+
+// TenantArchiveCompletedData is the payload of tenant.archive_completed: the legal archive
+// of a cancelled tenant that was asked for through the control plane is written to the
+// object store of the legal archive, where it cannot be changed or deleted until
+// RetainUntil. It is emitted in the org of the tenant; its resource is the job.
+//
+// ManifestKey is where the manifest of the archive is in the bucket of the legal archive;
+// the manifest names the other files, which are beside it. Sha256 is the SHA-256 of the
+// manifest in lowercase hex and SizeBytes its size. Counts is the number of rows per file
+// of the archive: cdrs, sessions and tariff_versions. There is no URL in the event, and
+// not the reason that the request gave.
+type TenantArchiveCompletedData struct {
+	JobId       string           `json:"job_id"`
+	OrgId       string           `json:"org_id"`
+	ManifestKey string           `json:"manifest_key"`
+	Sha256      string           `json:"sha256"`
+	SizeBytes   int64            `json:"size_bytes"`
+	RetainUntil time.Time        `json:"retain_until"`
+	Counts      map[string]int64 `json:"counts"`
+}
+
+// TenantArchiveFailedData is the payload of tenant.archive_failed: the legal archive of a
+// tenant ended without a manifest, so there is no archive. It is emitted in the org of the
+// tenant; its resource is the job. Error says why in words that hold no secret and no data
+// of the tenant. Nothing is deleted: what was written before it failed stays in the bucket
+// until its retention ends, and no job points to it. A new request makes a new job.
+type TenantArchiveFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}

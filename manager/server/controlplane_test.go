@@ -71,7 +71,7 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 	}
 	sort.Strings(specified)
 	require.Equal(t, specified, registered)
-	require.Len(t, registered, 12, "a new operation: check that the tests of the control plane cover it")
+	require.Len(t, registered, 14, "a new operation: check that the tests of the control plane cover it")
 
 	result := make([]controlPlaneRoute, 0, len(registered)+1)
 	for _, route := range registered {
@@ -111,6 +111,12 @@ const unknownJobId = "0193b2c4-0000-7000-8000-00000000f0f0"
 // accepted and done later.
 func isExport(route controlPlaneRoute) bool {
 	return strings.HasSuffix(route.target, ":export")
+}
+
+// isArchive reports whether the route asks for the legal archive of a tenant, which is
+// only written for a tenant that is cancelled.
+func isArchive(route controlPlaneRoute) bool {
+	return strings.HasSuffix(route.target, ":archive")
 }
 
 // isJob reports whether the route reads a job on the data of a tenant.
@@ -170,8 +176,8 @@ func newMultiTenantInternalHandler(t *testing.T) (http.Handler, *testutil.Platfo
 	return handler, platform, engine
 }
 
-// newTenantDataService returns the service for the exports of the data of the tenants of
-// the store, with a file store in memory.
+// newTenantDataService returns the service for the exports and the legal archives of the
+// data of the tenants of the store, with a file store and a legal archive in memory.
 func newTenantDataService(t *testing.T, engine *inmemory.Store) *tenantdata.Service {
 	t.Helper()
 	fileService, err := files.NewService(engine, files.NewMemoryObjectStore(), engine, clock.RealClock{}, files.Config{
@@ -188,6 +194,8 @@ func newTenantDataService(t *testing.T, engine *inmemory.Store) *tenantdata.Serv
 	provider, err := files.NewProvider(fileService)
 	require.NoError(t, err)
 	service, err := tenantdata.NewService(engine, provider, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
+	require.NoError(t, err)
+	service.Archive, err = files.NewArchiveProvider(files.NewMemoryArchiveStore())
 	require.NoError(t, err)
 	return service
 }
@@ -240,7 +248,7 @@ func TestControlPlaneRefusesEveryCallerButAPlatformServiceThatMayManageTenants(t
 			}
 
 			// also where the control plane serves nothing
-			for _, target := range []string{"", "/", "/no-such-path", "/tenants", "/tenants/" + orgA + ":archive", "/manifest/"} {
+			for _, target := range []string{"", "/", "/no-such-path", "/tenants", "/tenants/" + orgA + ":purge", "/manifest/"} {
 				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 					rr := send(handler, controlPlaneRoute{method: method, target: controlplane.BasePath + target}, caller.token)
 					assert.Equal(t, caller.status, rr.Code, "%s %s", method, target)
@@ -272,6 +280,12 @@ func TestControlPlaneRefusesEveryCallerButAPlatformServiceThatMayManageTenants(t
 			}
 			if isExport(route) {
 				assert.Equal(t, http.StatusAccepted, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
+				continue
+			}
+			if isArchive(route) {
+				// let through: the tenant is not cancelled, and only a cancelled tenant is archived
+				assert.Equal(t, http.StatusConflict, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
+				assert.Contains(t, rr.Body.String(), `"error":"tenant_not_cancelled"`)
 				continue
 			}
 			assert.Equal(t, http.StatusOK, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())

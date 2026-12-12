@@ -164,6 +164,11 @@ func (s *Store) SetTenantStatus(_ context.Context, orgId string, status store.Te
 	if tenant == nil {
 		return false, nil
 	}
+	// under the lock, as the one statement of PostgreSQL: a cancelled tenant is not
+	// suspended, and a status that stays leaves the tenant as it is
+	if tenant.Status == status || (tenant.Status == store.TenantStatusCancelled && status == store.TenantStatusSuspended) {
+		return true, nil
+	}
 	tenant.Status = status
 	tenant.UpdatedAt = s.clock.Now().UTC()
 	return true, nil

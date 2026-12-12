@@ -82,4 +82,16 @@ DELETE FROM tenant_hostnames WHERE org_id = $1;
 INSERT INTO tenant_hostnames (hostname, org_id) VALUES ($1, $2);
 
 -- name: SetTenantStatus :execrows
-UPDATE tenants SET status = $2, updated_at = NOW() WHERE org_id = $1;
+-- One statement decides and writes: a cancelled tenant that is asked to be suspended stays
+-- cancelled, every other status is set as it is asked for. The row is matched either way,
+-- so that the caller can tell a tenant that keeps its status from one that does not exist.
+-- updated_at moves only when the status does.
+UPDATE tenants SET
+    updated_at = CASE
+        WHEN status = sqlc.arg(status)::text THEN updated_at
+        WHEN status = 'cancelled' AND sqlc.arg(status)::text = 'suspended' THEN updated_at
+        ELSE NOW() END,
+    status = CASE
+        WHEN status = 'cancelled' AND sqlc.arg(status)::text = 'suspended' THEN status
+        ELSE sqlc.arg(status)::text END
+WHERE org_id = sqlc.arg(org_id);

@@ -263,7 +263,9 @@ func TestManifest(t *testing.T) {
 		"cpms.pki.certificate_issued",
 		"cpms.pki.certificate_revoked",
 		"cpms.tenant.export_completed",
-		"cpms.tenant.export_failed"
+		"cpms.tenant.export_failed",
+		"cpms.tenant.archive_completed",
+		"cpms.tenant.archive_failed"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))
@@ -909,6 +911,84 @@ func TestTenantEntitlements(t *testing.T) {
 	}
 }
 
+func TestCancel(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	token := f.provisioner()
+	post := func(t *testing.T, orgId, action string) map[string]any {
+		t.Helper()
+		rr := f.do(http.MethodPost, "/tenants/"+orgId+action, token, "")
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		return decode(t, rr)
+	}
+
+	t.Run("a tenant that does not exist", func(t *testing.T) {
+		rr := f.do(http.MethodPost, "/tenants/"+orgA+":cancel", token, "")
+		require.Equal(t, http.StatusNotFound, rr.Code)
+		assert.JSONEq(t, `{"status":"Not Found","error":"tenant_not_found"}`, rr.Body.String())
+		assert.Nil(t, f.tenant(t, orgA))
+	})
+
+	t.Run("an org id that is not a UUID", func(t *testing.T) {
+		rr := f.do(http.MethodPost, "/tenants/acme:cancel", token, "")
+		require.Equal(t, http.StatusBadRequest, rr.Code)
+		assert.Equal(t, "org_id", decode(t, rr)["field"])
+	})
+
+	document := tenantDocument(t, orgA, map[string]any{"entitlements": map[string]any{"version": 3}})
+	require.Equal(t, http.StatusOK, f.put(orgA, document).Code)
+	require.Equal(t, http.StatusOK, f.put(orgB, tenantDocument(t, orgB, map[string]any{"slug": "other", "org_key": "other", "hostnames": []string{}})).Code)
+	// the resolver keeps the tenant of the host from now on
+	resolution, err := f.resolver.ResolveStation(ctx, "acme.example.com", "CP001")
+	require.NoError(t, err)
+	require.Equal(t, store.TenantStatusActive, resolution.Tenant.Status)
+
+	// an active tenant is cancelled, and the answer has the shape of a suspension
+	first := post(t, orgA, ":cancel")
+	assert.Equal(t, orgA, first["org_id"])
+	assert.Equal(t, "cancelled", first["status"])
+	assert.EqualValues(t, 3, first["entitlements_version"])
+	assert.Contains(t, first, "config_version")
+	assert.Contains(t, first, "updated_at")
+	assert.Equal(t, store.TenantStatusCancelled, f.tenant(t, orgA).Status)
+	assert.Equal(t, store.TenantStatusActive, f.tenant(t, orgB).Status, "another tenant is not touched")
+
+	// the resolver does not answer from what it kept before, and the tenant still resolves
+	resolution, err = f.resolver.ResolveStation(ctx, "acme.example.com", "CP001")
+	require.NoError(t, err, "a cancelled tenant still resolves: its charge stations stay connected")
+	assert.Equal(t, store.TenantStatusCancelled, resolution.Tenant.Status)
+
+	t.Run("cancelling again changes nothing and answers the same", func(t *testing.T) {
+		// the clock of the store went on: a call that changed something would say so
+		assert.Equal(t, first, post(t, strings.ToUpper(orgA), ":cancel"))
+	})
+
+	t.Run("a suspension does not undo the cancellation", func(t *testing.T) {
+		assert.Equal(t, first, post(t, orgA, ":suspend"), "the answer says what the status is")
+		assert.Equal(t, store.TenantStatusCancelled, f.tenant(t, orgA).Status)
+	})
+
+	t.Run("an update does not take the cancellation back", func(t *testing.T) {
+		rr := f.put(orgA, document)
+		require.Equal(t, http.StatusOK, rr.Code)
+		assert.Equal(t, "cancelled", decode(t, rr)["status"])
+	})
+
+	t.Run("resuming makes the tenant active again", func(t *testing.T) {
+		assert.Equal(t, "active", post(t, orgA, ":resume")["status"])
+		assert.Equal(t, store.TenantStatusActive, f.tenant(t, orgA).Status)
+		resolution, err := f.resolver.ResolveStation(ctx, "acme.example.com", "CP001")
+		require.NoError(t, err)
+		assert.Equal(t, store.TenantStatusActive, resolution.Tenant.Status)
+	})
+
+	t.Run("a suspended tenant is cancelled", func(t *testing.T) {
+		assert.Equal(t, "suspended", post(t, orgA, ":suspend")["status"])
+		assert.Equal(t, "cancelled", post(t, orgA, ":cancel")["status"])
+		assert.Equal(t, store.TenantStatusCancelled, f.tenant(t, orgA).Status)
+	})
+}
+
 // recorder notes which operation the generated router called, and with which org.
 type recorder struct {
 	controlplane.Unimplemented
@@ -927,12 +1007,20 @@ func (r *recorder) ResumeTenant(_ http.ResponseWriter, _ *http.Request, orgId co
 	r.calls = append(r.calls, "resume "+orgId)
 }
 
+func (r *recorder) CancelTenant(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId) {
+	r.calls = append(r.calls, "cancel "+orgId)
+}
+
 func (r *recorder) GetTenantEntitlements(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId, _ controlplane.GetTenantEntitlementsParams) {
 	r.calls = append(r.calls, "entitlements "+orgId)
 }
 
 func (r *recorder) ExportTenant(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId) {
 	r.calls = append(r.calls, "export "+orgId)
+}
+
+func (r *recorder) ArchiveTenant(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId) {
+	r.calls = append(r.calls, "archive "+orgId)
 }
 
 func (r *recorder) GetTenantDataJob(_ http.ResponseWriter, _ *http.Request, orgId controlplane.OrgId, jobId string) {
@@ -946,9 +1034,11 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 	}{
 		{http.MethodPost, "/tenants/" + orgA + ":suspend", "suspend " + orgA},
 		{http.MethodPost, "/tenants/" + orgA + ":resume", "resume " + orgA},
+		{http.MethodPost, "/tenants/" + orgA + ":cancel", "cancel " + orgA},
 		{http.MethodPut, "/tenants/" + orgA, "put " + orgA},
 		{http.MethodGet, "/tenants/" + orgA + "/entitlements", "entitlements " + orgA},
 		{http.MethodPost, "/tenants/" + orgA + ":export", "export " + orgA},
+		{http.MethodPost, "/tenants/" + orgA + ":archive", "archive " + orgA},
 		{http.MethodGet, "/tenants/" + orgA + "/jobs/" + orgB, "job " + orgB + " of " + orgA},
 		// an action is not part of the org id of another operation, unless the operation
 		// gets it as the org id and refuses it
@@ -956,8 +1046,13 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 		{http.MethodGet, "/tenants/" + orgA + ":suspend/entitlements", "entitlements " + orgA + ":suspend"},
 		{http.MethodGet, "/tenants/" + orgA + ":suspend", ""},
 		{http.MethodPost, "/tenants/" + orgA, ""},
-		{http.MethodPost, "/tenants/" + orgA + ":archive", ""},
+		// nothing deletes the data of a tenant
 		{http.MethodPost, "/tenants/" + orgA + ":purge", ""},
+		{http.MethodDelete, "/tenants/" + orgA + ":archive", ""},
+		{http.MethodDelete, "/tenants/" + orgA, ""},
+		{http.MethodGet, "/tenants/" + orgA + ":archive", ""},
+		{http.MethodPut, "/tenants/" + orgA + ":archive", "put " + orgA + ":archive"},
+		{http.MethodPost, "/tenants/" + orgA + ":archive/", ""},
 		{http.MethodGet, "/tenants/" + orgA + ":export", ""},
 		{http.MethodPut, "/tenants/" + orgA + ":export", "put " + orgA + ":export"},
 		{http.MethodPost, "/tenants/" + orgA + ":export/", ""},
@@ -966,6 +1061,8 @@ func TestRouterDispatchesTheActionsAfterTheOrgId(t *testing.T) {
 		{http.MethodGet, "/tenants/" + orgA + "/jobs/" + orgB + "/file", ""},
 		{http.MethodGet, "/tenants/" + orgA + ":export/jobs/" + orgB, "job " + orgB + " of " + orgA + ":export"},
 		{http.MethodPost, "/tenants/" + orgA + ":suspend/", ""},
+		{http.MethodGet, "/tenants/" + orgA + ":cancel", ""},
+		{http.MethodPost, "/tenants/" + orgA + ":cancel/", ""},
 		{http.MethodPost, "/tenants/" + orgA + "/:suspend", ""},
 		{http.MethodPost, "/tenants/:suspend", ""},
 	}

@@ -3,10 +3,7 @@
 package files_test
 
 import (
-	"bufio"
 	"context"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -19,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/thoughtworks/maeve-csms/manager/files"
+	"github.com/thoughtworks/maeve-csms/manager/files/filestest"
 )
 
 // fakeObject is an object of fakeObjects: its content, its type and the mark of its
@@ -55,45 +53,15 @@ func newFakeObjects() *fakeObjects {
 	return &fakeObjects{objects: map[string]fakeObject{}}
 }
 
-// readSentContent returns the content of a request. Over plain HTTP the client sends it
-// in signed chunks ("8;chunk-signature=...", the bytes, an empty line, and a chunk of no
-// bytes at the end).
+// readSentContent returns the content of a request as the client sent it.
 func readSentContent(r *http.Request) (string, error) {
-	if !strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
-		content, err := io.ReadAll(r.Body)
-		return string(content), err
-	}
-	var content strings.Builder
-	body := bufio.NewReader(r.Body)
-	for {
-		line, err := body.ReadString('\n')
-		if err != nil {
-			return "", fmt.Errorf("reading the head of a chunk: %w", err)
-		}
-		hexSize, _, _ := strings.Cut(strings.TrimSpace(line), ";")
-		size, err := strconv.ParseInt(hexSize, 16, 64)
-		if err != nil {
-			return "", fmt.Errorf("the size of a chunk: %w", err)
-		}
-		if size == 0 {
-			_, _ = io.Copy(io.Discard, body)
-			return content.String(), nil
-		}
-		if _, err := io.CopyN(&content, body, size); err != nil {
-			return "", fmt.Errorf("reading a chunk: %w", err)
-		}
-		if _, err := body.Discard(2); err != nil {
-			return "", fmt.Errorf("reading the end of a chunk: %w", err)
-		}
-	}
+	content, err := filestest.SentContent(r)
+	return string(content), err
 }
 
 // dropConnection closes the connection of a request without an answer.
 func dropConnection(w http.ResponseWriter) {
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err == nil {
-		_ = conn.Close()
-	}
+	filestest.DropConnection(w)
 }
 
 func s3Error(w http.ResponseWriter, status int, code string) {

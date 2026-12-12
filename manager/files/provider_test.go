@@ -160,3 +160,105 @@ func TestDeferredProviderStopsWithItsContext(t *testing.T) {
 	runProvider(t, ctx, provider)()
 	assert.Equal(t, before, tries.Load())
 }
+
+// The store of the legal archive comes as the file service does: at the start, or later.
+func TestArchiveProvider(t *testing.T) {
+	archive := files.NewMemoryArchiveStore()
+
+	t.Run("of a store that is made", func(t *testing.T) {
+		provider, err := files.NewArchiveProvider(archive)
+		require.NoError(t, err)
+		assert.True(t, provider.Ready())
+		got, err := provider.Store()
+		require.NoError(t, err)
+		assert.Same(t, archive, got)
+
+		// nothing to wait for: Run returns at once, also with a context that never ends
+		provider.RetryPause, provider.RetryMax = 2*time.Millisecond, 8*time.Millisecond
+		provider.Run(context.Background())
+
+		_, err = files.NewArchiveProvider(nil)
+		require.Error(t, err)
+	})
+
+	t.Run("needs a build and a cause when the store is not made", func(t *testing.T) {
+		_, err := files.NewDeferredArchiveProvider(nil, errors.New("vault is down"))
+		require.Error(t, err)
+		_, err = files.NewDeferredArchiveProvider(func(context.Context) (files.ArchiveStore, error) { return nil, nil }, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("tries until the store is made", func(t *testing.T) {
+		var tries atomic.Int32
+		release := make(chan struct{})
+		provider, err := files.NewDeferredArchiveProvider(func(context.Context) (files.ArchiveStore, error) {
+			switch tries.Add(1) {
+			case 1:
+				return nil, errors.New("vault still sealed")
+			case 2:
+				// no store and no error is not a store
+				return nil, nil
+			}
+			select {
+			case <-release:
+				return archive, nil
+			default:
+				return nil, errors.New("vault answered 503")
+			}
+		}, errors.New("vault is down"))
+		require.NoError(t, err)
+
+		assert.False(t, provider.Ready())
+		got, err := provider.Store()
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, files.ErrArchiveNotReady)
+		assert.NotErrorIs(t, err, files.ErrNotReady, "the file service is another thing")
+		assert.ErrorContains(t, err, "vault is down", "the reason of the try at startup")
+
+		provider.RetryPause, provider.RetryMax = 2*time.Millisecond, 8*time.Millisecond
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			provider.Run(context.Background())
+		}()
+		require.Eventually(t, func() bool {
+			_, err := provider.Store()
+			return err != nil && err.Error() == files.ErrArchiveNotReady.Error()+": vault answered 503"
+		}, 10*time.Second, time.Millisecond, "the reason is that of the last try")
+
+		close(release)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Run did not return")
+		}
+		got, err = provider.Store()
+		require.NoError(t, err)
+		assert.Same(t, archive, got)
+	})
+
+	t.Run("stops with its context", func(t *testing.T) {
+		var tries atomic.Int32
+		provider, err := files.NewDeferredArchiveProvider(func(context.Context) (files.ArchiveStore, error) {
+			tries.Add(1)
+			return nil, errors.New("vault is down")
+		}, errors.New("vault is down"))
+		require.NoError(t, err)
+		provider.RetryPause, provider.RetryMax = 2*time.Millisecond, 8*time.Millisecond
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			provider.Run(ctx)
+		}()
+		require.Eventually(t, func() bool { return tries.Load() >= 2 }, 10*time.Second, time.Millisecond)
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Run did not return")
+		}
+		assert.False(t, provider.Ready())
+	})
+}

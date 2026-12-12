@@ -30,6 +30,12 @@ func TestTenantDataStore(t *testing.T) {
 	})
 }
 
+func TestTenantArchiveStore(t *testing.T) {
+	storetest.TestTenantArchiveStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 // The time of a job that gives none is the time of the clock of the store, to the
 // microsecond.
 func TestTenantDataJobStoreUsesTheClockOfTheStore(t *testing.T) {

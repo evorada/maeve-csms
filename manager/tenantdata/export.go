@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"golang.org/x/exp/slog"
@@ -99,39 +98,12 @@ var errReadDataset = errors.New("read dataset")
 // old, and a later run claims it again.
 func (s *Service) runExport(ctx context.Context, service *files.Service, job *store.TenantDataJob) error {
 	masked := Masked(job)
-	runCtx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-
-	var heartbeats sync.WaitGroup
-	heartbeats.Add(1)
-	go func() {
-		defer heartbeats.Done()
-		ticker := time.NewTicker(s.heartbeatInterval())
-		defer ticker.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-ticker.C:
-			}
-			err := s.Jobs.HeartbeatTenantDataJob(runCtx, job.Id, job.Attempts, s.Clock.Now())
-			switch {
-			case err == nil || runCtx.Err() != nil:
-			case errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound):
-				stop(errJobLost)
-				return
-			default:
-				// a heartbeat that could not be written is tried again at the next tick
-				slog.Warn("tenant export: heartbeat failed", "job", job.Id, "err", err)
-			}
-		}
-	}()
+	runCtx, done := s.working(ctx, job)
 
 	counts := map[string]int64{}
 	metadata, err := json.Marshal(map[string]any{"job_id": job.Id, "masked": masked})
 	if err != nil {
-		stop(nil)
-		heartbeats.Wait()
+		done()
 		return fmt.Errorf("tenant export %s: %w", job.Id, err)
 	}
 	requestedBy := job.RequestedBy
@@ -145,9 +117,7 @@ func (s *Service) runExport(ctx context.Context, service *files.Service, job *st
 	}, func(ctx context.Context, w io.Writer) error {
 		return s.writeBundle(ctx, w, job, masked, counts)
 	})
-	lost := errors.Is(context.Cause(runCtx), errJobLost)
-	stop(nil)
-	heartbeats.Wait()
+	lost := done()
 
 	switch {
 	case lost:
@@ -202,16 +172,7 @@ func (s *Service) runExport(ctx context.Context, service *files.Service, job *st
 		}
 	}
 
-	// the end of the job and its event are one change: there is no event for a job that
-	// did not end, and no job that ended without its event. The event comes first, so
-	// that a store whose transactions hold back only the events (the in-memory store)
-	// keeps to this as well.
-	err = s.Tx.RunInTx(ctx, func(ctx context.Context) error {
-		if err := s.Events.Emit(ctx, event); err != nil {
-			return err
-		}
-		return s.Jobs.FinishTenantDataJob(ctx, &finished)
-	})
+	err = s.finish(ctx, &finished, event)
 	if err == nil {
 		if writeErr == nil {
 			var size int64

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -281,6 +282,44 @@ func rawDocument(text *string) any {
 	return *text
 }
 
+// The rows of the tables that the legal archive reads too: one place says what this store
+// keeps of them.
+
+func tariffVersionTenantDataRow(v *store.TariffVersion) tenantDataRow {
+	return tenantDataRow{"tariff_id": v.TariffId, "version": v.Version, "currency": v.Currency, "type": v.Type,
+		"tariff_alt_text": v.AltText, "tariff_alt_url": v.AltUrl, "start_date_time": v.StartDateTime,
+		"end_date_time": v.EndDateTime, "elements": v.Elements, "energy_mix": v.EnergyMix,
+		"idle_detection": v.IdleDetection, "created_at": v.CreatedAt, "created_by": v.CreatedBy}
+}
+
+func transactionTenantDataRow(t *store.Transaction) tenantDataRow {
+	return tenantDataRow{"id": t.TransactionId, "charge_station_id": t.ChargeStationId, "org_id": t.OrgId,
+		"token_uid": t.IdToken, "token_type": t.TokenType, "id_token_group": t.IdTokenGroup,
+		"token_group_id": t.TokenGroupId, "meter_start": t.MeterStartWh, "meter_stop": t.MeterStopWh,
+		"start_timestamp": t.StartedAt, "stop_timestamp": t.StoppedAt, "stopped_reason": t.StopReason,
+		"updated_seq_no": t.UpdatedSeqNoCount, "offline": t.Offline, "last_cost": t.LastCost, "evse_id": t.EvseId,
+		"connector_id": t.ConnectorId, "energy_wh": t.EnergyWh, "reservation_id": t.ReservationId,
+		"tariff_id": t.TariffId, "tariff_version": t.TariffVersion, "tariff_source": t.TariffSource,
+		"no_cdr": t.NoCdr}
+}
+
+func cdrTenantDataRow(c *store.Cdr) tenantDataRow {
+	return tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "country_code": c.CountryCode,
+		"party_id": c.PartyId, "ocpi_id": c.OcpiId, "station_key": c.StationKey, "transaction_id": c.TransactionId,
+		"revision": c.Revision, "financial_type": c.FinancialType, "credit_reference_id": c.CreditReferenceId,
+		"start_date_time": c.StartDateTime, "end_date_time": c.EndDateTime, "auth_method": c.AuthMethod,
+		"authorization_reference": c.AuthorizationReference, "token": c.Token, "token_uid": c.Token.Uid,
+		"contract_id": c.Token.ContractId, "emsp_country_code": c.Token.CountryCode,
+		"emsp_party_id": c.Token.PartyId, "location": c.Location, "location_id": c.LocationId,
+		"evse_uid": c.EvseUid, "connector_uid": c.ConnectorUid, "meter_id": c.MeterId,
+		"meter_start_wh": c.MeterStartWh, "meter_stop_wh": c.MeterStopWh, "currency": c.Currency,
+		"tariff_id": c.TariffId, "tariff_version": c.TariffVersion, "tariff_source": c.TariffSource,
+		"tariff": c.Tariff, "charging_periods": c.ChargingPeriods, "price_breakdown": c.PriceBreakdown,
+		"rating_input": c.RatingInput, "total_energy_wh": c.TotalEnergyWh, "total_time_s": c.TotalTimeS,
+		"total_charging_s": c.TotalChargingS, "total_parking_s": c.TotalParkingS, "unpriced": c.Unpriced,
+		"remark": c.Remark, "correction": c.Correction, "created_at": c.CreatedAt}
+}
+
 // tenantDataBuilders collect the rows of each dataset of one org. The caller holds the
 // lock. A dataset of store.TenantDatasets that has no builder here is an error of the
 // export, and a test says so.
@@ -473,10 +512,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 				continue
 			}
 			for _, v := range versions {
-				add(tenantDataRow{"tariff_id": v.TariffId, "version": v.Version, "currency": v.Currency, "type": v.Type,
-					"tariff_alt_text": v.AltText, "tariff_alt_url": v.AltUrl, "start_date_time": v.StartDateTime,
-					"end_date_time": v.EndDateTime, "elements": v.Elements, "energy_mix": v.EnergyMix,
-					"idle_detection": v.IdleDetection, "created_at": v.CreatedAt, "created_by": v.CreatedBy})
+				add(tariffVersionTenantDataRow(v))
 			}
 		}
 	},
@@ -484,14 +520,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 	"transactions": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, t := range o.s.transactions {
 			if o.is(t.OrgId) {
-				add(tenantDataRow{"id": t.TransactionId, "charge_station_id": t.ChargeStationId, "org_id": t.OrgId,
-					"token_uid": t.IdToken, "token_type": t.TokenType, "id_token_group": t.IdTokenGroup,
-					"token_group_id": t.TokenGroupId, "meter_start": t.MeterStartWh, "meter_stop": t.MeterStopWh,
-					"start_timestamp": t.StartedAt, "stop_timestamp": t.StoppedAt, "stopped_reason": t.StopReason,
-					"updated_seq_no": t.UpdatedSeqNoCount, "offline": t.Offline, "last_cost": t.LastCost, "evse_id": t.EvseId,
-					"connector_id": t.ConnectorId, "energy_wh": t.EnergyWh, "reservation_id": t.ReservationId,
-					"tariff_id": t.TariffId, "tariff_version": t.TariffVersion, "tariff_source": t.TariffSource,
-					"no_cdr": t.NoCdr})
+				add(transactionTenantDataRow(t))
 			}
 		}
 	},
@@ -535,20 +564,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 	"cdrs": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, c := range o.s.cdrs {
 			if o.is(c.OrgId) {
-				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "country_code": c.CountryCode,
-					"party_id": c.PartyId, "ocpi_id": c.OcpiId, "station_key": c.StationKey, "transaction_id": c.TransactionId,
-					"revision": c.Revision, "financial_type": c.FinancialType, "credit_reference_id": c.CreditReferenceId,
-					"start_date_time": c.StartDateTime, "end_date_time": c.EndDateTime, "auth_method": c.AuthMethod,
-					"authorization_reference": c.AuthorizationReference, "token": c.Token, "token_uid": c.Token.Uid,
-					"contract_id": c.Token.ContractId, "emsp_country_code": c.Token.CountryCode,
-					"emsp_party_id": c.Token.PartyId, "location": c.Location, "location_id": c.LocationId,
-					"evse_uid": c.EvseUid, "connector_uid": c.ConnectorUid, "meter_id": c.MeterId,
-					"meter_start_wh": c.MeterStartWh, "meter_stop_wh": c.MeterStopWh, "currency": c.Currency,
-					"tariff_id": c.TariffId, "tariff_version": c.TariffVersion, "tariff_source": c.TariffSource,
-					"tariff": c.Tariff, "charging_periods": c.ChargingPeriods, "price_breakdown": c.PriceBreakdown,
-					"rating_input": c.RatingInput, "total_energy_wh": c.TotalEnergyWh, "total_time_s": c.TotalTimeS,
-					"total_charging_s": c.TotalChargingS, "total_parking_s": c.TotalParkingS, "unpriced": c.Unpriced,
-					"remark": c.Remark, "correction": c.Correction, "created_at": c.CreatedAt})
+				add(cdrTenantDataRow(c))
 			}
 		}
 	},
@@ -777,30 +793,8 @@ func (s *Store) ExportTenantDataset(ctx context.Context, orgId string, dataset s
 		defer s.Unlock()
 		var rows []tenantDataRow
 		build(tenantDataOrg{s: s, org: org}, func(row tenantDataRow) { rows = append(rows, row) })
-		slices.SortStableFunc(rows, func(a, b tenantDataRow) int {
-			for _, name := range spec.OrderBy {
-				if c := compareTenantDataValues(a[name], b[name]); c != 0 {
-					return c
-				}
-			}
-			return 0
-		})
-		for _, row := range rows {
-			values := make(map[string]json.RawMessage, len(row))
-			for name, value := range row {
-				raw, err := json.Marshal(value)
-				if err != nil {
-					return fmt.Errorf("export dataset %s: the column %s: %w", dataset, name, err)
-				}
-				values[name] = raw
-			}
-			line, err := spec.EncodeRow(values)
-			if err != nil {
-				return err
-			}
-			encoded = append(encoded, line)
-		}
-		return nil
+		encoded, err = encodeTenantDataRows(spec, rows)
+		return err
 	}()
 	if err != nil {
 		return 0, err
@@ -817,4 +811,161 @@ func (s *Store) ExportTenantDataset(ctx context.Context, orgId string, dataset s
 		count++
 	}
 	return count, nil
+}
+
+// encodeTenantDataRows orders the rows as the dataset says and encodes each with the
+// columns of the dataset.
+func encodeTenantDataRows(spec *store.TenantDatasetSpec, rows []tenantDataRow) ([]json.RawMessage, error) {
+	slices.SortStableFunc(rows, func(a, b tenantDataRow) int {
+		for _, name := range spec.OrderBy {
+			if c := compareTenantDataValues(a[name], b[name]); c != 0 {
+				return c
+			}
+		}
+		return 0
+	})
+	encoded := make([]json.RawMessage, 0, len(rows))
+	for _, row := range rows {
+		values := make(map[string]json.RawMessage, len(row))
+		for name, value := range row {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return nil, fmt.Errorf("export dataset %s: the column %s: %w", spec.Name, name, err)
+			}
+			values[name] = raw
+		}
+		line, err := spec.EncodeRow(values)
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(encoded, line)
+	}
+	return encoded, nil
+}
+
+// tenantArchiveRows collects the rows of the sets of the legal archive of one org. The
+// caller holds the lock.
+func tenantArchiveRows(o tenantDataOrg) map[store.TenantArchiveSet][]tenantDataRow {
+	rows := map[store.TenantArchiveSet][]tenantDataRow{}
+	// what the CDRs of the org name
+	transactions := map[string]bool{}
+	type tariffVersion struct {
+		tariff  string
+		version int
+	}
+	versions := map[tariffVersion]bool{}
+	for _, c := range o.s.cdrs {
+		if !o.is(c.OrgId) {
+			continue
+		}
+		rows[store.TenantArchiveCdrs] = append(rows[store.TenantArchiveCdrs], cdrTenantDataRow(c))
+		transactions[cdrTransactionKey(c.StationKey, c.TransactionId)] = true
+		if c.TariffId != nil && c.TariffVersion != nil {
+			versions[tariffVersion{tariff: stationOrgId(*c.TariffId), version: *c.TariffVersion}] = true
+		}
+	}
+	for _, t := range o.s.transactions {
+		// a transaction that was made before its charge station had an org has no org,
+		// and its CDR the org of the charge station
+		ofNoOrg := t.OrgId == "" || stationOrgId(t.OrgId) == store.LegacyOrgId
+		if transactions[cdrTransactionKey(t.ChargeStationId, t.TransactionId)] && (o.is(t.OrgId) || ofNoOrg) {
+			rows[store.TenantArchiveSessions] = append(rows[store.TenantArchiveSessions], transactionTenantDataRow(t))
+		}
+	}
+	for key, stored := range o.s.tariffVersions {
+		if t := o.s.tariffs[key]; t == nil || !o.is(t.OrgId) {
+			continue
+		}
+		for _, v := range stored {
+			if versions[tariffVersion{tariff: stationOrgId(v.TariffId), version: v.Version}] {
+				rows[store.TenantArchiveTariffVersions] = append(rows[store.TenantArchiveTariffVersions], tariffVersionTenantDataRow(v))
+			}
+		}
+	}
+	return rows
+}
+
+// tenantArchiveSnapshot is what the sets of the legal archive of one org held at one
+// moment, encoded: it holds nothing of the store.
+type tenantArchiveSnapshot struct {
+	sets map[store.TenantArchiveSet][]json.RawMessage
+	// closed is set when the read that the snapshot was made for returned
+	closed atomic.Bool
+}
+
+func (a *tenantArchiveSnapshot) ReadSet(ctx context.Context, set store.TenantArchiveSet, emit func(row json.RawMessage) error) (int64, error) {
+	if _, found := store.FindTenantArchiveSet(set); !found {
+		return 0, fmt.Errorf("unknown set of the legal archive %q", set)
+	}
+	if emit == nil {
+		return 0, fmt.Errorf("archive set %s: nothing takes the rows", set)
+	}
+	if a.closed.Load() {
+		return 0, fmt.Errorf("archive set %s: the snapshot is closed", set)
+	}
+	var count int64
+	for _, row := range a.sets[set] {
+		if err := ctx.Err(); err != nil {
+			return count, fmt.Errorf("archive set %s: %w", set, err)
+		}
+		if err := emit(row); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+// ReadTenantArchive collects and encodes all sets while the lock is held, once: that is
+// the snapshot. The rows have the columns that this store keeps; the others are null.
+func (s *Store) ReadTenantArchive(ctx context.Context, orgId string, read func(snapshot store.TenantArchiveSnapshot) error) error {
+	if read == nil {
+		return fmt.Errorf("read tenant archive: nothing reads the snapshot")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("read tenant archive: %w", err)
+	}
+	org, err := canonicalOrgId(orgId)
+	if err != nil {
+		return fmt.Errorf("read tenant archive: %w", err)
+	}
+	if err := store.CheckTenantArchiveSets(store.TenantArchiveSets, store.TenantDatasets); err != nil {
+		return err
+	}
+
+	snapshot := &tenantArchiveSnapshot{sets: map[store.TenantArchiveSet][]json.RawMessage{}}
+	err = func() error {
+		s.Lock()
+		defer s.Unlock()
+		rows := tenantArchiveRows(tenantDataOrg{s: s, org: org})
+		for i := range store.TenantArchiveSets {
+			set := &store.TenantArchiveSets[i]
+			spec, err := set.Rows()
+			if err != nil {
+				return err
+			}
+			// only the columns of the set: a row has nothing that the set does not name
+			kept := make([]tenantDataRow, 0, len(rows[set.Name]))
+			for _, row := range rows[set.Name] {
+				narrow := make(tenantDataRow, len(spec.Columns))
+				for _, c := range spec.Columns {
+					if value, found := row[c.Name]; found {
+						narrow[c.Name] = value
+					}
+				}
+				kept = append(kept, narrow)
+			}
+			encoded, err := encodeTenantDataRows(spec, kept)
+			if err != nil {
+				return err
+			}
+			snapshot.sets[set.Name] = encoded
+		}
+		return nil
+	}()
+	if err != nil {
+		return err
+	}
+	defer snapshot.closed.Store(true)
+	return read(snapshot)
 }

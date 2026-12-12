@@ -208,6 +208,20 @@ func TestParseConfig(t *testing.T) {
 			ExportURLTTL:    "12h",
 			ExportRetention: "168h",
 		},
+		LegalArchive: config.LegalArchiveConfig{
+			Enabled:          true,
+			Prefix:           "eu/cpms/",
+			DefaultRetention: "61320h",
+			S3: config.LegalArchiveS3Config{
+				Endpoint:        "archive.minio.svc:9000",
+				UseSSL:          false,
+				Region:          "eu-west-1",
+				Bucket:          "station-legal-archive",
+				PathStyle:       false,
+				AccessKeyID:     "vault-kv://secret/manager/legal-archive#access_key_id",
+				SecretAccessKey: "file:/run/secrets/legal-archive-s3-secret-access-key",
+			},
+		},
 		Vault: config.VaultConfig{
 			Address:                 "https://vault.vault.svc:8200",
 			CACertFile:              "/etc/vault/ca.pem",

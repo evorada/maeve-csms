@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,18 +66,29 @@ type Config struct {
 	// ExportURLTTL is how long the URL to an export works; DefaultExportURLTTL when 0. It
 	// is files.MaxURLLifetime at most.
 	ExportURLTTL time.Duration
+	// ArchivePrefix is what the key of every object of a legal archive starts with: empty,
+	// or path segments that end with "/" (files.ValidKeyPrefix).
+	ArchivePrefix string
+	// ArchiveRetention is how long a legal archive is retained when the request names no
+	// date; DefaultArchiveRetention when 0. It is MaxArchiveDefaultRetention at most.
+	ArchiveRetention time.Duration
 }
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
-	if c.ExportURLTTL < 0 || c.ExportURLTTL > files.MaxURLLifetime {
+	switch {
+	case c.ExportURLTTL < 0 || c.ExportURLTTL > files.MaxURLLifetime:
 		return fmt.Errorf("tenantdata: the lifetime of the URL to an export must not be below 0 and is %s at most", files.MaxURLLifetime)
+	case !files.ValidKeyPrefix(c.ArchivePrefix):
+		return errors.New("tenantdata: the prefix of the legal archive must be empty or path segments that end with \"/\"")
+	case c.ArchiveRetention < 0 || c.ArchiveRetention > MaxArchiveDefaultRetention:
+		return fmt.Errorf("tenantdata: the retention of a legal archive must not be below 0 and is %s at most", MaxArchiveDefaultRetention)
 	}
 	return nil
 }
 
-// Service asks for and runs the exports of the data of the tenants. Make it with
-// NewService.
+// Service asks for and runs the jobs on the data of the tenants: the export and the legal
+// archive. Make it with NewService.
 type Service struct {
 	Jobs    store.TenantDataJobStore
 	Data    store.TenantDataStore
@@ -86,13 +98,17 @@ type Service struct {
 	// Files hands out the file service; nil when the manager has no file store. The
 	// service is asked for each time it is needed, because it can come after the manager
 	// has started.
-	Files  *files.Provider
-	Events events.Emitter
-	Clock  clock.PassiveClock
-	Config Config
+	Files *files.Provider
+	// Archive hands out the object store of the legal archive; nil when the manager has no
+	// legal archive. Like the file service it can come after the manager has started. The
+	// store can check its bucket and write a retained object, and nothing else.
+	Archive *files.ArchiveProvider
+	Events  events.Emitter
+	Clock   clock.PassiveClock
+	Config  Config
 
-	// Version is the version of the manager in the manifest of an export; when empty, the
-	// version of the build, or "dev".
+	// Version is the version of the manager in the manifest of an export and of a legal
+	// archive; when empty, the version of the build, or "dev".
 	Version string
 	// HeartbeatInterval, StaleAfter and MaxAttempts are the defaults when 0.
 	HeartbeatInterval time.Duration
@@ -101,7 +117,8 @@ type Service struct {
 }
 
 // NewService returns the service. files is nil when the manager has no file store:
-// exports are refused then (ErrNotConfigured), and the job does nothing.
+// exports are refused then (ErrNotConfigured), and no export job is run. The legal
+// archive is off until Service.Archive is set.
 func NewService(engine store.Engine, provider *files.Provider, emitter events.Emitter, clk clock.PassiveClock, cfg Config) (*Service, error) {
 	switch {
 	case engine == nil:
@@ -172,18 +189,24 @@ func Masked(job *store.TenantDataJob) bool {
 
 // tenant returns the canonical id of the org when it is a tenant, whatever its status.
 func (s *Service) tenant(ctx context.Context, orgId string) (string, error) {
+	id, _, err := s.lookupTenant(ctx, orgId)
+	return id, err
+}
+
+// lookupTenant returns the canonical id of the org and the tenant that it is.
+func (s *Service) lookupTenant(ctx context.Context, orgId string) (string, *store.Tenant, error) {
 	id, err := uuid.Parse(orgId)
 	if err != nil {
-		return "", fmt.Errorf("%w: %q is not an org id", ErrTenantNotFound, orgId)
+		return "", nil, fmt.Errorf("%w: %q is not an org id", ErrTenantNotFound, orgId)
 	}
 	tenant, err := s.Tenants.GetTenant(ctx, id.String())
 	if err != nil {
-		return "", fmt.Errorf("tenant %s: %w", id, err)
+		return "", nil, fmt.Errorf("tenant %s: %w", id, err)
 	}
 	if tenant == nil {
-		return "", fmt.Errorf("%w: %s", ErrTenantNotFound, id)
+		return "", nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
-	return id.String(), nil
+	return id.String(), tenant, nil
 }
 
 // RequestExport asks for an export of the data of the org and returns its job, which a
@@ -316,24 +339,49 @@ func (s *Service) Job() jobs.Job {
 	}}
 }
 
-// exportKinds are the kinds of job that RunOnce runs.
-var exportKinds = []store.TenantDataJobKind{store.TenantDataJobExport}
+// The sentence with which a job of each kind ends when it is given up, and the name of
+// the kind in the log.
+var (
+	abandonedErrors = map[store.TenantDataJobKind]string{
+		store.TenantDataJobExport:  errAbandoned,
+		store.TenantDataJobArchive: errArchiveAbandoned,
+	}
+	jobLogNames = map[store.TenantDataJobKind]string{
+		store.TenantDataJobExport:  "tenant export",
+		store.TenantDataJobArchive: "tenant archive",
+	}
+)
 
 // RunOnce claims one job and runs it, and reports whether there was one. A job that fails
 // ends failed with its error and is no error of the run; the error of the run is that the
 // job could not be run or recorded at all.
 //
-// Without a file store, and while the file store is not ready, no job is claimed: the
-// jobs stay queued and a later run takes them. A running job whose runner is gone (its
-// heartbeat is old) is claimed again and starts from the beginning, with a new file; one
-// that was claimed as often as a job may be ends failed.
+// Only the kinds of job that can run now are claimed: an export needs the file store, a
+// legal archive the object store of the legal archive. Without them, and while they are
+// not ready, their jobs stay queued and a later run takes them; the one does not wait for
+// the other. A running job whose runner is gone (its heartbeat is old) is claimed again
+// and starts from the beginning, with a new file; one that was claimed as often as a job
+// may be ends failed.
 func (s *Service) RunOnce(ctx context.Context) (bool, error) {
-	if s.Files == nil {
-		return false, nil
+	var (
+		kinds   []store.TenantDataJobKind
+		service *files.Service
+		archive files.ArchiveStore
+	)
+	// not ready yet: nothing is failed, the next run tries again
+	if s.Files != nil {
+		if ready, err := s.Files.Service(); err == nil {
+			service = ready
+			kinds = append(kinds, store.TenantDataJobExport)
+		}
 	}
-	service, err := s.Files.Service()
-	if err != nil {
-		// not ready yet: nothing is failed, the next run tries again
+	if s.Archive != nil {
+		if ready, err := s.Archive.Store(); err == nil {
+			archive = ready
+			kinds = append(kinds, store.TenantDataJobArchive)
+		}
+	}
+	if len(kinds) == 0 {
 		return false, nil
 	}
 
@@ -341,16 +389,20 @@ func (s *Service) RunOnce(ctx context.Context) (bool, error) {
 	// the end of the jobs that are given up and their events are one change, as the end of
 	// a job that was run is
 	var abandoned []*store.TenantDataJob
-	err = s.Tx.RunInTx(ctx, func(ctx context.Context) error {
-		var err error
-		abandoned, err = s.Jobs.FailStaleTenantDataJobs(ctx, exportKinds, now, s.staleAfter(), s.maxAttempts(), errAbandoned)
-		if err != nil {
-			return err
-		}
-		for _, job := range abandoned {
-			if err := s.Events.Emit(ctx, failedEvent(job, errAbandoned)); err != nil {
+	err := s.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		abandoned = nil
+		for _, kind := range kinds {
+			reason := abandonedErrors[kind]
+			stale, err := s.Jobs.FailStaleTenantDataJobs(ctx, []store.TenantDataJobKind{kind}, now, s.staleAfter(), s.maxAttempts(), reason)
+			if err != nil {
 				return err
 			}
+			for _, job := range stale {
+				if err := s.Events.Emit(ctx, failedEvent(job, reason)); err != nil {
+					return err
+				}
+			}
+			abandoned = append(abandoned, stale...)
 		}
 		return nil
 	})
@@ -358,21 +410,30 @@ func (s *Service) RunOnce(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("tenant data jobs: %w", err)
 	}
 	for _, job := range abandoned {
-		slog.Error("tenant export failed", "job", job.Id, "org", job.OrgId, "attempts", job.Attempts, "err", errAbandoned)
+		slog.Error(jobLogNames[job.Kind]+" failed", "job", job.Id, "org", job.OrgId, "attempts", job.Attempts, "err", abandonedErrors[job.Kind])
 	}
 
-	job, err := s.Jobs.ClaimTenantDataJob(ctx, exportKinds, now, s.staleAfter(), s.maxAttempts())
+	job, err := s.Jobs.ClaimTenantDataJob(ctx, kinds, now, s.staleAfter(), s.maxAttempts())
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("tenant data jobs: %w", err)
 	}
-	return true, s.runExport(ctx, service, job)
+	switch job.Kind {
+	case store.TenantDataJobExport:
+		return true, s.runExport(ctx, service, job)
+	case store.TenantDataJobArchive:
+		return true, s.runArchive(ctx, archive, job)
+	}
+	// the store gives only the kinds that were asked for
+	return true, fmt.Errorf("tenant data jobs: the job %s has the kind %q that was not claimed", job.Id, job.Kind)
 }
 
+// failedEvent is the event of a job that ended failed: tenant.export_failed or
+// tenant.archive_failed, with the fixed words of why.
 func failedEvent(job *store.TenantDataJob, reason string) events.Event {
-	return events.Event{
+	event := events.Event{
 		Type:         events.TypeTenantExportFailed,
 		OrgId:        job.OrgId,
 		ResourceType: events.ResourceTenantDataJob,
@@ -380,4 +441,61 @@ func failedEvent(job *store.TenantDataJob, reason string) events.Event {
 		Actor:        job.RequestedBy,
 		Data:         events.TenantExportFailedData{JobId: job.Id, OrgId: job.OrgId, Error: reason},
 	}
+	if job.Kind == store.TenantDataJobArchive {
+		event.Type = events.TypeTenantArchiveFailed
+		event.Data = events.TenantArchiveFailedData{JobId: job.Id, OrgId: job.OrgId, Error: reason}
+	}
+	return event
+}
+
+// working starts the heartbeats of a claimed job. It returns the context that the work on
+// the job runs with, and a function that ends the heartbeats and reports whether the job
+// was lost: a heartbeat said that the job is not the job of this runner any more, and the
+// context of the work was cancelled for that. When ctx ends, the job stays running: its
+// heartbeat grows old, and a later run claims it again.
+func (s *Service) working(ctx context.Context, job *store.TenantDataJob) (context.Context, func() bool) {
+	runCtx, stop := context.WithCancelCause(ctx)
+	var heartbeats sync.WaitGroup
+	heartbeats.Add(1)
+	go func() {
+		defer heartbeats.Done()
+		ticker := time.NewTicker(s.heartbeatInterval())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			err := s.Jobs.HeartbeatTenantDataJob(runCtx, job.Id, job.Attempts, s.Clock.Now())
+			switch {
+			case err == nil || runCtx.Err() != nil:
+			case errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound):
+				stop(errJobLost)
+				return
+			default:
+				// a heartbeat that could not be written is tried again at the next tick
+				slog.Warn(jobLogNames[job.Kind]+": heartbeat failed", "job", job.Id, "err", err)
+			}
+		}
+	}()
+	return runCtx, func() bool {
+		lost := errors.Is(context.Cause(runCtx), errJobLost)
+		stop(nil)
+		heartbeats.Wait()
+		return lost
+	}
+}
+
+// finish ends a job and emits its event as one change: there is no event for a job that
+// did not end, and no job that ended without its event. The event comes first, so that a
+// store whose transactions hold back only the events (the in-memory store) keeps to this
+// as well.
+func (s *Service) finish(ctx context.Context, finished *store.TenantDataJob, event events.Event) error {
+	return s.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		if err := s.Events.Emit(ctx, event); err != nil {
+			return err
+		}
+		return s.Jobs.FinishTenantDataJob(ctx, finished)
+	})
 }

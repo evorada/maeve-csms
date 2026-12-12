@@ -321,9 +321,9 @@ the files of an org reads from the replica. See
 ### The jobs on the data of a tenant
 
 `tenant_data_jobs` has the jobs that the control plane asks for on the data of a tenant:
-an export today (the kinds `archive` and `purge` are known to the table and never made
-yet). A job belongs to one org, and an org has one queued or running job of a kind at
-most (a partial unique index), so that a request that is sent twice gets the same job.
+an export or a legal archive today (the kind `purge` is known to the table and never
+made yet). A job belongs to one org, and an org has one queued or running job of a kind
+at most (a partial unique index), so that a request that is sent twice gets the same job.
 
 An instance claims the oldest job with `FOR UPDATE SKIP LOCKED`, sets it running, and
 writes a heartbeat while it works. A running job whose heartbeat is old is claimed again
@@ -332,7 +332,10 @@ as often as it may be ends failed. The heartbeat and the end of a job are only w
 for the attempt of the instance that writes them, so an instance whose job was claimed
 again changes nothing. The row keeps the id and the object key of the file of an export,
 its size and SHA-256 and the number of rows of each dataset; never a URL to the file,
-and in `error` never what a database or an object store said.
+and in `error` never what a database or an object store said. Of a legal archive it
+keeps the key of the manifest, the size and SHA-256 of the manifest, and the number of
+rows of each of its files; `params` holds until when the archive is retained and the
+reason that the caller gave.
 
 What an export reads is said in one place, the registry of the datasets
 (`store.TenantDatasets`): for each dataset its table, how its rows belong to an org, the
@@ -347,6 +350,21 @@ whether an export has it.** A column that holds a secret is left out, never expo
 Each dataset is read in a read-only transaction of its own, with the time zone UTC, from
 the read replica when one is configured. See
 [the configuration](../../config/README.md#the-export-of-the-data-of-a-tenant).
+
+What a legal archive reads is said in the same way (`store.TenantArchiveSets`): every CDR
+of the org, the rows of `transactions` that these CDRs name, and the versions of the
+tariffs of the org that they name. Each set is a subset of the columns of a dataset
+above, so a column that an export leaves out for being a secret can never be in an
+archive; the identifiers of tokens are not masked. All three sets are read in **one**
+read-only transaction with the isolation level repeatable read, on the primary and never
+on the read replica: the sessions and tariff versions are those of exactly the CDRs that
+were read. The transaction stays open while the archive is written to the object store,
+and holds back the cleanup of rows that change meanwhile. See
+[the configuration](../../config/README.md#the-legal-archive-of-a-tenant).
+
+`SetTenantStatus` is one conditional statement: a tenant that is cancelled is not
+suspended by it (the row stays as it is), every other change of the status is written,
+and `updated_at` moves only when the status changes.
 
 ## Troubleshooting
 

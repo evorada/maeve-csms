@@ -578,6 +578,9 @@ type TenantDataStore interface {
 	// here: that is for the caller, who knows whether the export is masked. A dataset that
 	// is not in TenantDatasets is an error.
 	ExportTenantDataset(ctx context.Context, orgId string, dataset TenantDataset, emit func(row json.RawMessage) error) (int64, error)
+
+	// TenantArchiveStore reads what the legal archive of a tenant holds, in one snapshot.
+	TenantArchiveStore
 }
 
 func plain(names ...string) []TenantDataColumn {

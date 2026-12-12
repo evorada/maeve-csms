@@ -110,7 +110,11 @@ paths:
     post:
       operationId: suspendTenant
       summary: Suspend a tenant
-      description: Sets the status of the tenant to `suspended`. Charge stations stay connected and charging goes on. Suspending a suspended tenant changes nothing.
+      description: |
+        Sets the status of the tenant to `suspended`. Charge stations stay connected and
+        charging goes on. Suspending a suspended tenant changes nothing. A cancelled tenant
+        is not suspended: it stays `cancelled`, and the answer says so. Only
+        `POST /tenants/{orgId}:resume` takes a cancellation back.
       responses:
         '200':
           description: The state of the tenant after the request
@@ -134,7 +138,39 @@ paths:
     post:
       operationId: resumeTenant
       summary: Resume a tenant
-      description: Sets the status of the tenant to `active`. Resuming an active tenant changes nothing.
+      description: Sets the status of the tenant to `active`, whether it was suspended or cancelled. Resuming an active tenant changes nothing.
+      responses:
+        '200':
+          description: The state of the tenant after the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantState'
+        '400':
+          $ref: '#/components/responses/InvalidOrgId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/TenantNotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /tenants/{orgId}:cancel:
+    parameters:
+      - $ref: '#/components/parameters/OrgId'
+    post:
+      operationId: cancelTenant
+      summary: Cancel a tenant
+      description: |
+        Sets the status of the tenant to `cancelled`, whether it was active or suspended:
+        the tenant has ended its contract. Charge stations stay connected and charging goes
+        on; nothing of the tenant is deleted. Like a suspended tenant it cannot create or
+        change anything through the API. Cancelling a cancelled tenant changes nothing and
+        answers the same. `POST /tenants/{orgId}:resume` makes the tenant active again.
+
+        A cancelled tenant is what `POST /tenants/{orgId}:archive` asks for: the legal
+        archive is written for a tenant that is cancelled.
       responses:
         '200':
           description: The state of the tenant after the request
@@ -440,6 +476,113 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /tenants/{orgId}:archive:
+    parameters:
+      - $ref: '#/components/parameters/OrgId'
+    post:
+      operationId: archiveTenant
+      summary: Ask for the legal archive of a cancelled tenant
+      description: |
+        Makes a job that writes what has to be kept of the tenant after its contract has
+        ended into the legal archive of the manager, and answers at once with the job: the
+        archive is written later, by a job of the manager. Read the job
+        (`GET /tenants/{orgId}/jobs/{jobId}`) until its status is `succeeded` or `failed`.
+        The events `cpms.tenant.archive_completed` and `cpms.tenant.archive_failed` say
+        the same.
+
+        Only a tenant with the status `cancelled` is archived: cancel it first
+        (`POST /tenants/{orgId}:cancel`). Charge stations of a cancelled tenant keep
+        charging, so an archive holds what there was when it was written: ask again for a
+        new one when CDRs were made after it.
+
+        The archive is three files of JSON lines, each gzip-compressed, and a
+        `manifest.json` that is written last: every CDR of the org (`cdrs.ndjson.gz`), the
+        sessions that these CDRs were made from (`sessions.ndjson.gz`) and the versions of
+        the tariffs that they were priced with (`tariff_versions.ndjson.gz`), all read at
+        one moment. Only the data of the org itself is in it, never that of the orgs below
+        it. The identifiers of tokens are written as they are: the archive is the record
+        that the law asks for. The manifest names the number of rows and the SHA-256 of
+        each file as it is stored.
+
+        The objects are written with an object lock (mode `GOVERNANCE`) until
+        `retain_until`, in a bucket of their own (`[legal_archive]` of the manager). The
+        manager cannot change or delete them, and this API has no call that does. There
+        is no URL to an archive: who may read it reads it from the bucket. Before
+        anything is written the manager asks the bucket whether it has an object lock, a
+        default retention with the mode `GOVERNANCE` and a default encryption; when it
+        has not, the job fails with an `error` that starts with
+        `archive_bucket_not_compliant` and nothing is written.
+
+        An org has one archive in progress at most: while one is queued or running, a
+        request that asks the same (the same `retain_until`, or none, and the same
+        `reason`) answers with that job, and a request that asks something else is
+        refused. After a job has ended, a request makes a new job with a new archive
+        beside the earlier ones.
+
+        What is checked, in this order: the org id (400), the body (400, 413), whether
+        the manager keeps jobs (501), whether it has a legal archive (503), the fields
+        of the body (422), the tenant (404), its status (409), an archive in progress
+        (409).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantArchiveRequest'
+      responses:
+        '202':
+          description: The job of the archive; the one that is in progress when there is one that was asked for the same
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantDataJob'
+        '400':
+          description: The org id is not a UUID, or the body cannot be read or has a field that this request does not have; `field` names what is wrong
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/TenantNotFound'
+        '409':
+          description: |
+            `tenant_not_cancelled`: the tenant is not cancelled; `archive_in_progress`:
+            an archive of the org that was asked for with another `retain_until` or
+            another `reason` is queued or running
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: The body is too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: |
+            `invalid_field`: `retain_until` is not a date, not in the future or more than
+            30 years from now, or `reason` is too long; `field` names which
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The storage of the manager keeps no jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: '`archive_not_configured`: the manager has no legal archive (`legal_archive.enabled`) to write to; no job is made'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /tenants/{orgId}/jobs/{jobId}:
     parameters:
       - $ref: '#/components/parameters/OrgId'
@@ -462,6 +605,11 @@ paths:
 
         The URL to an unmasked export is only given to a caller with the permission
         `cpms.message_log.read_sensitive`; another caller gets the job without it.
+
+        An archive job says until when its objects are retained (`retain_until`) and,
+        when it has succeeded, the key of its manifest in the bucket of the legal archive
+        (`manifest_key`), with the SHA-256 and the size of the manifest. It never carries
+        a URL.
       responses:
         '200':
           description: The job
@@ -1255,6 +1403,29 @@ components:
           description: |
             Whether the identifiers of tokens are written as they are. Needs the
             permission `cpms.message_log.read_sensitive` on the token of the caller.
+    TenantArchiveRequest:
+      type: object
+      description: What a legal archive is asked to be. The body may be left out.
+      properties:
+        retain_until:
+          type: string
+          format: date
+          x-go-type: string
+          example: '2036-12-31'
+          description: |
+            The last day on which the objects of the archive are retained, as
+            `YYYY-MM-DD`: they are locked until the end of that day in UTC, which is
+            00:00:00 UTC of the day after. It must be in the future and 30 years from now
+            at most. Left out, the objects are retained for the default of the manager
+            from now on (`legal_archive.default_retention`, 87600 hours unless it is
+            configured otherwise).
+        reason:
+          type: string
+          maxLength: 500
+          description: |
+            Why the archive is made, in the words of the caller: 500 characters at most.
+            It is kept with the job and written into the manifest of the archive. Do not
+            put a secret into it.
     TenantDataJob:
       type: object
       description: A job on the data of a tenant.
@@ -1281,7 +1452,7 @@ components:
             - export
             - archive
             - purge
-          description: What the job does. Only `export` jobs are made today.
+          description: What the job does. `export` and `archive` jobs are made today.
         status:
           type: string
           enum:
@@ -1312,14 +1483,34 @@ components:
           additionalProperties:
             type: integer
             format: int64
-          description: The number of rows per dataset, when the job has succeeded
+          description: |
+            The number of rows per dataset, when the job has succeeded. Of an archive:
+            `cdrs`, `sessions` and `tariff_versions`.
         sha256:
           type: string
-          description: The SHA-256 of the file in lowercase hex, when the job has succeeded
+          description: |
+            The SHA-256 of the file in lowercase hex, when the job has succeeded. Of an
+            archive: that of its manifest, which names the SHA-256 of each of its files.
         size_bytes:
           type: integer
           format: int64
-          description: The size of the file, when the job has succeeded
+          description: The size of the file, when the job has succeeded. Of an archive - that of its manifest.
+        retain_until:
+          type: string
+          format: date-time
+          description: |
+            Archive only - the moment until which the objects of the archive are locked
+            in the legal archive, in UTC.
+        reason:
+          type: string
+          description: Archive only - why the archive was asked for, in the words of who asked, when a reason was given
+        manifest_key:
+          type: string
+          description: |
+            Succeeded archive only - the key of the manifest of the archive in the bucket
+            of the legal archive. The files of the archive are beside it, under the same
+            prefix, with the names that the manifest gives. Not a URL: the archive is read
+            from the bucket by who may read it.
         download_url:
           type: string
           description: |

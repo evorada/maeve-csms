@@ -521,6 +521,10 @@ type Querier interface {
 	SetSessionRuleEventCommand(ctx context.Context, arg SetSessionRuleEventCommandParams) (int64, error)
 	SetSigningIntermediate(ctx context.Context, arg SetSigningIntermediateParams) (int64, error)
 	SetStationLocation(ctx context.Context, arg SetStationLocationParams) (int64, error)
+	// One statement decides and writes: a cancelled tenant that is asked to be suspended stays
+	// cancelled, every other status is set as it is asked for. The row is matched either way,
+	// so that the caller can tell a tenant that keeps its status from one that does not exist.
+	// updated_at moves only when the status does.
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
 	// The tokens of the org with the UID, of every party, go into the group (NULL: into no
 	// group). No row is changed when the group is not a group of the org.

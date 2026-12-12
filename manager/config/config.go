@@ -197,9 +197,15 @@ type Config struct {
 	// while (files.ErrNotReady) when Vault did not give a secret while the manager
 	// started: whoever starts the manager runs the provider, which tries again.
 	Files *files.Provider
-	// TenantData asks for and writes the exports of the data of the tenants that the
-	// control plane asks for. It is nil with Firestore storage. Without [files] it
-	// refuses every export.
+	// LegalArchive hands out the object store of the legal archive, where the archives of
+	// cancelled tenants are written and locked. It is nil unless [legal_archive] is
+	// enabled. Enabled, the store can still be missing for a while
+	// (files.ErrArchiveNotReady) when its access key could not be read while the manager
+	// started: whoever starts the manager runs the provider, which tries again.
+	LegalArchive *files.ArchiveProvider
+	// TenantData asks for and writes the exports and the legal archives of the data of
+	// the tenants that the control plane asks for. It is nil with Firestore storage.
+	// Without [files] it refuses every export, without [legal_archive] every archive.
 	TenantData *tenantdata.Service
 }
 
@@ -457,6 +463,13 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// checked whether the legal archive is on or not; nothing is read and nothing
+	// connects
+	legalArchive, err := parseLegalArchiveConfig(&cfg.LegalArchive, &cfg.Files.S3, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -623,8 +636,14 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	if err != nil {
 		return nil, err
 	}
-	// nothing runs until the control plane asks for an export
-	c.TenantData, err = getTenantDataService(tenantData, cfg.Storage.Type, c.Storage, c.Files, c.Events)
+	// off by default: nothing is read then, no secret either. On, nothing about it stops
+	// the manager
+	c.LegalArchive, err = getLegalArchive(ctx, &cfg.LegalArchive, cfg.Storage.Type, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
+	// nothing runs until the control plane asks for an export or an archive
+	c.TenantData, err = getTenantDataService(tenantData, legalArchive, cfg.Storage.Type, c.Storage, c.Files, c.LegalArchive, c.Events)
 	if err != nil {
 		return nil, err
 	}

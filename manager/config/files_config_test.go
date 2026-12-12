@@ -54,7 +54,12 @@ func secretFileRef(t *testing.T, value string) string {
 // replaces its earlier value, so that a test changes one key of the section that its
 // fixture gives (TOML refuses a key that is there twice).
 func filesSection(lines ...string) string {
-	table := "[files]"
+	return tomlTables("[files]", lines...)
+}
+
+// tomlTables renders the lines of a table and of the tables that the lines name, as
+// filesSection does for [files].
+func tomlTables(table string, lines ...string) string {
 	tables := []string{table}
 	keys := map[string][]string{}
 	values := map[string]string{}

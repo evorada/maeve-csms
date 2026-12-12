@@ -394,6 +394,26 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e1","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
 				`"error":"the export could not be written"}`,
 		},
+		"tenant.archive_completed": {
+			payload: events.TenantArchiveCompletedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e2", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				ManifestKey: "cpms/0193b2c4-0000-7000-8000-0000000000a1/0193b2c4-0000-7000-8000-0000000000e2/attempt-1/manifest.json",
+				Sha256:      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+				SizeBytes:   612, RetainUntil: payloadTime, Counts: map[string]int64{"cdrs": 12, "sessions": 11, "tariff_versions": 2},
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e2","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"manifest_key":"cpms/0193b2c4-0000-7000-8000-0000000000a1/0193b2c4-0000-7000-8000-0000000000e2/attempt-1/manifest.json",` +
+				`"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","size_bytes":612,` +
+				`"retain_until":"2026-11-27T10:30:00Z","counts":{"cdrs":12,"sessions":11,"tariff_versions":2}}`,
+		},
+		"tenant.archive_failed": {
+			payload: events.TenantArchiveFailedData{
+				JobId: "0193b2c4-0000-7000-8000-0000000000e2", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
+				Error: "the legal archive could not be written",
+			},
+			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e2","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
+				`"error":"the legal archive could not be written"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -421,7 +441,7 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 25)
+	assert.Len(t, events.AllTypes, 27)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
@@ -429,6 +449,7 @@ func TestAllTypesCanBeEmitted(t *testing.T) {
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
 		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
 		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
+		"tenant.archive_completed", "tenant.archive_failed",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

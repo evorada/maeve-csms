@@ -114,14 +114,28 @@ func TestBackgroundJobs(t *testing.T) {
 		}
 	})
 
-	// an export is a file of the file store: without one there is no export to write
-	t.Run("the exports of the tenants without a file store", func(t *testing.T) {
+	// an export is a file of the file store and an archive is written to the legal
+	// archive: with neither there is nothing that the job could write
+	t.Run("the jobs of the tenants without a file store and without a legal archive", func(t *testing.T) {
 		withoutFiles := *settings
 		var err error
 		withoutFiles.TenantData, err = tenantdata.NewService(engine, nil, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry"},
 			jobNames(backgroundJobs(&withoutFiles)))
+	})
+
+	// the legal archive does not need the file store: the job runs for the archives alone
+	t.Run("the legal archive without a file store", func(t *testing.T) {
+		withArchive := *settings
+		var err error
+		withArchive.LegalArchive, err = filesvc.NewArchiveProvider(filesvc.NewMemoryArchiveStore())
+		require.NoError(t, err)
+		withArchive.TenantData, err = tenantdata.NewService(engine, nil, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
+		require.NoError(t, err)
+		withArchive.TenantData.Archive = withArchive.LegalArchive
+		assert.Equal(t, []string{"sync-settings", "sync-certificates", "sync-triggers", "reservation-expiry", tenantdata.JobName},
+			jobNames(backgroundJobs(&withArchive)))
 	})
 
 	// a manager that cannot create the key of a tenant CA has nothing to renew

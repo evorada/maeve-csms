@@ -119,6 +119,14 @@ func (s *Server) ResumeTenant(w http.ResponseWriter, r *http.Request, orgId OrgI
 	s.setTenantStatus(w, r, orgId, store.TenantStatusActive)
 }
 
+// CancelTenant sets the status of the tenant to cancelled: it has ended its contract. As
+// with a suspension the tenant cannot change its data through the API any more, and its
+// charge stations are not touched: they stay connected, and charging goes on. Nothing is
+// deleted.
+func (s *Server) CancelTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) {
+	s.setTenantStatus(w, r, orgId, store.TenantStatusCancelled)
+}
+
 func (s *Server) setTenantStatus(w http.ResponseWriter, r *http.Request, orgId string, status store.TenantStatus) {
 	id, ok := canonicalOrgId(orgId)
 	if !ok {
@@ -126,6 +134,8 @@ func (s *Server) setTenantStatus(w http.ResponseWriter, r *http.Request, orgId s
 		return
 	}
 
+	// the store decides what becomes of the status in one step: a cancelled tenant that
+	// is asked to be suspended stays cancelled, and the answer says what the status is
 	found, err := s.Tenants.SetTenantStatus(r.Context(), id, status)
 	// also after an error: the store may have changed the status and failed to say so
 	s.invalidate(id)

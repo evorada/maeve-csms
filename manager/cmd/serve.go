@@ -168,6 +168,11 @@ the gateway and send appropriate responses.`,
 		if settings.Files != nil {
 			go settings.Files.Run(ctx)
 		}
+		// the same for the store of the legal archive, whose access key could not be
+		// read: an archive that is asked for meanwhile waits
+		if settings.LegalArchive != nil {
+			go settings.LegalArchive.Run(ctx)
+		}
 
 		// the CAs of the tenants that are asked for are created in the background until
 		// the manager stops
@@ -389,10 +394,11 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	if settings.Files != nil {
 		jobList = append(jobList, settings.Files.Job())
 	}
-	// the exports of the data of a tenant that the control plane asked for; they are
-	// files of the file service, so there are none without it, and a run without a
-	// queued export does nothing
-	if settings.TenantData != nil && settings.Files != nil {
+	// the exports and the legal archives of the data of a tenant that the control plane
+	// asked for. An export is a file of the file service and an archive is written to
+	// the legal archive: the job takes only the kinds whose store is there, so it runs
+	// with either, and a run without a queued job does nothing
+	if settings.TenantData != nil && (settings.Files != nil || settings.LegalArchive != nil) {
 		jobList = append(jobList, settings.TenantData.Job())
 	}
 	return jobList

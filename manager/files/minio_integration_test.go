@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -40,7 +41,9 @@ import (
 // of the Manager workflow). TEST_MINIO_IMAGE names another image of MinIO. TEST_S3_ENDPOINT (host:port)
 // uses an object store that runs already, as a service container of a pipeline does, with
 // TEST_S3_ACCESS_KEY_ID and TEST_S3_SECRET_ACCESS_KEY, and TEST_S3_USE_SSL=true for TLS;
-// the tests create a bucket of their own there.
+// the tests create a bucket of their own there. The tests of the legal archive make
+// buckets with a default encryption: an object store that runs already needs a key for
+// that (MINIO_KMS_SECRET_KEY, as the container has it), or those tests are skipped.
 const (
 	// the image is pinned: the tests rely on a server that refuses a conditional write
 	// (If-None-Match: *) of an object that exists, also at the end of a multipart upload
@@ -49,6 +52,10 @@ const (
 	minioRootUser     = "maeve-test-access-key"
 	minioRootPassword = "maeve-test-secret-key-0123456789" // #nosec G101 -- the key of a test container
 )
+
+// minioKMSKey is the key with which the test container encrypts: a name and 32 bytes in
+// base64. A test value, not the key of anything else.
+var minioKMSKey = "maeve-test-key:" + base64.StdEncoding.EncodeToString([]byte("maeve-test-kms-key-0123456789abc"))
 
 var (
 	minioEndpoint  string
@@ -79,7 +86,12 @@ func TestMain(m *testing.M) {
 			ContainerRequest: testcontainers.ContainerRequest{
 				Image:        image,
 				ExposedPorts: []string{"9000/tcp"},
-				Env:          map[string]string{"MINIO_ROOT_USER": minioRootUser, "MINIO_ROOT_PASSWORD": minioRootPassword},
+				Env: map[string]string{
+					"MINIO_ROOT_USER": minioRootUser, "MINIO_ROOT_PASSWORD": minioRootPassword,
+					// a key of the server itself, with which a bucket can have a default
+					// encryption: the bucket of a legal archive needs one
+					"MINIO_KMS_SECRET_KEY": minioKMSKey,
+				},
 				// the server itself, whatever start script the image has
 				Entrypoint: []string{"minio"},
 				Cmd:        []string{"server", "/tmp/minio-data", "--address", ":9000"},

@@ -143,6 +143,16 @@ Configuration is defined in TOML.
 | files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
 | tenant_data   | export_url_ttl              | string | How long the URL to an export of the data of a tenant works, e.g. `"24h"` (the default). Positive, `"168h"` (7 days) at most. See [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) |
 | tenant_data   | export_retention            | string | How long the file of an export is kept after it was written, e.g. `"720h"` (the default, 30 days). Positive: an export is never kept for ever |
+| legal_archive | enabled                     | bool   | Whether the manager has a legal archive: a bucket with an object lock into which it writes what has to be kept of a cancelled tenant when the platform asks for it. Default `false`: the section is checked for its form, no secret is read and nothing connects. See [the legal archive of a tenant](#the-legal-archive-of-a-tenant). With Firestore storage the manager starts without it (a warning in the log) |
+| legal_archive | prefix                      | string | What the key of every object of an archive starts with, e.g. `"cpms/"` (the default): empty, or path segments of letters, digits, `.`, `_` and `-`, each ended by a slash |
+| legal_archive | default_retention           | string | How long the objects of an archive are locked when the request names no date, e.g. `"87600h"` (the default: 3650 days, which is two or three days less than ten calendar years). Positive, `"262800h"` (30 years of 365 days) at most |
+| legal_archive.s3 | endpoint                 | string | Host and port at which the manager reaches the object store of the archive, without a scheme, e.g. `"minio.minio.svc:9000"`. Required with `enabled = true` |
+| legal_archive.s3 | use_ssl                  | bool   | Whether the manager talks TLS to `endpoint`. Default `true` |
+| legal_archive.s3 | region                   | string | The region of the bucket. Default `"us-east-1"`, which MinIO takes |
+| legal_archive.s3 | bucket                   | string | The bucket of the archive. Required with `enabled = true`. Not the bucket of `[files.s3]`: the same bucket at the same endpoint (also the public one of the files) stops the manager at its start. The manager never creates it and never changes how it is set up |
+| legal_archive.s3 | path_style               | bool   | Whether the bucket is in the path of a URL (the default `true`, as MinIO has it) or in the name of the host |
+| legal_archive.s3 | access_key_id            | string | A [secret reference](#the-file-store) to the id of the access key that writes the archive. Default `"file:/vault/secrets/maeve-legal-archive-s3-access-key-id"` |
+| legal_archive.s3 | secret_access_key        | string | A [secret reference](#the-file-store) to the secret of that access key. Default `"file:/vault/secrets/maeve-legal-archive-s3-secret-access-key"` |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -185,6 +195,14 @@ charge stations (`cpms.connector.command`) and the station PKI of the tenant (`c
 certificates and the certificates of its charge stations) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
+
+A tenant that has ended its contract is cancelled by the platform (`POST /_control/v1/tenants/{orgId}:cancel`,
+from active or from suspended). For the API a cancelled tenant is like a suspended one: the same operations are
+answered with `403` and the error `tenant_suspended`, and everything else stays possible. Its charge stations
+connect, authorize and charge as before, and nothing of the tenant is deleted. Suspending a cancelled tenant
+changes nothing: it stays cancelled. `POST /_control/v1/tenants/{orgId}:resume` makes a tenant active again,
+whether it was suspended or cancelled. A cancelled tenant is what
+[the legal archive](#the-legal-archive-of-a-tenant) is written for.
 
 The entitlements that the platform sends with a tenant (`mode = "multi"`) can limit its connectors with
 `cpms.connectors.max`. While the `enforcement` of that limit is `hard`, a new charge station is not registered
@@ -477,8 +495,10 @@ storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every ho
 only with a `[pki] key_backend` that creates keys, see
 [the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
 only with `[files] enabled`, see [the file store](#the-file-store)), and
-`tenant-data-jobs` (every 30 seconds, only with `[files] enabled` and not with Firestore
-storage, see [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant)).
+`tenant-data-jobs` (every 30 seconds, only with `[files] enabled` or
+`[legal_archive] enabled` and not with Firestore storage, see
+[the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) and
+[the legal archive of a tenant](#the-legal-archive-of-a-tenant)).
 A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
@@ -1487,7 +1507,9 @@ short.
 
 The platform can ask the manager for a copy of what the manager holds about one tenant:
 for the tenant itself (data portability), and before the tenant is removed. The copy is
-one file, written by a background job and handed out with a URL.
+one file, written by a background job and handed out with a URL. What the law asks to be
+kept of a tenant after its contract has ended is not an export: see
+[the legal archive of a tenant](#the-legal-archive-of-a-tenant).
 
 `POST /_control/v1/tenants/{orgId}:export` (operation `exportTenant` of
 [`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)) asks for it and is
@@ -1631,6 +1653,164 @@ jobs: both requests are answered with 501.
 [tenant_data]
 export_url_ttl = "24h"
 export_retention = "720h"
+```
+
+#### The legal archive of a tenant
+
+When a tenant has ended its contract, the law still asks for its invoicing records for
+years. The platform can ask the manager to write them into a legal archive: a bucket of
+an S3 object store with an object lock, in which what was written cannot be changed or
+deleted until its retention ends. The manager only ever writes there. It has no call, no
+job and no setting that deletes or changes an object of the archive.
+
+**The order.** Cancel the tenant (`POST /_control/v1/tenants/{orgId}:cancel`), then ask
+for the archive (`POST /_control/v1/tenants/{orgId}:archive`, operation `archiveTenant`
+of [`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)). The request is
+answered at once with `202` and a job, which
+`GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows like the job of an export. Both
+are for a service of the platform with the permission `cpms.tenant.manage`. Only a
+tenant with the status `cancelled` is archived: for another one the request is answered
+with 409 (`tenant_not_cancelled`), and a job whose tenant was made active again before
+it ran fails without writing. The charge stations of a cancelled tenant keep charging,
+so CDRs can still be made after an archive was written: an archive holds what there was
+at the moment it was read, and a later request writes a new, whole archive beside it.
+
+**The request.** The body is optional:
+
+```json
+{"retain_until": "2036-12-31", "reason": "end of contract"}
+```
+
+* `retain_until` is the last day on which the objects are locked, as `YYYY-MM-DD`. They
+  are locked through the whole of that day in UTC: until 00:00:00 UTC of the day after.
+  The day must not be over, and it is 30 years from now at most: a date further away is
+  taken for a typing mistake, because an object that is locked cannot be corrected.
+  Without it the objects are locked for `default_retention` from the moment of the
+  request (rounded up to a whole second).
+* `reason` is free text of the caller, 500 characters at most. It is kept with the job
+  and written into the manifest. The manager never logs it and puts it into no event.
+
+A field that the request does not have (a misspelled `retain_until`, say) is refused
+with 400 and not skipped, and a `retain_until` that is not a date, that is over or too
+far away, and a `reason` that is too long are refused with 422 and the `field`. What is
+checked, in this order: the org id (400), the body (400, 413), whether the storage keeps
+jobs (501), whether the manager has a legal archive (503 `archive_not_configured`), the
+fields (422), the tenant (404), its status (409 `tenant_not_cancelled`), an archive in
+progress (409 `archive_in_progress`).
+
+**One archive at a time.** While an archive of a tenant is queued or running, a request
+that asks the same (the same `retain_until`, or none, and the same `reason`) is answered
+with that job again, and a request that asks something else with 409
+(`archive_in_progress`). After the job has ended, a request makes a new job.
+
+**What is written.** Below `{prefix}{org id}/{job id}/attempt-{n}/`, where `n` counts
+how often the job was started:
+
+* `cdrs.ndjson.gz`: every CDR of the org, with every column that
+  [an export](#the-export-of-the-data-of-a-tenant) has for a CDR. The identifiers of
+  tokens are written as they are: the archive is the record that the law asks for.
+* `sessions.ndjson.gz`: the sessions that these CDRs were made from (the rows of
+  `transactions` that a CDR of the org names by charge station and transaction id), also
+  when the charge station belongs to another org today. Without the columns that say
+  nothing about what was charged and billed (the token group, the working state of the
+  cost and idle calculation, the reservation). The times of a session are written as
+  they are stored, without an offset; they are UTC.
+* `tariff_versions.ndjson.gz`: the versions of the tariffs of the org that these CDRs
+  were priced with, without who created them.
+* `manifest.json`, written last: `product`, `app_version`, `org_id`, `job_id`,
+  `generated_at`, `retain_until`, `retention_mode` (`"GOVERNANCE"`), `reason`,
+  `requested_by` and, for each of the three files, its name, its number of rows and the
+  SHA-256 of the object as it is stored (the compressed bytes).
+
+Each file is JSON lines (one object per row), compressed with gzip. All three are read
+at one moment: one read-only transaction of the primary database (repeatable read, never
+the read replica), so the sessions and tariff versions are those of exactly the CDRs in
+the archive. That transaction stays open while the archive is written, which keeps the
+database from cleaning up rows that were changed meanwhile; for a tenant with very many
+CDRs, ask for the archive when the database is not busy. Only the data of the org itself
+is archived, never that of the orgs below it. The rows go from the database to the
+object store one by one, so an archive costs the same memory whatever its size.
+
+Every object is written once, with the retention mode `GOVERNANCE` until `retain_until`.
+An archive counts only with its manifest, and the archive of a job is the one whose
+manifest the job names. When an attempt does not finish (the instance of the manager
+died, or the object store failed halfway), its objects stay in the bucket, locked like
+the others: the manager cannot remove them. The next attempt writes under its own
+`attempt-{n}/`, so it never meets them. Objects under a prefix that no succeeded job
+names are leftovers of that kind and hold nothing that the archive of the job does not
+hold.
+
+**The job.** The job `tenant-data-jobs` writes the archives as it writes the exports:
+one instance of the manager at a time, with a heartbeat, started again by another
+instance after 5 minutes without one, given up after 3 starts. A job that succeeded
+answers with the number of rows (`counts`: `cdrs`, `sessions`, `tariff_versions`), with
+`retain_until`, and with `manifest_key`, `sha256` and `size_bytes` of the manifest.
+There is never a URL to an archive: who may read it reads it from the bucket. A job that
+failed has an `error` in fixed words, and a new request makes a new job.
+
+**The bucket.** Each time an archive job runs, before it writes anything, the manager
+asks the object store about the bucket (it also does so once when it starts, for the
+log). The bucket must
+
+* exist, **with an object lock**. A bucket only gets an object lock when it is created
+  (`mc mb --with-lock`, `aws s3api create-bucket --object-lock-enabled-for-bucket`); it
+  cannot be added later;
+* have a **default retention with the mode `GOVERNANCE`** (of any length: every object
+  of an archive carries its own date);
+* have a **default encryption** (SSE-S3 or SSE-KMS).
+
+When it does not, the job fails with an `error` that starts with
+`archive_bucket_not_compliant` and says what is missing, and nothing is written. An
+object store that does not answer, and one that does not let the manager ask, fail the
+job with their own words. The manager never creates the bucket and never changes its
+settings.
+
+**The access key of the writer.** The manager needs a key that can ask the bucket how
+it is set up and write objects with a retention, and nothing else. It must not be able
+to delete an object or a version (`s3:DeleteObject`, `s3:DeleteObjectVersion`), to lift
+a retention (`s3:BypassGovernanceRetention`) or to change the bucket. The manager sends
+none of these requests; without the permissions it could not, whatever went wrong in
+it. Use a key of its own for the archive, not the key of the file store. The policy, and
+how the bucket is made, are in
+[the object store of the legal archive](../../docs/manager.md#the-object-store-of-the-legal-archive).
+
+**Correcting an archive** (personal data that has to be erased before its time, an
+archive that was written for the wrong tenant) is not something the manager does. With
+the mode `GOVERNANCE` a platform administrator who has `s3:BypassGovernanceRetention`
+can remove a version of an object before its retention ends: a break-glass act outside
+the manager, with a key that the manager never holds.
+
+**Events.** When an archive has ended, the manager emits `tenant.archive_completed`
+(with the job, the key of the manifest, its SHA-256 and size, `retain_until` and the
+number of rows of each file; no reason) or `tenant.archive_failed` (with the job and the
+error), for the org of the tenant; see [domain events](#domain-events).
+
+**Nothing about the legal archive stops the manager.** The section is checked for its
+form when the manager starts, enabled or not, and a value that is not valid stops it
+with an error that names the key. Beyond that the charge stations are served whatever
+the archive does: an access key that cannot be read yet (Vault does not give it, the
+file is not rendered) leaves the manager without the store of the archive, it tries
+again until the key is there, and requests are taken meanwhile and their jobs wait; a
+bucket that is missing or not set up right, and an object store that does not answer,
+are logged as errors at the start and fail the archive jobs until they are right. With
+`enabled = false` a request is answered with 503 (`archive_not_configured`) and no job
+is made. The legal archive does not need the file store, and the file store does not
+need it. Firestore storage keeps no jobs: the request is answered with 501.
+
+The access key is given as [secret references](#the-file-store), like that of the file
+store: never as a value in the configuration.
+
+```toml
+[legal_archive]
+enabled = true
+prefix = "cpms/"
+default_retention = "87600h"
+
+[legal_archive.s3]
+endpoint = "minio.minio.svc:9000"
+bucket = "maeve-legal-archive"
+access_key_id = "vault-kv://secret/maeve/legal-archive#access_key_id"
+secret_access_key = "vault-kv://secret/maeve/legal-archive#secret_access_key"
 ```
 
 ### Contract certificate validator

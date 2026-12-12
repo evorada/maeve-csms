@@ -55,6 +55,7 @@ type BaseConfig struct {
 	PKI                       PKIConfig                       `mapstructure:"pki" toml:"pki"`
 	Files                     FilesConfig                     `mapstructure:"files" toml:"files"`
 	TenantData                TenantDataConfig                `mapstructure:"tenant_data" toml:"tenant_data"`
+	LegalArchive              LegalArchiveConfig              `mapstructure:"legal_archive" toml:"legal_archive"`
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
@@ -261,6 +262,20 @@ var DefaultConfig = BaseConfig{
 	TenantData: TenantDataConfig{
 		ExportURLTTL:    "24h",
 		ExportRetention: "720h",
+	},
+	// off: nothing connects. The references name the files that a Vault agent renders;
+	// nothing secret is in the configuration itself.
+	LegalArchive: LegalArchiveConfig{
+		Enabled:          false,
+		Prefix:           "cpms/",
+		DefaultRetention: "87600h",
+		S3: LegalArchiveS3Config{ // #nosec G101 -- the names of files, not credentials
+			UseSSL:          true,
+			Region:          "us-east-1",
+			PathStyle:       true,
+			AccessKeyID:     "file:/vault/secrets/maeve-legal-archive-s3-access-key-id",
+			SecretAccessKey: "file:/vault/secrets/maeve-legal-archive-s3-secret-access-key",
+		},
 	},
 	Nats: &NatsConfig{
 		Urls: []string{"nats://localhost:4222"},

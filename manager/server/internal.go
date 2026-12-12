@@ -64,9 +64,9 @@ type InternalDeps struct {
 	// platform sends for it asks for certificates by default. Without it none is
 	// created for that.
 	TenantCAs controlplane.TenantCARequester
-	// TenantData asks for the exports of the data of the tenants through the control
-	// plane. Without it (a storage engine that keeps no jobs) a request for one is
-	// answered with 501.
+	// TenantData asks for the exports and the legal archives of the data of the tenants
+	// through the control plane. Without it (a storage engine that keeps no jobs) a
+	// request for one is answered with 501.
 	TenantData *tenantdata.Service
 }
 

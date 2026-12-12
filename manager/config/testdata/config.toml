@@ -86,6 +86,20 @@ completeness_lag = "15m"
 export_url_ttl = "12h"
 export_retention = "168h"
 
+[legal_archive]
+enabled = true
+prefix = "eu/cpms/"
+default_retention = "61320h"
+
+[legal_archive.s3]
+endpoint = "archive.minio.svc:9000"
+use_ssl = false
+region = "eu-west-1"
+bucket = "station-legal-archive"
+path_style = false
+access_key_id = "vault-kv://secret/manager/legal-archive#access_key_id"
+secret_access_key = "file:/run/secrets/legal-archive-s3-secret-access-key"
+
 [vault]
 address = "https://vault.vault.svc:8200"
 ca_cert_file = "/etc/vault/ca.pem"

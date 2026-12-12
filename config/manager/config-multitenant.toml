@@ -129,6 +129,26 @@ migrations_path = "file:///migrations"
 # export_url_ttl = "24h"
 # export_retention = "720h"
 
+# The legal archive: after the platform has cancelled a tenant
+# (POST /_control/v1/tenants/{orgId}:cancel) it can ask the manager to write what has to
+# be kept of the tenant (its CDRs with their sessions and tariff versions) into a bucket
+# with an object lock (POST /_control/v1/tenants/{orgId}:archive). The bucket is one of
+# its own, never the bucket of the files, and the manager only writes there. Off by
+# default. See "The legal archive of a tenant" in manager/config/README.md and "The
+# object store of the legal archive" in docs/manager.md.
+#
+# [legal_archive]
+# enabled = true
+# prefix = "cpms/"
+# default_retention = "87600h"
+#
+# [legal_archive.s3]
+# endpoint = "minio:9000"
+# use_ssl = false
+# bucket = "maeve-legal-archive"
+# access_key_id = "env:MAEVE_LEGAL_ARCHIVE_ACCESS_KEY_ID"
+# secret_access_key = "env:MAEVE_LEGAL_ARCHIVE_SECRET_ACCESS_KEY"
+
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a
 # session has no price.

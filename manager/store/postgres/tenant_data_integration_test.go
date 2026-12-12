@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,10 @@ func TestTenantDataJobStore(t *testing.T) {
 
 func TestTenantDataStore(t *testing.T) {
 	storetest.TestTenantDataStore(t, emptyTestStore)
+}
+
+func TestTenantArchiveStore(t *testing.T) {
+	storetest.TestTenantArchiveStore(t, emptyTestStore)
 }
 
 // schemaTables returns the columns of every table of the schema by the name of the table.
@@ -144,6 +149,73 @@ func TestTenantDatasetStatementsReadOnlyWhatIsExported(t *testing.T) {
 		require.NoError(t, rows.Err(), string(spec.Name))
 		require.Len(t, fields, 1, string(spec.Name))
 	}
+}
+
+// The statements of the legal archive are ones that the database accepts, and give one
+// column: the row.
+func TestTenantArchiveStatementsAreAccepted(t *testing.T) {
+	ctx := context.Background()
+	for i := range store.TenantArchiveSets {
+		set := &store.TenantArchiveSets[i]
+		statement, err := postgres.TenantArchiveStatement(set)
+		require.NoError(t, err, string(set.Name))
+
+		rows, err := testPool.Query(ctx, statement, testOrgA)
+		require.NoError(t, err, string(set.Name))
+		fields := rows.FieldDescriptions()
+		rows.Close()
+		require.NoError(t, rows.Err(), string(set.Name))
+		require.Len(t, fields, 1, string(set.Name))
+	}
+}
+
+// The snapshot of the legal archive is a transaction of its own: it cannot be read inside
+// a transaction of the caller, which would be another snapshot.
+func TestReadTenantArchiveRefusesInsideATransaction(t *testing.T) {
+	ctx := context.Background()
+	s := emptyTestStore(t)
+
+	called := false
+	err := s.RunInTx(ctx, func(ctx context.Context) error {
+		return s.ReadTenantArchive(ctx, testOrgA, func(store.TenantArchiveSnapshot) error {
+			called = true
+			return nil
+		})
+	})
+	require.ErrorContains(t, err, "cannot be read inside another")
+	assert.False(t, called)
+}
+
+// The times of the legal archive are in UTC, whatever the time zone of the session and of
+// the database is.
+func TestReadTenantArchiveGivesTimesInUTC(t *testing.T) {
+	ctx := context.Background()
+	s := emptyTestStore(t)
+	cet := time.FixedZone("CET", 3600)
+	cdr := &store.Cdr{
+		OrgId: testOrgA, StationKey: "utc.CP001", TransactionId: "tx-utc", FinancialType: store.CdrFinancialTypeDebit,
+		StartDateTime: time.Date(2026, 12, 12, 10, 30, 0, 0, cet), EndDateTime: time.Date(2026, 12, 12, 11, 30, 0, 123456000, cet),
+		AuthMethod: store.CdrAuthMethodAuthRequest, Token: store.CdrToken{Uid: "UID1", Type: "RFID"}, Currency: "EUR",
+		ChargingPeriods: json.RawMessage(`[]`), PriceBreakdown: json.RawMessage(`{}`), RatingInput: json.RawMessage(`{}`),
+	}
+	require.NoError(t, s.CreateCdr(ctx, cdr))
+
+	var row json.RawMessage
+	require.NoError(t, s.ReadTenantArchive(ctx, testOrgA, func(snapshot store.TenantArchiveSnapshot) error {
+		count, err := snapshot.ReadSet(ctx, store.TenantArchiveCdrs, func(r json.RawMessage) error {
+			row = slices.Clone(r)
+			return nil
+		})
+		require.EqualValues(t, 1, count)
+		return err
+	}))
+	var archived struct {
+		StartDateTime string `json:"start_date_time"`
+		EndDateTime   string `json:"end_date_time"`
+	}
+	require.NoError(t, json.Unmarshal(row, &archived))
+	assert.Equal(t, "2026-12-12T09:30:00+00:00", archived.StartDateTime)
+	assert.Equal(t, "2026-12-12T10:30:00.123456+00:00", archived.EndDateTime)
 }
 
 // The times of an export are in UTC, whatever the time zone of the session and of the

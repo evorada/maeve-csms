@@ -343,16 +343,28 @@ func (q *Queries) ListTenants(ctx context.Context, arg ListTenantsParams) ([]Lis
 }
 
 const SetTenantStatus = `-- name: SetTenantStatus :execrows
-UPDATE tenants SET status = $2, updated_at = NOW() WHERE org_id = $1
+UPDATE tenants SET
+    updated_at = CASE
+        WHEN status = $1::text THEN updated_at
+        WHEN status = 'cancelled' AND $1::text = 'suspended' THEN updated_at
+        ELSE NOW() END,
+    status = CASE
+        WHEN status = 'cancelled' AND $1::text = 'suspended' THEN status
+        ELSE $1::text END
+WHERE org_id = $2
 `
 
 type SetTenantStatusParams struct {
-	OrgID  pgtype.UUID `db:"org_id" json:"org_id"`
 	Status string      `db:"status" json:"status"`
+	OrgID  pgtype.UUID `db:"org_id" json:"org_id"`
 }
 
+// One statement decides and writes: a cancelled tenant that is asked to be suspended stays
+// cancelled, every other status is set as it is asked for. The row is matched either way,
+// so that the caller can tell a tenant that keeps its status from one that does not exist.
+// updated_at moves only when the status does.
 func (q *Queries) SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SetTenantStatus, arg.OrgID, arg.Status)
+	result, err := q.db.Exec(ctx, SetTenantStatus, arg.Status, arg.OrgID)
 	if err != nil {
 		return 0, err
 	}

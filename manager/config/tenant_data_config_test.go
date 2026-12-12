@@ -35,7 +35,7 @@ func TestTenantDataDefaults(t *testing.T) {
 		service := settings.TenantData
 		require.NotNil(t, service)
 		assert.Nil(t, service.Files)
-		assert.Equal(t, tenantdata.Config{ExportURLTTL: 24 * time.Hour}, service.Config)
+		assert.Equal(t, tenantdata.Config{ExportURLTTL: 24 * time.Hour, ArchivePrefix: "cpms/", ArchiveRetention: 87600 * time.Hour}, service.Config)
 
 		require.NoError(t, settings.Storage.PutTenant(ctx, &store.Tenant{OrgId: filesTestOrg, Path: store.OrgPathLabel(filesTestOrg), Slug: "acme", OrgKey: "acme"}))
 		_, err = service.RequestExport(ctx, filesTestOrg, "svc:provisioner", false)
