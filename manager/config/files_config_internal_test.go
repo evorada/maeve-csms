@@ -19,6 +19,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/files"
+	"github.com/thoughtworks/maeve-csms/manager/pki/pkitest"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 )
 
@@ -185,7 +186,9 @@ func TestFilesServiceStartsWithoutItsObjectStore(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, service)
 			assert.Less(t, time.Since(started), 10*time.Second, "the question is bounded")
-			assert.IsType(t, &files.MinioObjectStore{}, service.Objects)
+			made, err := service.Service()
+			require.NoError(t, err)
+			assert.IsType(t, &files.MinioObjectStore{}, made.Objects)
 
 			text := out.String()
 			assert.Contains(t, text, "level=ERROR")
@@ -194,4 +197,66 @@ func TestFilesServiceStartsWithoutItsObjectStore(t *testing.T) {
 			requireNoSecrets(t, text)
 		})
 	}
+}
+
+func TestFilesServiceWithoutASecretFromVaultIsLoudAndTriesAgain(t *testing.T) {
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	vault := pkitest.NewVault(t)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(pkitest.VaultServiceAccountToken), 0o600))
+	vaultCfg := DefaultConfig.Vault
+	vaultCfg.Address, vaultCfg.ServiceAccountTokenFile = vault.URL, tokenFile
+	client, err := getVaultClient(&vaultCfg)
+	require.NoError(t, err)
+	require.NotNil(t, client)
+
+	out := logged(t)
+	cfg := DefaultConfig.Files
+	cfg.Enabled, cfg.Backend = true, "memory"
+	cfg.PublicBaseURL = "https://files.example.com"
+	cfg.SigningKey = "vault-kv://secret/maeve/files#signing_key"
+
+	// Vault has no such secret yet: the manager starts, and the log says what is missing
+	provider, err := getFilesService(ctx, &cfg, "postgres", engine, client)
+	require.NoError(t, err)
+	require.NotNil(t, provider)
+	assert.False(t, provider.Ready())
+	text := out.String()
+	assert.Contains(t, text, "level=ERROR")
+	assert.Contains(t, text, "the file service is off")
+	assert.Contains(t, text, "files.signing_key: secret vault-kv://secret/maeve/files#signing_key")
+	assert.NotContains(t, text, "the file service is on")
+
+	// a key that Vault gives later and that is too short does not stop the manager that
+	// runs: it is logged, and the next try comes
+	vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": "short"})
+	provider.RetryPause, provider.RetryMax = 5*time.Millisecond, 20*time.Millisecond
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		provider.Run(runCtx)
+	}()
+	require.Eventually(t, func() bool {
+		_, err := provider.Service()
+		return err != nil && strings.Contains(err.Error(), "files.signing_key names a key that is too short")
+	}, 10*time.Second, 5*time.Millisecond)
+	assert.False(t, provider.Ready())
+
+	vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": internalSigningKey})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the file service was not made")
+	}
+	made, err := provider.Service()
+	require.NoError(t, err)
+	assert.Equal(t, files.Secret(internalSigningKey), made.Config.SigningKey)
+
+	text = out.String()
+	assert.Contains(t, text, "the file service is still off")
+	assert.Contains(t, text, "the file service is on")
+	requireNoSecrets(t, text)
 }

@@ -9,4 +9,9 @@
 // stations use. It decides who may use a file (UsableBy, Manageable), hands out the URLs
 // with which a file is uploaded or downloaded, receives uploads, and deletes what has
 // expired.
+//
+// The manager reaches the Service through a Provider. Most of the time the Service is
+// there from the start. When Vault did not give one of its secrets while the manager
+// started, the manager runs without it for a while: the Provider answers ErrNotReady and
+// tries again until the Service is made.
 package files

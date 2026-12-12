@@ -157,6 +157,11 @@ the gateway and send appropriate responses.`,
 		if settings.PKI != nil && settings.PKI.Vault != nil {
 			go settings.PKI.Vault.Run(ctx)
 		}
+		// a file service that could not be made because Vault did not give a secret is
+		// tried again until it is made; with the service there, this returns at once
+		if settings.Files != nil {
+			go settings.Files.Run(ctx)
+		}
 
 		// the CAs of the tenants that are asked for are created in the background until
 		// the manager stops
@@ -373,7 +378,8 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 		jobList = append(jobList, job)
 	}
 	// the uploads of the charge stations that are older than their retention, and the
-	// files whose upload never came; only when the file service is on
+	// files whose upload never came; only when the file service is on (a run does
+	// nothing while the service waits for a secret from Vault)
 	if settings.Files != nil {
 		jobList = append(jobList, settings.Files.Job())
 	}

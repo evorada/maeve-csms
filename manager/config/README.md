@@ -983,9 +983,12 @@ after twice the time of the try before, a minute at most. Until a login succeeds
 needs a key in Vault fails with an error for its caller, and everything else goes on: the
 charge stations stay connected and are served.
 
-There is one exception, and it is a choice of the configuration: a secret of
-[the file store](#the-file-store) that is given as a `vault-kv://` reference is read from
-Vault while the manager starts, and a manager that cannot read it does not start.
+One thing is asked of Vault while the manager starts, and it is a choice of the
+configuration: a secret of [the file store](#the-file-store) that is given as a
+`vault-kv://` reference. It does not stop the manager either. When Vault does not give the
+secret (it does not answer, it refuses, or it has no such secret), the manager starts
+without the file service after one try, which takes `request_timeout` at most, and tries
+again in the background until the secret can be read.
 
 Every request to Vault takes `request_timeout` at most, and so does a signature or the
 creation of a key as a whole, the login that it may need included. The manager sends a
@@ -1362,14 +1365,29 @@ is, in one of three forms:
 | `vault-kv://<mount>/<path>#<key>` | The key `<key>` of the secret at `<path>` in the key/value engine (version 2) that is mounted at `<mount>`, e.g. `vault-kv://secret/maeve/files#signing_key`. It is read through the connection of [`[vault]`](#the-keys-of-the-station-pki), with the same login: the policy of the manager must allow `read` on `<mount>/data/<path>`. Without `[vault] address` such a reference is refused at startup, with an error that names the key of `[files]` |
 
 The secrets are read once, when the manager starts: to rotate one, change it where it is
-kept and restart the manager. A reference that cannot be read (no such file, a variable
-that is not set, no such secret or key in Vault, a Vault that does not answer or refuses,
-an empty value) stops the manager at its start with an error that names the key of
-`[files]` and the reference, never the value. A value that is not one of the three forms
-is refused without being repeated, so that a secret that was written into the file by
-mistake does not end up in the log. The signing key must have at least 32 bytes, e.g.
-`openssl rand -base64 48`. Whoever has it can make upload and download URLs for every
-file; a new key ends every URL of the file endpoints that was handed out before.
+kept and restart the manager. A `file:` or `env:` reference that cannot be read (no such
+file, a variable that is not set, an empty value) stops the manager at its start with an
+error that names the key of `[files]` and the reference, never the value. A value that is
+not one of the three forms is refused in the same way, without being repeated, so that a
+secret that was written into the file by mistake does not end up in the log. The signing
+key must have at least 32 bytes, e.g. `openssl rand -base64 48`. Whoever has it can make
+upload and download URLs for every file; a new key ends every URL of the file endpoints
+that was handed out before.
+
+**When Vault does not give a secret.** A `vault-kv://` reference that Vault does not
+resolve (Vault does not answer or refuses, or it has no such secret, no such key or an
+empty value) never stops the manager, so that the charge stations are served whatever
+state Vault is in. The manager starts without the file service and logs an error that
+names the key of `[files]` and the reference. It then tries again on its own, first after
+5 seconds and then after twice the time of the try before, a minute at most, and logs each
+try that fails; the file service is on as soon as one succeeds, without a restart. Until
+then files cannot be stored or read, and the retention deletes nothing. Every replica does
+this for itself. Once the manager runs, nothing about the file service stops it any more:
+a later try that fails for another reason (a signing key from Vault that is too short, a
+bucket that does not exist, an access key that the object store refuses) is logged and
+tried again too. The same findings do stop the manager when they are made at its start,
+with Vault answering, and so does everything that is wrong with the section itself, which
+is checked before a secret is read.
 
 **The bucket.** The manager never creates a bucket and never changes the settings of
 one. At its start it asks the object store whether the bucket is there:

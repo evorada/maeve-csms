@@ -190,10 +190,12 @@ type Config struct {
 	// CAs into signers and creates the keys of new tenant CAs, and the connection to
 	// Vault, which whoever starts the manager runs when there is one.
 	PKI *PKI
-	// Files keeps the firmware images of the operators and the uploads of the charge
-	// stations, and deletes those whose time is over. It is nil unless [files] is
-	// enabled.
-	Files *files.Service
+	// Files hands out the file service, which keeps the firmware images of the operators
+	// and the uploads of the charge stations, and deletes those whose time is over. It
+	// is nil unless [files] is enabled. Enabled, the service can still be missing for a
+	// while (files.ErrNotReady) when Vault did not give a secret while the manager
+	// started: whoever starts the manager runs the provider, which tries again.
+	Files *files.Provider
 }
 
 // devSubject is the caller of every API request in dev mode.

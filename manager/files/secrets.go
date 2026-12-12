@@ -92,9 +92,9 @@ func ResolveSecret(ctx context.Context, ref string, vault KVReader) (Secret, err
 	case strings.HasPrefix(ref, secretSchemeFile):
 		return resolveFileSecret(ref)
 	case strings.HasPrefix(ref, secretSchemeEnv):
-		name := strings.TrimPrefix(ref, secretSchemeEnv)
-		if !envNamePattern.MatchString(name) {
-			return nil, fmt.Errorf("%w: %q does not name an environment variable", ErrSecretReference, secretSchemeEnv)
+		name, err := secretEnvName(ref)
+		if err != nil {
+			return nil, err
 		}
 		value := os.Getenv(name)
 		if value == "" {
@@ -106,14 +106,61 @@ func ResolveSecret(ctx context.Context, ref string, vault KVReader) (Secret, err
 	}
 }
 
-func resolveFileSecret(ref string) (Secret, error) {
+// CheckSecretReference reports whether ref has the form of a secret reference, without
+// reading the secret: nil for a reference that ResolveSecret can read as one, and
+// otherwise the error that ResolveSecret returns for it, which wraps ErrSecretReference.
+// What it accepts can only fail to resolve because of what the reference names: a file,
+// an environment variable, Vault.
+func CheckSecretReference(ref string) error {
+	var err error
+	switch {
+	case strings.HasPrefix(ref, secretSchemeVault):
+		_, _, _, err = vaultSecretLocation(ref)
+	case strings.HasPrefix(ref, secretSchemeFile):
+		_, err = secretFilePath(ref)
+	case strings.HasPrefix(ref, secretSchemeEnv):
+		_, err = secretEnvName(ref)
+	default:
+		err = fmt.Errorf(`%w: it must start with "file:", "env:" or "vault-kv://"`, ErrSecretReference)
+	}
+	return err
+}
+
+// secretEnvName returns the name of the environment variable of an env: reference.
+func secretEnvName(ref string) (string, error) {
+	name := strings.TrimPrefix(ref, secretSchemeEnv)
+	if !envNamePattern.MatchString(name) {
+		return "", fmt.Errorf("%w: %q does not name an environment variable", ErrSecretReference, secretSchemeEnv)
+	}
+	return name, nil
+}
+
+// secretFilePath returns the path of the file of a file: reference.
+func secretFilePath(ref string) (string, error) {
 	path := strings.TrimPrefix(ref, secretSchemeFile)
 	// file:///path is the same file as file:/path
 	path = strings.TrimPrefix(path, "//")
 	if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
-		return nil, fmt.Errorf("%w: %q needs an absolute path", ErrSecretReference, secretSchemeFile)
+		return "", fmt.Errorf("%w: %q needs an absolute path", ErrSecretReference, secretSchemeFile)
 	}
-	path = filepath.Clean(path)
+	return filepath.Clean(path), nil
+}
+
+// vaultSecretLocation returns the mount, the path and the key of a vault-kv:// reference.
+func vaultSecretLocation(ref string) (mount, path, key string, err error) {
+	location, key, found := strings.Cut(strings.TrimPrefix(ref, secretSchemeVault), "#")
+	if !found || !vaultPathPattern.MatchString(location) || !vaultKeyPattern.MatchString(key) {
+		return "", "", "", fmt.Errorf("%w: a reference to Vault has the form vault-kv://<mount>/<path>#<key>", ErrSecretReference)
+	}
+	mount, path, _ = strings.Cut(location, "/")
+	return mount, path, key, nil
+}
+
+func resolveFileSecret(ref string) (Secret, error) {
+	path, err := secretFilePath(ref)
+	if err != nil {
+		return nil, err
+	}
 
 	file, err := os.Open(path) // #nosec G304 -- the path comes from the configuration of the operator
 	if err != nil {
@@ -142,14 +189,13 @@ func resolveFileSecret(ref string) (Secret, error) {
 }
 
 func resolveVaultSecret(ctx context.Context, ref string, vault KVReader) (Secret, error) {
-	location, key, found := strings.Cut(strings.TrimPrefix(ref, secretSchemeVault), "#")
-	if !found || !vaultPathPattern.MatchString(location) || !vaultKeyPattern.MatchString(key) {
-		return nil, fmt.Errorf("%w: a reference to Vault has the form vault-kv://<mount>/<path>#<key>", ErrSecretReference)
+	mount, path, key, err := vaultSecretLocation(ref)
+	if err != nil {
+		return nil, err
 	}
 	if vault == nil {
 		return nil, fmt.Errorf("secret %s: %w", ref, ErrNoVault)
 	}
-	mount, path, _ := strings.Cut(location, "/")
 	data, err := vault.ReadKVv2(ctx, mount, path)
 	if err != nil {
 		return nil, fmt.Errorf("secret %s: %w", ref, err)

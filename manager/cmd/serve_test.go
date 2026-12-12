@@ -82,7 +82,9 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.PresenceRetention = &presence.Retention{Store: engine, Clock: clock.RealClock{}, RetentionDays: 400}
 		withAll.PKI = &config.PKI{Keys: &pki.MultiKeyManager{Create: &pki.FileKeyManager{Dir: t.TempDir()}}}
 		withAll.PKI.ConfigureTenantCAs(engine, nil, "")
-		withAll.Files = &filesvc.Service{Store: engine, Objects: filesvc.NewMemoryObjectStore(), Tenants: engine, Clock: clock.RealClock{}}
+		fileProvider, err := filesvc.NewProvider(&filesvc.Service{Store: engine, Objects: filesvc.NewMemoryObjectStore(), Tenants: engine, Clock: clock.RealClock{}})
+		require.NoError(t, err)
+		withAll.Files = fileProvider
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{

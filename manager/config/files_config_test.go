@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,12 +150,20 @@ access_key_id = "vault-kv://secret/maeve/files#access_key_id"
 	assert.Nil(t, settings.Files)
 }
 
+// filesService returns the file service of the settings, which must be made.
+func filesService(t *testing.T, settings *config.Config) *files.Service {
+	t.Helper()
+	require.NotNil(t, settings.Files)
+	service, err := settings.Files.Service()
+	require.NoError(t, err)
+	return service
+}
+
 func TestConfigureFilesWithTheMemoryBackend(t *testing.T) {
 	ctx := context.Background()
 	settings, err := config.Configure(ctx, newFilesConfig(t, memoryFiles(t, `[files.s3]`, `key_prefix = "dev/"`)))
 	require.NoError(t, err)
-	service := settings.Files
-	require.NotNil(t, service)
+	service := filesService(t, settings)
 
 	assert.Same(t, settings.Storage, service.Store)
 	assert.Same(t, settings.Storage, service.Tenants)
@@ -250,7 +259,7 @@ func TestConfigureFilesNamesTheKeyOfWhatItRefuses(t *testing.T) {
 	t.Run("0s keeps the files of a kind", func(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newFilesConfig(t, memoryFiles(t, `[files.retention]`, `diagnostics = "0s"`, `log = "0s"`, `firmware = "24h"`)))
 		require.NoError(t, err)
-		assert.Equal(t, files.Retention{Firmware: 24 * time.Hour, Pending: 48 * time.Hour}, settings.Files.Config.Retention)
+		assert.Equal(t, files.Retention{Firmware: 24 * time.Hour, Pending: 48 * time.Hour}, filesService(t, settings).Config.Retention)
 	})
 }
 
@@ -265,14 +274,14 @@ func TestConfigureFilesSigningKey(t *testing.T) {
 	t.Run("from a file that a Vault agent renders, without the line break at its end", func(t *testing.T) {
 		settings, err := configure(t, secretFileRef(t, filesSigningKey))
 		require.NoError(t, err)
-		assert.Equal(t, files.Secret(filesSigningKey), settings.Files.Config.SigningKey)
+		assert.Equal(t, files.Secret(filesSigningKey), filesService(t, settings).Config.SigningKey)
 	})
 
 	t.Run("from the environment", func(t *testing.T) {
 		t.Setenv("FILES_TEST_OTHER_KEY", filesSigningKey)
 		settings, err := configure(t, "env:FILES_TEST_OTHER_KEY")
 		require.NoError(t, err)
-		assert.Equal(t, files.Secret(filesSigningKey), settings.Files.Config.SigningKey)
+		assert.Equal(t, files.Secret(filesSigningKey), filesService(t, settings).Config.SigningKey)
 	})
 
 	t.Run("from Vault, with the connection that the manager has to it", func(t *testing.T) {
@@ -280,7 +289,7 @@ func TestConfigureFilesSigningKey(t *testing.T) {
 		vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": filesSigningKey})
 		settings, err := configure(t, "vault-kv://secret/maeve/files#signing_key", vaultSection(t, vault))
 		require.NoError(t, err)
-		assert.Equal(t, files.Secret(filesSigningKey), settings.Files.Config.SigningKey)
+		assert.Equal(t, files.Secret(filesSigningKey), filesService(t, settings).Config.SigningKey)
 		assert.Len(t, vault.RequestsTo("secret/data/maeve/files"), 1)
 		assert.Equal(t, 1, vault.Logins(), "one login, which the keys of the station PKI use too")
 		require.NotNil(t, settings.PKI.Vault)
@@ -294,35 +303,141 @@ func TestConfigureFilesSigningKey(t *testing.T) {
 		assert.Nil(t, settings)
 	})
 
-	t.Run("a secret that Vault does not have", func(t *testing.T) {
-		vault := pkitest.NewVault(t)
-		vault.SetSecret("secret", "maeve/files", map[string]any{"other": filesSigningKey})
+	// runUntilReady runs the provider, with short pauses, until the file service is made.
+	runUntilReady := func(t *testing.T, provider *files.Provider) {
+		t.Helper()
+		provider.RetryPause, provider.RetryMax = 5*time.Millisecond, 20*time.Millisecond
+		runCtx, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			provider.Run(runCtx)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the file service was not made")
+		}
+		require.True(t, provider.Ready())
+	}
+
+	t.Run("a secret that Vault does not have does not stop the manager, and is read once Vault has it", func(t *testing.T) {
 		for ref, want := range map[string]string{
 			"vault-kv://secret/maeve/files#signing_key": "no such key",
 			"vault-kv://secret/maeve/none#signing_key":  "no such secret",
 		} {
+			vault := pkitest.NewVault(t)
+			vault.SetSecret("secret", "maeve/files", map[string]any{"other": filesSigningKey})
 			settings, err := configure(t, ref, vaultSection(t, vault))
-			require.Error(t, err)
+			require.NoError(t, err, "the manager starts, so that the charge stations are served")
+			require.NotNil(t, settings.Files)
+			assert.False(t, settings.Files.Ready())
+
+			service, err := settings.Files.Service()
+			assert.Nil(t, service)
+			require.ErrorIs(t, err, files.ErrNotReady)
 			assert.ErrorContains(t, err, "files.signing_key: secret "+ref)
 			assert.ErrorContains(t, err, want)
 			assert.NotContains(t, err.Error(), filesSigningKey)
-			assert.Nil(t, settings)
+
+			vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": filesSigningKey})
+			vault.SetSecret("secret", "maeve/none", map[string]any{"signing_key": filesSigningKey})
+			runUntilReady(t, settings.Files)
+			assert.Equal(t, files.Secret(filesSigningKey), filesService(t, settings).Config.SigningKey)
 		}
 	})
 
-	t.Run("a Vault that refuses stops the manager, without its answer in the error", func(t *testing.T) {
+	t.Run("a Vault that refuses does not stop the manager, and its answer is not in the error", func(t *testing.T) {
 		vault := pkitest.NewVault(t)
+		vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": filesSigningKey})
+		var refuse atomic.Bool
+		refuse.Store(true)
 		vault.Intercept(func(w http.ResponseWriter, r pkitest.VaultRequest) bool {
-			if !strings.HasPrefix(r.Path, "secret/") {
+			if !refuse.Load() || !strings.HasPrefix(r.Path, "secret/") {
 				return false
 			}
 			pkitest.VaultErrors(w, http.StatusForbidden, "permission denied")
 			return true
 		})
 		settings, err := configure(t, "vault-kv://secret/maeve/files#signing_key", vaultSection(t, vault))
-		require.Error(t, err)
+		require.NoError(t, err)
+		require.NotNil(t, settings.Files)
+
+		_, err = settings.Files.Service()
+		require.ErrorIs(t, err, files.ErrNotReady)
 		assert.ErrorContains(t, err, "files.signing_key")
 		assert.ErrorContains(t, err, "Vault answered 403")
+		assert.NotContains(t, err.Error(), "permission denied")
+
+		// the retention has nothing to work with meanwhile, and does not fail
+		require.NoError(t, settings.Files.Job().Run(ctx))
+
+		refuse.Store(false)
+		runUntilReady(t, settings.Files)
+		assert.Equal(t, files.Secret(filesSigningKey), filesService(t, settings).Config.SigningKey)
+		require.NoError(t, settings.Files.Job().Run(ctx))
+	})
+
+	t.Run("what is wrong with the section stops the manager, whatever Vault says", func(t *testing.T) {
+		// Vault has none of the secrets: on its own that would not stop the manager
+		vault := pkitest.NewVault(t)
+		section := func(lines ...string) string {
+			return "[files]\nenabled = true\npublic_base_url = \"https://files.example.com\"\n" +
+				"signing_key = \"vault-kv://secret/maeve/files#signing_key\"\n[files.s3]\n" + strings.Join(lines, "\n") + "\n" + vaultSection(t, vault)
+		}
+		for name, tc := range map[string]struct {
+			lines []string
+			want  string
+		}{
+			"no bucket": {
+				[]string{`endpoint = "minio.example.com:9000"`, `public_endpoint = "files-s3.example.com"`,
+					`access_key_id = "vault-kv://secret/maeve/files#access_key_id"`, `secret_access_key = "vault-kv://secret/maeve/files#secret_access_key"`},
+				"files.s3.bucket is required",
+			},
+			"an access key that is no reference": {
+				[]string{`endpoint = "minio.example.com:9000"`, `public_endpoint = "files-s3.example.com"`, `bucket = "maeve-files"`,
+					`access_key_id = "vault-kv://secret/maeve/files#access_key_id"`, `secret_access_key = "vault-kv://secret#secret_access_key"`},
+				"files.s3.secret_access_key: invalid secret reference",
+			},
+		} {
+			settings, err := config.Configure(ctx, newFilesConfig(t, section(tc.lines...)))
+			require.Error(t, err, name)
+			assert.ErrorContains(t, err, tc.want, name)
+			assert.Nil(t, settings, name)
+		}
+		assert.Empty(t, vault.RequestsTo("secret/data/maeve/files"), "no secret is asked for before the section is checked")
+	})
+
+	t.Run("a Vault that does not answer does not stop the manager", func(t *testing.T) {
+		vault := pkitest.NewVault(t)
+		vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": filesSigningKey})
+		var down atomic.Bool
+		down.Store(true)
+		vault.Intercept(func(w http.ResponseWriter, _ pkitest.VaultRequest) bool {
+			if !down.Load() {
+				return false
+			}
+			pkitest.VaultErrors(w, http.StatusServiceUnavailable, "Vault is sealed")
+			return true
+		})
+		settings, err := configure(t, "vault-kv://secret/maeve/files#signing_key", vaultSection(t, vault))
+		require.NoError(t, err)
+		require.NotNil(t, settings.Files)
+		_, err = settings.Files.Service()
+		require.ErrorIs(t, err, files.ErrNotReady)
+		assert.ErrorContains(t, err, "files.signing_key")
+
+		down.Store(false)
+		runUntilReady(t, settings.Files)
+	})
+
+	t.Run("a key from Vault that is too short stops the manager when Vault gave it", func(t *testing.T) {
+		vault := pkitest.NewVault(t)
+		vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": "short"})
+		settings, err := configure(t, "vault-kv://secret/maeve/files#signing_key", vaultSection(t, vault))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "files.signing_key names a key that is too short")
 		assert.Nil(t, settings)
 	})
 
@@ -413,9 +528,9 @@ func TestConfigureFilesWithTheS3Backend(t *testing.T) {
 		settings, err := config.Configure(ctx, newFilesConfig(t, s3Files(t, endpoint, `key_prefix = "prod/"`)))
 		require.NoError(t, err)
 		require.NotNil(t, settings.Files)
-		objects, ok := settings.Files.Objects.(*files.MinioObjectStore)
+		objects, ok := filesService(t, settings).Objects.(*files.MinioObjectStore)
 		require.True(t, ok)
-		assert.Equal(t, "prod/", settings.Files.Config.KeyPrefix)
+		assert.Equal(t, "prod/", filesService(t, settings).Config.KeyPrefix)
 		assert.Equal(t, []string{"HEAD /maeve-files/"}, requests(), "the bucket is asked for and nothing else is done")
 
 		// the URLs are signed for the public endpoint, with the access key of the files
@@ -493,7 +608,7 @@ func TestConfigureFilesWithTheS3Backend(t *testing.T) {
 			vaultSection(t, vault)
 		settings, err := config.Configure(ctx, newFilesConfig(t, toml))
 		require.NoError(t, err)
-		objects := settings.Files.Objects.(*files.MinioObjectStore)
+		objects := filesService(t, settings).Objects.(*files.MinioObjectStore)
 		signed, err := objects.PresignGet(ctx, "k", time.Minute)
 		require.NoError(t, err)
 		assert.Contains(t, signed, "X-Amz-Credential="+filesAccessKeyID)

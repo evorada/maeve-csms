@@ -28,7 +28,9 @@ var filesBucketCheckTimeout = 15 * time.Second
 // Nothing secret is written into this section. The signing key and the access key of the
 // object store are named by a reference each, which the manager reads when it starts:
 // "file:/path" (a file that a Vault agent renders), "env:NAME" or
-// "vault-kv://<mount>/<path>#<key>" (read from Vault, see [vault]).
+// "vault-kv://<mount>/<path>#<key>" (read from Vault, see [vault]). A secret that Vault
+// does not give does not stop the manager: it starts without the file service and tries
+// again until the secret can be read.
 type FilesConfig struct {
 	// Enabled turns the file service on. Off, nothing of this section is read.
 	Enabled bool `mapstructure:"enabled" toml:"enabled"`
@@ -186,24 +188,56 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 	return parsed, nil
 }
 
+// filesVaultSecretError is the error of a secret of [files] that Vault did not give: Vault
+// did not answer or refused, or it has no such secret, no such key or no value for it.
+// What Vault says can change while the manager runs, so this does not stop the manager:
+// it starts without the file service and tries again (files.Provider).
+type filesVaultSecretError struct {
+	err error
+}
+
+func (e *filesVaultSecretError) Error() string { return e.err.Error() }
+
+func (e *filesVaultSecretError) Unwrap() error { return e.err }
+
+// checkFilesSecretReference checks the reference of a key of [files] without reading the
+// secret: it must be there, have the form of a reference, and a reference to Vault needs
+// the connection of [vault]. What it accepts can only fail because of what it names.
+func checkFilesSecretReference(key, ref string, vault *pki.VaultClient) error {
+	if ref == "" {
+		return fmt.Errorf(`%s is required: a reference "file:/path", "env:NAME" or "vault-kv://<mount>/<path>#<key>" to the secret`, key)
+	}
+	if files.IsVaultSecretReference(ref) && vault == nil {
+		return fmt.Errorf("%s is a vault-kv:// reference, which is read from Vault: set vault.address (the [vault] section), or use a file: or env: reference", key)
+	}
+	if err := files.CheckSecretReference(ref); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return nil
+}
+
 // resolveFilesSecret reads the secret that the reference of a key of [files] names. A
 // reference to Vault needs the connection of [vault]. An error names the key, and the
-// reference when it is one, never the secret.
+// reference when it is one, never the secret. A secret that Vault did not give is a
+// filesVaultSecretError.
 func resolveFilesSecret(ctx context.Context, key, ref string, vault *pki.VaultClient) (files.Secret, error) {
-	if ref == "" {
-		return nil, fmt.Errorf(`%s is required: a reference "file:/path", "env:NAME" or "vault-kv://<mount>/<path>#<key>" to the secret`, key)
+	if err := checkFilesSecretReference(key, ref, vault); err != nil {
+		return nil, err
 	}
 	// not a nil client in an interface that is not nil
 	var reader files.KVReader
 	if vault != nil {
 		reader = vault
 	}
-	if files.IsVaultSecretReference(ref) && vault == nil {
-		return nil, fmt.Errorf("%s is a vault-kv:// reference, which is read from Vault: set vault.address (the [vault] section), or use a file: or env: reference", key)
-	}
 	secret, err := files.ResolveSecret(ctx, ref, reader)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", key, err)
+		err = fmt.Errorf("%s: %w", key, err)
+		if files.IsVaultSecretReference(ref) {
+			// the reference itself was checked: this is what Vault said, or that it
+			// said nothing
+			return nil, &filesVaultSecretError{err: err}
+		}
+		return nil, err
 	}
 	return secret, nil
 }
@@ -222,30 +256,47 @@ func checkS3Endpoint(key, sslKey, endpoint string) error {
 	return nil
 }
 
+// checkFilesObjectStoreConfig checks what [files] says about the object store, without
+// reading a secret and without asking the object store: with the backend "s3" the
+// endpoints, the bucket, the region and the references to the access key.
+func checkFilesObjectStoreConfig(cfg *FilesConfig, vault *pki.VaultClient) error {
+	if cfg.Backend == filesBackendMemory {
+		return nil
+	}
+	s3 := &cfg.S3
+	if err := checkS3Endpoint("files.s3.endpoint", "files.s3.use_ssl", s3.Endpoint); err != nil {
+		return err
+	}
+	if err := checkS3Endpoint("files.s3.public_endpoint", "files.s3.public_use_ssl", s3.PublicEndpoint); err != nil {
+		return err
+	}
+	switch {
+	case s3.Bucket == "":
+		return errors.New(`files.s3.bucket is required with files.backend "s3" (the manager never creates the bucket)`)
+	case s3.Region == "":
+		return errors.New(`files.s3.region is required with files.backend "s3" (MinIO takes "us-east-1")`)
+	}
+	if err := checkFilesSecretReference("files.s3.access_key_id", s3.AccessKeyID, vault); err != nil {
+		return err
+	}
+	return checkFilesSecretReference("files.s3.secret_access_key", s3.SecretAccessKey, vault)
+}
+
 // getFilesObjectStore creates the object store of the files. With the backend "s3" it reads
 // the access key and asks the object store whether the bucket exists: a bucket that does
-// not exist, and an access key that the object store refuses, stop the manager. An object
-// store that does not answer does not: the manager starts, and files cannot be stored or
-// read until the object store is back.
+// not exist, and an access key that the object store refuses, are errors, which stop the
+// manager when it starts. An object store that does not answer is none: the manager
+// starts, and files cannot be stored or read until the object store is back.
 func getFilesObjectStore(ctx context.Context, cfg *FilesConfig, vault *pki.VaultClient) (files.ObjectStore, error) {
+	if err := checkFilesObjectStoreConfig(cfg, vault); err != nil {
+		return nil, err
+	}
 	if cfg.Backend == filesBackendMemory {
 		slog.Warn("the content of the files is kept in the memory of the manager (files.backend \"memory\"): it is lost when the manager stops, and each replica has its own; use it for development only")
 		return files.NewMemoryObjectStore(), nil
 	}
 
 	s3 := &cfg.S3
-	if err := checkS3Endpoint("files.s3.endpoint", "files.s3.use_ssl", s3.Endpoint); err != nil {
-		return nil, err
-	}
-	if err := checkS3Endpoint("files.s3.public_endpoint", "files.s3.public_use_ssl", s3.PublicEndpoint); err != nil {
-		return nil, err
-	}
-	switch {
-	case s3.Bucket == "":
-		return nil, errors.New(`files.s3.bucket is required with files.backend "s3" (the manager never creates the bucket)`)
-	case s3.Region == "":
-		return nil, errors.New(`files.s3.region is required with files.backend "s3" (MinIO takes "us-east-1")`)
-	}
 	accessKeyID, err := resolveFilesSecret(ctx, "files.s3.access_key_id", s3.AccessKeyID, vault)
 	if err != nil {
 		return nil, err
@@ -290,21 +341,11 @@ func getFilesObjectStore(ctx context.Context, cfg *FilesConfig, vault *pki.Vault
 	return objects, nil
 }
 
-// getFilesService creates the file service, or none when [files] is not enabled: nothing
-// of the section is checked then and no secret is read. Enabled, it needs a storage that
-// keeps the records of the files, which the Firestore storage does not.
-func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Service, error) {
-	if !cfg.Enabled {
-		return nil, nil
-	}
-	if storageType == "firestore" {
-		return nil, errors.New("files.enabled needs a storage that keeps the records of the files: the firestore storage keeps none (use the postgres storage, or turn files.enabled off)")
-	}
-	settings, err := parseFilesConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-
+// buildFilesService makes the file service from a section that was checked: it reads the
+// signing key and the access key of the object store, and asks the object store for the
+// bucket. It can be called again when Vault did not give a secret.
+func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Config, engine store.Engine, vault *pki.VaultClient) (*files.Service, error) {
+	var err error
 	settings.SigningKey, err = resolveFilesSecret(ctx, "files.signing_key", cfg.SigningKey, vault)
 	if err != nil {
 		return nil, err
@@ -316,8 +357,38 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, 
 	if err != nil {
 		return nil, err
 	}
-	service, err := files.NewService(engine, objects, engine, clock.RealClock{}, settings)
+	return files.NewService(engine, objects, engine, clock.RealClock{}, settings)
+}
+
+// getFilesService creates the provider of the file service, or none when [files] is not
+// enabled: nothing of the section is checked then and no secret is read. Enabled, it needs
+// a storage that keeps the records of the files, which the Firestore storage does not.
+//
+// What is wrong with the section itself stops the manager, and so does a secret in a file
+// or in the environment that cannot be read, a bucket that does not exist and an access
+// key that the object store refuses. A secret that Vault does not give (a vault-kv://
+// reference: Vault does not answer or refuses, or has no such secret) does not: the
+// manager starts without the file service, so that the charge stations are served, and
+// the provider tries again until the service is made (files.Provider.Run). Nothing stops
+// the manager any more then: a later try that fails for another reason is logged and
+// tried again too.
+func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Provider, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	if storageType == "firestore" {
+		return nil, errors.New("files.enabled needs a storage that keeps the records of the files: the firestore storage keeps none (use the postgres storage, or turn files.enabled off)")
+	}
+	settings, err := parseFilesConfig(cfg)
 	if err != nil {
+		return nil, err
+	}
+	// the section is checked as a whole before a secret is read, so that what is wrong
+	// with it is said when the manager starts, whatever Vault says
+	if err := checkFilesSecretReference("files.signing_key", cfg.SigningKey, vault); err != nil {
+		return nil, err
+	}
+	if err := checkFilesObjectStoreConfig(cfg, vault); err != nil {
 		return nil, err
 	}
 
@@ -328,7 +399,24 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, storageType string, 
 	if storageType == "in_memory" {
 		slog.Warn("the records of the files are kept in the memory of the manager (storage type \"in_memory\"): they are lost when the manager stops, and with them the way to the content of the files")
 	}
-	slog.Info("the file service is on", "backend", cfg.Backend, "public_base_url", cfg.PublicBaseURL,
-		"download_mode", cfg.DownloadMode, "operator_upload_mode", cfg.OperatorUploadMode)
-	return service, nil
+
+	build := func(ctx context.Context) (*files.Service, error) {
+		return buildFilesService(ctx, cfg, settings, engine, vault)
+	}
+	service, err := build(ctx)
+	var notGiven *filesVaultSecretError
+	switch {
+	case err == nil:
+		slog.Info("the file service is on", "backend", cfg.Backend, "public_base_url", cfg.PublicBaseURL,
+			"download_mode", cfg.DownloadMode, "operator_upload_mode", cfg.OperatorUploadMode)
+		return files.NewProvider(service)
+	case errors.As(err, &notGiven):
+		// like the keys of the station PKI: Vault never keeps the manager, and with it
+		// the charge stations, from starting
+		slog.Error("the file service is off: Vault did not give a secret of [files]. The manager starts without the file service and tries again until the secret can be read; files cannot be stored or read meanwhile",
+			"err", err)
+		return files.NewDeferredProvider(build, err)
+	default:
+		return nil, err
+	}
 }

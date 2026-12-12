@@ -124,6 +124,33 @@ func TestResolveSecretRefusesWhatIsNoReference(t *testing.T) {
 	}
 }
 
+func TestCheckSecretReferenceReadsNothing(t *testing.T) {
+	// what has the form of a reference is accepted, whether the secret is there or not
+	t.Setenv("FILES_TEST_CHECKED", "")
+	for _, ref := range []string{
+		"file:/no/such/file", "file:///no/such/file",
+		"env:FILES_TEST_CHECKED", "env:FILES_TEST_NOT_SET",
+		"vault-kv://secret/maeve/files#signing_key", "vault-kv://kv.prod/a/b-c/d_e#key.1",
+	} {
+		require.NoError(t, files.CheckSecretReference(ref), "%q", ref)
+	}
+
+	// and what ResolveSecret refuses as no reference is refused here with the same error
+	for _, ref := range []string{
+		secretValue, "", "vault://secret/x#k", "s3://bucket/key", "FILE:/etc/x", " file:/etc/x",
+		"file:secret", "file:", "env:", "env:1ABC", "env:A=B",
+		"vault-kv://", "vault-kv://secret#key", "vault-kv://secret/path", "vault-kv://secret/../sys#key",
+		"vault-kv://secret/path#" + secretValue + "/x",
+	} {
+		err := files.CheckSecretReference(ref)
+		require.ErrorIs(t, err, files.ErrSecretReference, "%q", ref)
+		assert.NotContains(t, err.Error(), secretValue, "what is no reference is not repeated: it may be the secret")
+		_, resolveErr := files.ResolveSecret(context.Background(), ref, &kvReader{})
+		require.Error(t, resolveErr, "%q", ref)
+		assert.Equal(t, resolveErr.Error(), err.Error(), "%q", ref)
+	}
+}
+
 // kvReader is a KVReader with the secrets of a test.
 type kvReader struct {
 	secrets map[string]map[string]any

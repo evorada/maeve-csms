@@ -330,7 +330,10 @@ what the infrastructure provides:
 
   The manager reads the secrets when it starts and not again: a secret is rotated by
   changing it where it is kept and restarting the manager. With a reference to Vault
-  the manager needs Vault at its start; with rendered files it does not.
+  the manager asks Vault at its start; with rendered files it does not. A Vault that
+  does not give the secret does not keep the manager from starting: it starts without
+  the file service, serves the charge stations, and tries again until the secret can
+  be read.
 
 A charge station that is told to download firmware, or to upload its diagnostics, gets a
 URL that carries its own short-lived permission (a pre-signed URL, or a token of the file
