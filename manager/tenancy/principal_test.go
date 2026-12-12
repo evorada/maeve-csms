@@ -75,5 +75,5 @@ func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testi
 	// and the permission to manage the CA certificates of an org
 	assert.Equal(t, "cpms.pki.manage", tenancy.PermPkiManage)
 	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermPkiManage)
-	assert.True(t, tenancy.WritePermissions[tenancy.PermPkiManage], "a suspended tenant does not change its CA certificates")
+	assert.False(t, tenancy.WritePermissions[tenancy.PermPkiManage], "a suspended tenant keeps managing its CA certificates")
 }

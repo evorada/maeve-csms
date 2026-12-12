@@ -154,9 +154,10 @@ exist (`404`). In "dev" mode with `mode = "multi"` set `[api.auth.dev] org_id` t
 default org is not a tenant, so the dev caller would reach nothing.
 
 While the platform has suspended a tenant (`mode = "multi"`), the operations that create or change what the
-tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write`,
-`cpms.cdr.write` or `cpms.pki.manage` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading and commands to
-charge stations (`cpms.connector.command`) stay possible, and the charge stations of the tenant connect,
+tenant owns (the ones with the permission `cpms.station.write`, `cpms.token.write`, `cpms.tariff.write`
+or `cpms.cdr.write` that do not only read) are answered with `403` and the error `tenant_suspended`. Reading, commands to
+charge stations (`cpms.connector.command`) and the station PKI of the tenant (`cpms.pki.manage`: its CA
+certificates and the certificates of its charge stations) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
 
@@ -901,9 +902,11 @@ trust anchors, and an upload beyond that is answered with 409 and the error
 `limit_reached`; its platform intermediates do not count. The manager logs every upload
 and every delete with the org, the id of the trust anchor and the caller.
 
-A tenant that is suspended reads its trust anchors and cannot upload or delete one (403,
-`tenant_suspended`): its charge stations keep connecting with the trust anchors that it
-has. Deleting a trust anchor disconnects no charge station. A charge station whose
+A tenant that is suspended keeps managing its trust anchors: it reads them, uploads
+them and deletes them like an active tenant. They decide whether its charge stations
+can connect, and a suspension never stops charging: the tenant must be able to upload
+the next CA certificate before one expires, and to delete one that is compromised.
+Deleting a trust anchor disconnects no charge station. A charge station whose
 certificate chains to that trust anchor only is refused when it connects again, once the
 gateway has read the trust of the org again.
 
@@ -1159,8 +1162,8 @@ A charge station outside the scope of the caller, and a serial number that the p
 did not issue to that charge station (also one of another charge station of the same
 org), is answered with 404. A certificate that is revoked already is answered with 409
 and the error `already_revoked`; a revocation cannot be undone. A tenant that is
-suspended lists its certificates and cannot revoke one (403, `tenant_suspended`), as for
-its trust anchors. The manager logs every revocation with the org, the charge station,
+suspended lists and revokes its certificates like an active tenant, as for its trust
+anchors. The manager logs every revocation with the org, the charge station,
 the serial number, the reason and the caller, who is also recorded as `revokedBy`.
 
 A revoked certificate is refused when the charge station connects with it, once the

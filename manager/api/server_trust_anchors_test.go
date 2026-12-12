@@ -722,49 +722,54 @@ func TestTrustAnchorPermissions(t *testing.T) {
 	})
 }
 
-// A suspended tenant keeps the trust anchors that it has, and the charge stations that
-// connect with them: it reads them, and cannot upload or delete one.
+// A suspended tenant keeps managing its trust anchors: they decide whether its charge
+// stations can connect, and a suspension never stops charging. It must be able to
+// upload the next CA certificate before one expires and to delete one that is
+// compromised. The answers are those of an active tenant.
 func TestTrustAnchorsOfASuspendedTenant(t *testing.T) {
 	m := newMultiTenant(t)
 	r := m.router(t)
 	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
+	callerOfB := callerOf(orgB, tenancy.OrgScopeSelf)
 	partner := callerOf(orgPartner, tenancy.OrgScopeSubtree)
 	existing := uploadAnchor(t, r, callerOfA, m.siteCA(t, "Site CA"), "")
-	ca := m.siteCA(t, "Depot CA")
 
 	for _, status := range []store.TenantStatus{store.TenantStatusSuspended, store.TenantStatusCancelled} {
 		t.Run(string(status), func(t *testing.T) {
 			m.setTenantStatus(t, orgA, status)
+			t.Cleanup(func() { m.setTenantStatus(t, orgA, store.TenantStatusActive) })
 
-			for what, req := range map[string]*http.Request{
-				"upload":                   as(callerOfA, http.MethodPost, "/trust-anchors", uploadBody(t, ca.Pem, "", "")),
-				"upload of what is no CA":  as(callerOfA, http.MethodPost, "/trust-anchors", uploadBody(t, "not a certificate", "", "")),
-				"upload by the partner":    as(partner, http.MethodPost, "/trust-anchors", uploadBody(t, ca.Pem, "", orgA)),
-				"delete":                   as(callerOfA, http.MethodDelete, "/trust-anchors/"+existing.Id, ""),
-				"delete by the partner":    as(partner, http.MethodDelete, "/trust-anchors/"+existing.Id+"?orgId="+orgA, ""),
-				"delete an unknown anchor": as(callerOfA, http.MethodDelete, "/trust-anchors/"+unknownAnchorId, ""),
-			} {
-				rr := inSpec(t, r, req)
-				require.Equal(t, http.StatusForbidden, rr.Code, "%s: %s", what, rr.Body.String())
-				assert.JSONEq(t, suspendedBody, rr.Body.String(), what)
-			}
+			// it uploads a CA certificate, and so does its partner for it
+			own := uploadAnchor(t, r, callerOfA, m.siteCA(t, "Depot CA "+string(status)), "")
+			rr := inSpec(t, r, as(partner, http.MethodPost, "/trust-anchors", uploadBody(t, m.siteCA(t, "Yard CA "+string(status)).Pem, "", orgA)))
+			require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+			byPartner := decode[api.TrustAnchor](t, rr)
+			assert.ElementsMatch(t, []api.TrustAnchor{existing, own, byPartner}, listAnchors(t, r, callerOfA, ""))
 
-			// a caller that may not reach the tenant does not learn that it is suspended
-			rr := inSpec(t, r, as(callerOf(orgB, tenancy.OrgScopeSelf), http.MethodPost, "/trust-anchors", uploadBody(t, ca.Pem, "", orgA)))
+			// what is refused is refused for what it is, never for the status
+			rr = inSpec(t, r, as(callerOfA, http.MethodPost, "/trust-anchors", uploadBody(t, "not a certificate", "", "")))
+			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+			assert.NotContains(t, rr.Body.String(), "tenant_suspended")
+			rr = inSpec(t, r, as(callerOfA, http.MethodDelete, "/trust-anchors/"+unknownAnchorId, ""))
 			require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
 
-			// reading does not depend on the status of the tenant
+			// it deletes one, and so does its partner for it
+			rr = inSpec(t, r, as(callerOfA, http.MethodDelete, "/trust-anchors/"+own.Id, ""))
+			require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+			rr = inSpec(t, r, as(partner, http.MethodDelete, "/trust-anchors/"+byPartner.Id+"?orgId="+orgA, ""))
+			require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
 			assert.Equal(t, []api.TrustAnchor{existing}, listAnchors(t, r, callerOfA, ""))
 			assert.Equal(t, []api.TrustAnchor{existing}, listAnchors(t, r, partner, "?orgId="+orgA))
-			// and no other tenant is held up
-			other := uploadAnchor(t, r, callerOf(orgB, tenancy.OrgScopeSelf), m.siteCA(t, "CA of B"), "")
-			rr = inSpec(t, r, as(callerOf(orgB, tenancy.OrgScopeSelf), http.MethodDelete, "/trust-anchors/"+other.Id, ""))
-			require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+
+			// a caller that may not reach the tenant is answered like for a tenant that
+			// does not exist, as before
+			rr = inSpec(t, r, as(callerOfB, http.MethodPost, "/trust-anchors", uploadBody(t, m.siteCA(t, "Other CA "+string(status)).Pem, "", orgA)))
+			require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+			rr = inSpec(t, r, as(callerOfB, http.MethodDelete, "/trust-anchors/"+existing.Id+"?orgId="+orgA, ""))
+			require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+			assert.Equal(t, []api.TrustAnchor{existing}, listAnchors(t, r, callerOfA, ""))
 		})
 	}
-
-	m.setTenantStatus(t, orgA, store.TenantStatusActive)
-	uploadAnchor(t, r, callerOfA, ca, "")
 }
 
 // noTrustStore is a store that keeps no station PKI, like the Firestore engine.

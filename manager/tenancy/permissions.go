@@ -52,14 +52,16 @@ var AllPermissions = []string{
 // operation only reads. PermConnectorCommand is not one of them: commands to a charge
 // station stay possible, because they can affect a driver on site. PermCertificateWrite
 // and PermOcpiConnection are not either: what they cover does not belong to a tenant.
-// PermPkiManage is one: the CA certificates that an org uploaded are its own, and the
-// charge stations of a suspended tenant keep connecting with the ones that it has.
+// PermPkiManage is not one either, although the CA certificates of an org are its own:
+// they decide whether its charge stations can connect, and a suspension never stops
+// charging. A suspended tenant keeps uploading and deleting its CA certificates (one
+// that expires must be replaced, one that is compromised must go) and revoking the
+// certificates of its charge stations.
 var WritePermissions = map[string]bool{
 	PermStationWrite: true,
 	PermTariffWrite:  true,
 	PermCdrWrite:     true,
 	PermTokenWrite:   true,
-	PermPkiManage:    true,
 }
 
 // ManifestPermissions lists the permissions that the platform can give to the callers of
