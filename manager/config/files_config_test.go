@@ -107,6 +107,7 @@ func TestFilesDefaults(t *testing.T) {
 		Enabled:            false,
 		Backend:            "s3",
 		PublicBaseURL:      "",
+		HttpAddr:           ":9413",
 		SigningKey:         "file:/vault/secrets/maeve-files-signing-key",
 		MaxUploadBytes:     config.FilesMaxUploadBytesConfig{Firmware: 536870912, Station: 104857600},
 		DownloadMode:       "presigned",
@@ -233,6 +234,9 @@ func TestConfigureFilesNamesTheKeyOfWhatItRefuses(t *testing.T) {
 		"a public base URL without scheme": {[]string{`public_base_url = "files.example.com"`}, []string{"files.public_base_url must be an http or https URL"}},
 		"a public base URL with a slash":   {[]string{`public_base_url = "https://files.example.com/"`}, []string{"files.public_base_url must not end with a slash"}},
 		"a public base URL with a user":    {[]string{`public_base_url = "https://u:p@files.example.com"`}, []string{"files.public_base_url must not hold credentials"}},
+		"an address without a port":        {[]string{`http_addr = "localhost"`}, []string{"files.http_addr must be empty or a host and a port"}},
+		"a port that is no number":         {[]string{`http_addr = ":files"`}, []string{"files.http_addr must be empty or a host and a port", `"files"`}},
+		"a port above 65535":               {[]string{`http_addr = ":70000"`}, []string{"files.http_addr must be empty or a host and a port", `"70000"`}},
 		"a download mode that is none":     {[]string{`download_mode = "direct"`}, []string{`files.download_mode must be "presigned" or "endpoint"`}},
 		"an upload mode that is none":      {[]string{`operator_upload_mode = ""`}, []string{`files.operator_upload_mode must be "presigned" or "endpoint"`}},
 		"a lifetime that is no duration":   {[]string{`operator_url_ttl = "soon"`}, []string{"files.operator_url_ttl"}},
@@ -260,6 +264,13 @@ func TestConfigureFilesNamesTheKeyOfWhatItRefuses(t *testing.T) {
 			assert.NotContains(t, err.Error(), filesSigningKey)
 		})
 	}
+
+	t.Run("an address of the file endpoints, or none", func(t *testing.T) {
+		for _, addr := range []string{"", ":9413", "127.0.0.1:0", "[::1]:8080"} {
+			_, err := config.Configure(context.TODO(), newFilesConfig(t, memoryFiles(t, `http_addr = "`+addr+`"`)))
+			assert.NoError(t, err, addr)
+		}
+	})
 
 	t.Run("0s keeps the files of a kind", func(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newFilesConfig(t, memoryFiles(t, `[files.retention]`, `diagnostics = "0s"`, `log = "0s"`, `firmware = "24h"`)))

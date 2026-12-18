@@ -121,6 +121,7 @@ Configuration is defined in TOML.
 | files         | enabled                     | bool   | Whether the manager keeps files: the firmware images that operators upload and the diagnostics and logs that charge stations upload. Default `false`: nothing of the section is read or checked, and no secret is read. See [the file store](#the-file-store). Not with Firestore storage: the manager does not start with both |
 | files         | backend                     | string | Where the content of the files is: "s3" (the default; a bucket of an S3 object store such as MinIO, see `[files.s3]`) or "memory" (the memory of the manager, for development: lost when the manager stops) |
 | files         | public_base_url             | string | The URL under which the charge stations and the operators reach the file endpoints of the manager, e.g. `"https://files.example.com"`: an http or https URL without credentials, query or fragment and without a slash at its end. Required. The manager warns at its start when it is not an `https` URL |
+| files         | http_addr                   | string | The address of the listener of the file endpoints (`GET`/`HEAD /d/{token}`, `PUT`/`POST /u/{token}`), e.g. `":9413"` (the default): plain HTTP, behind an ingress that ends TLS for the host of `public_base_url`. Empty starts no listener. See [the file store](#the-file-store) |
 | files         | signing_key                 | string | A [secret reference](#the-file-store) to the key that signs the tokens in the URLs of the file endpoints: at least 32 bytes. Default `"file:/vault/secrets/maeve-files-signing-key"` |
 | files         | download_mode               | string | How the URL of an HTTPS download is made: "presigned" (the default; a URL that the object store signed, so the download goes to the object store) or "endpoint" (a URL of the manager with a token, so the download goes through the manager). The "memory" backend always uses the endpoint |
 | files         | operator_upload_mode        | string | How an operator uploads a firmware image: "presigned" (the default; a `PUT` to a URL that the object store signed) or "endpoint" (to the manager). The "memory" backend always uses the endpoint |
@@ -1368,15 +1369,18 @@ known about it (its org, kind, name, size, SHA-256, status and expiry) is a row 
 PostgreSQL storage. The Firestore storage keeps no such rows: with it and
 `enabled = true` the manager does not start.
 
-The section sets up the store and its rules. The endpoints that serve the URLs below and
-the commands that hand a file to a charge station are other parts of the manager, which
-use it. With `enabled = false` (the default) nothing of the section is read, no secret
-is read, no connection is made and no job runs.
+The section sets up the store, its rules, the file endpoints of the charge stations
+(`http_addr`) and the file operations of the API (`/api/v0/files`). The commands that
+hand a file to a charge station are other parts of the manager, which use it. With
+`enabled = false` (the default) nothing of the section is read, no secret is read, no
+connection is made, no listener is started and no job runs; the file operations of the
+API answer `501`.
 
 ```toml
 [files]
 enabled = true
 public_base_url = "https://files.example.com"
+http_addr = ":9413"
 
 [files.s3]
 endpoint = "minio.minio.svc:9000"
@@ -1479,10 +1483,41 @@ and for that one file:
 
 Such a URL is a secret for as long as it is valid: the manager logs none.
 
+**The file endpoints.** The listener at `http_addr` serves the URLs of the manager, in
+plain HTTP; an ingress in front of it ends TLS for the host of `public_base_url` and
+passes the path on unchanged (see [the manager overview](../../docs/manager.md#the-file-endpoints)).
+It has no other authentication: the token is the credential. It listens also while the
+file service waits for a secret, and answers `503` with `Retry-After: 30` meanwhile.
+
+| Request | Answer |
+|---------|--------|
+| `GET /d/{token}` | `200` with the content, `Content-Type` (the one of the upload, else `application/octet-stream`), `Content-Length`, `ETag` (the SHA-256 of the content, quoted), `Accept-Ranges: bytes` and `Content-Disposition: attachment` with the name of the file. One range (`Range: bytes=0-9`, `bytes=10-`, `bytes=-10`) is answered with `206` and `Content-Range`; a range that starts after the end with `416`. A header with several ranges, one that cannot be read, or an `If-Range` that is not the `ETag` gets the whole file (`200`) |
+| `HEAD /d/{token}` | The headers of the `GET`, without the content |
+| `PUT /u/{token}`, `POST /u/{token}` | The body is the content, or, with `Content-Type: multipart/form-data`, the first part with a file name, whose name becomes the name of the file. `201` without a body when it is taken; `409` for a file that takes no upload (it has its content, failed or was deleted); `413` for more than `max_upload_bytes` of the kind; `400` for an empty upload or a multipart body without a file part; `422` for content that is not the size or the SHA-256 that was announced. A refused upload fails the file |
+
+A token whose signature is wrong, a file that does not exist, the download of a file that
+is not available, and the file of a tenant that is being purged or is purged are answered
+with `404`; a token whose lifetime is over with `410`. The status of a tenant is not looked
+at otherwise: the charge stations of a suspended or cancelled tenant keep downloading and
+uploading. Every answer has `Cache-Control: no-store`. The log line of a request names its
+route (`/d/{token}`, `/u/{token}`), never its path or its query.
+
+**The file API.** Operators manage files through `/api/v0/files` (operations
+`createFileUpload`, `completeFileUpload`, `listFiles`, `getFile` and `deleteFile` of the
+[API spec](../api/api-spec.yaml)). Reading needs `cpms.station.read`, announcing,
+completing and deleting `cpms.station.write`; a suspended or cancelled tenant cannot
+change its files (`403 tenant_suspended`). An operator uploads firmware only: the
+charge stations upload diagnostics and logs when a command asks them to. `getFile`
+hands out a download URL valid for `operator_url_ttl`. The exports of the data of a
+tenant are never listed, shown or deleted through the API, whatever the permissions of
+the caller: the platform hands them out.
+
 **Who may use a file.** A file belongs to one org. Only callers whose scope includes
 that org manage it (complete its upload, delete it). Firmware can also be used by the
 orgs below its owner in the tenant tree, so that an operator shares its firmware with
-its customers by owning it: their charge stations can be told to download it. An org
+its customers by owning it: their charge stations can be told to download it, and their
+operators read it through the API (`inherited: true`), but can neither complete nor
+delete it (`403 inherited_file_read_only`). An org
 next to the owner, and an org above it, never can, and diagnostics, logs and exports
 never leave their org. The file store never looks at the status of a tenant: the files of a
 suspended tenant are kept and expire like all others, and its charge stations keep

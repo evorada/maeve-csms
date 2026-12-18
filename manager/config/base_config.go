@@ -235,6 +235,7 @@ var DefaultConfig = BaseConfig{
 	Files: FilesConfig{ // #nosec G101 -- the names of files, not credentials
 		Enabled:    false,
 		Backend:    filesBackendS3,
+		HttpAddr:   ":9413",
 		SigningKey: "file:/vault/secrets/maeve-files-signing-key",
 		MaxUploadBytes: FilesMaxUploadBytesConfig{
 			Firmware: 512 << 20,

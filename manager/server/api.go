@@ -12,6 +12,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -50,6 +51,9 @@ type ApiDeps struct {
 	// stations is registered with the certificate security profile. Without it none is
 	// created for that.
 	TenantCAs api.TenantCARequester
+	// Files hands out the file service of /api/v0/files. Without it (files are not
+	// enabled) the file operations answer 501.
+	Files *files.Provider
 }
 
 // apiBasePath is where the API is mounted.
@@ -73,7 +77,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 
 	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
 		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
-		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs))
+		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs), api.WithFiles(d.Files))
 	if err != nil {
 		panic(err)
 	}

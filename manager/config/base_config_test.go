@@ -248,6 +248,7 @@ func TestParseConfig(t *testing.T) {
 			Enabled:            true,
 			Backend:            "s3",
 			PublicBaseURL:      "https://files.example.com",
+			HttpAddr:           ":9413",
 			SigningKey:         "vault-kv://secret/manager/files#signing_key",
 			MaxUploadBytes:     config.FilesMaxUploadBytesConfig{Firmware: 268435456, Station: 52428800},
 			DownloadMode:       "endpoint",

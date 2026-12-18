@@ -182,6 +182,11 @@ func stationOperations(index map[string]string) []string {
 // not a default.
 var wantPermissions = map[string]string{
 	"POST /certificate":                                         tenancy.PermCertificateWrite,
+	"GET /files":                                                tenancy.PermStationRead,
+	"POST /files":                                               tenancy.PermStationWrite,
+	"GET /files/{fileId}":                                       tenancy.PermStationRead,
+	"DELETE /files/{fileId}":                                    tenancy.PermStationWrite,
+	"POST /files/{fileId}:complete":                             tenancy.PermStationWrite,
 	"GET /commands/{commandId}":                                 tenancy.PermStationRead,
 	"POST /commands/{commandId}:cancel":                         tenancy.PermConnectorCommand,
 	"DELETE /certificate/{certificateHash}":                     tenancy.PermCertificateWrite,
@@ -848,6 +853,9 @@ var refusedForSuspendedTenant = []string{
 	"POST /token",
 	"DELETE /token/{tokenUid}",
 	"PUT /cs/{csId}/ocpp16-security-extension",
+	"POST /files",
+	"POST /files/{fileId}:complete",
+	"DELETE /files/{fileId}",
 }
 
 // writableForSuspendedTenant lists the operations with a write permission that a
@@ -923,6 +931,12 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, m.engine.AddTrustAnchor(ctx, anchor))
 
+	// a pending firmware image of A, which is neither completed nor deleted
+	firmware := m.pendingFirmware(t, r, orgA)
+	assetPaths["POST /files/{fileId}:complete"] = "/files/" + firmware + ":complete"
+	assetPaths["DELETE /files/{fileId}"] = "/files/" + firmware
+	bodies["POST /files"] = `{"kind":"firmware","fileName":"fw.bin"}`
+
 	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
 	t.Run("every operation with a write permission that is not a read is refused, but those of the session rules", func(t *testing.T) {
@@ -986,6 +1000,10 @@ func TestSuspendedTenantCannotWrite(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth, OrgId: orgA}, auth)
 		asset.assertUnchanged(t)
+		filesOfA, _, err := m.engine.ListFiles(ctx, store.FileFilter{OrgIds: []string{orgA}})
+		require.NoError(t, err)
+		require.Len(t, filesOfA, 1, "no file was created")
+		assert.Equal(t, store.FileStatusPending, filesOfA[0].Status, "the file is neither completed nor deleted")
 		locations, _, err := m.engine.ListAssetLocations(ctx, store.AssetLocationFilter{OrgIds: []string{orgA}})
 		require.NoError(t, err)
 		assert.Len(t, locations, 1, "no location was created")

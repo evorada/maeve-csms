@@ -104,6 +104,15 @@ func (c Config) rules(kind store.FileKind) (kindRules, error) {
 	return kindRules{}, fmt.Errorf("%w: %q", ErrUnknownKind, kind)
 }
 
+// MaxBytes returns the most bytes that a file of the kind may have, or ErrUnknownKind.
+func (c Config) MaxBytes(kind store.FileKind) (int64, error) {
+	rules, err := c.rules(kind)
+	if err != nil {
+		return 0, err
+	}
+	return rules.maxBytes, nil
+}
+
 // ValidPublicBaseURL reports why a URL cannot be the public base URL of the file
 // endpoints: it must be an absolute http or https URL with a host and without
 // credentials, a query or a fragment.

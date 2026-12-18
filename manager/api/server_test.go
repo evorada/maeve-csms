@@ -567,7 +567,7 @@ func newRouter(t *testing.T, engine store.Engine, c clock.PassiveClock, ocpiApi 
 	domainEvents := &events.OutboxEmitter{Store: engine, Orgs: scoper.Resolver, Clock: c, Product: events.Product}
 	enforcer := &entitlements.Enforcer{Tenants: engine, Counter: engine, Mode: scoper.Mode}
 	srv, err := api.NewServer(engine, c, ocpiApi, domainEvents, api.WithScoper(scoper), api.WithEntitlements(enforcer),
-		api.WithCdrs(newCdrGenerator(engine, c, domainEvents, scoper)))
+		api.WithCdrs(newCdrGenerator(engine, c, domainEvents, scoper)), api.WithFiles(newFilesProvider(t, engine, c)))
 	require.NoError(t, err)
 	return routerOf(t, srv, scoper, callerOf)
 }

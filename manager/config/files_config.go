@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,10 @@ type FilesConfig struct {
 	// PublicBaseURL is the URL under which the charge stations and the operators reach
 	// the file endpoints of the manager, without a slash at its end.
 	PublicBaseURL string `mapstructure:"public_base_url" toml:"public_base_url"`
+	// HttpAddr is the address of the listener of the file endpoints (GET /d/{token},
+	// PUT and POST /u/{token}): plain HTTP, behind an ingress that ends TLS for the
+	// public host of PublicBaseURL. Empty starts no listener.
+	HttpAddr string `mapstructure:"http_addr" toml:"http_addr"`
 	// SigningKey is the reference to the key that signs the tokens in the URLs of the
 	// file endpoints: at least 32 bytes.
 	SigningKey string `mapstructure:"signing_key" toml:"signing_key"`
@@ -132,6 +138,9 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 		return parsed, errors.New("files.public_base_url must not end with a slash")
 	}
 	parsed.PublicBaseURL = cfg.PublicBaseURL
+	if err = validListenAddr(cfg.HttpAddr); err != nil {
+		return parsed, fmt.Errorf(`files.http_addr must be empty or a host and a port, e.g. ":9413": %w`, err)
+	}
 
 	for _, limit := range []struct {
 		key   string
@@ -425,4 +434,20 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time
 	default:
 		return nil, err
 	}
+}
+
+// validListenAddr reports why an address cannot be listened on: it must be a host, which
+// may be empty, and a port of 0 to 65535. The empty address is valid: nothing listens.
+func validListenAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("the port %q is not a number of 0 to 65535", port)
+	}
+	return nil
 }

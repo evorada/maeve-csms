@@ -205,6 +205,12 @@ paths:
     $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates~1{serialNumber}~1revoke'
   /cs/{csId}/ocpp16-security-extension:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1ocpp16-security-extension'
+  /files:
+    $ref: 'paths/files.yaml#/paths/~1files'
+  /files/{fileId}:
+    $ref: 'paths/files.yaml#/paths/~1files~1{fileId}'
+  /files/{fileId}:complete:
+    $ref: 'paths/files.yaml#/paths/~1files~1{fileId}:complete'
 components:
   securitySchemes:
     bearerAuth:
@@ -580,3 +586,17 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/Ocpp16SecurityExtension'
     InstallCertificateCommands:
       $ref: 'schemas/schemas.yaml#/components/schemas/InstallCertificateCommands'
+    FileKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileKind'
+    FileStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileStatus'
+    FileUploadRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileUploadRequest'
+    File:
+      $ref: 'schemas/schemas.yaml#/components/schemas/File'
+    UploadTarget:
+      $ref: 'schemas/schemas.yaml#/components/schemas/UploadTarget'
+    FileUpload:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileUpload'
+    FilePage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FilePage'

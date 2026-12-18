@@ -64,7 +64,9 @@ organization) and `/adminui` (registers charge stations and tokens) are off by d
 `enable_transactions_page` and `enable_admin_ui` in `[api]` serve them on the internal
 listener, for local development only. The local `docker-compose.yml` publishes the
 internal listener on `127.0.0.1:9412`, so with `enable_admin_ui = true` the admin pages
-are at `http://localhost:9412/adminui`. OCPI has its own listener (`[ocpi] addr`).
+are at `http://localhost:9412/adminui`. OCPI has its own listener (`[ocpi] addr`), and
+so have the file endpoints of the charge stations (`[files] http_addr`, port 9413 by
+default, see [the file endpoints](#the-file-endpoints)).
 
 The structure of the manager source code is:
 ```
@@ -366,6 +368,42 @@ after `[tenant_data] export_retention` (30 days by default). The manager needs n
 more of the bucket for it than the policy above. Whoever can read the bucket can read the
 exports: keep the bucket private and, where the object store can do it, encrypted at
 rest.
+
+### The file endpoints
+
+With `[files] enabled = true` and `[files] http_addr` set (`":9413"` by default), the
+manager has a third HTTP listener: the file endpoints, through which the charge stations
+(and an operator whose upload or download goes through the manager) send and get the
+content of files, `GET`/`HEAD {public_base_url}/d/{token}` and
+`PUT`/`POST {public_base_url}/u/{token}`. The token in the path is the only credential.
+What they answer is described with
+[the configuration](../manager/config/README.md#the-file-store). The listener speaks
+plain HTTP; the deployment puts an ingress in front of it that must:
+
+* **serve the public host** of `[files] public_base_url` (e.g. `files.example.com`) on
+  the internet, where the charge stations reach it, and send every request for it to
+  `http_addr`. Nothing else of the manager needs to be on that host;
+* **end TLS** with a certificate that the charge stations trust, for that host. Firmware
+  and diagnostics travel over it, and the token in the path works like a password until
+  it expires;
+* **pass the path on unchanged**: `/d/{token}` and `/u/{token}` as the charge station sent
+  them, without decoding or rewriting the token. A `public_base_url` with a path (e.g.
+  `https://example.com/files`) needs an ingress that strips that path before the request
+  reaches the manager;
+* **allow request bodies** as large as the largest upload: `[files.max_upload_bytes]
+  firmware` (512 MiB by default) for an operator that uploads through the manager
+  (`operator_upload_mode = "endpoint"`), `station` (100 MiB) for the charge stations,
+  plus 64 KiB for the parts of a multipart upload; and pass the `Range` and `If-Range`
+  headers of a download on;
+* **keep connections open long enough** for a large firmware image over a slow mobile
+  link: read and send timeouts of minutes, not seconds (the manager itself has no
+  timeout once the headers of a request have arrived);
+* **keep the path out of its access log**, or the tokens end up there. The manager logs
+  only the route (`/d/{token}`) of a request.
+
+The listener is not authenticated and must not be the API listener or the internal
+listener: it serves nothing but these two routes. It answers `503` with `Retry-After`
+while the file service waits for a secret from Vault.
 
 ## The object store of the legal archive
 

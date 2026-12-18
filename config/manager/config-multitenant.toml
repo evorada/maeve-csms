@@ -95,9 +95,14 @@ migrations_path = "file:///migrations"
 # "env:NAME" (an environment variable) or "vault-kv://<mount>/<path>#<key>" (a secret of
 # the Vault of [vault]). See "The file store" in manager/config/README.md.
 #
+# The charge stations send and get the content at public_base_url, through an ingress
+# that ends TLS for its host and passes the path on unchanged to http_addr (plain HTTP).
+# See "The file endpoints" in docs/manager.md.
+#
 # [files]
 # enabled = true
 # public_base_url = "https://files.example.com"
+# http_addr = ":9413"
 # signing_key = "file:/vault/secrets/maeve-files-signing-key"
 #
 # [files.retention]
