@@ -430,6 +430,31 @@ func TestTransferToATargetThatCannotTakeTheStation(t *testing.T) {
 		f.assertNotTransferred(t)
 	})
 
+	t.Run("a target that is being purged or is purged", func(t *testing.T) {
+		f := newTransferFixture(t)
+		_, err := f.engine.SetTenantStatus(ctx, orgB, store.TenantStatusCancelled)
+		require.NoError(t, err)
+		require.NoError(t, f.engine.BeginTenantPurge(ctx, orgB))
+		for range 2 {
+			rr := f.transfer(stationURN(orgA, transferStation), `{"to_org_id":"`+orgB+`"}`)
+			require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+			assert.JSONEq(t, `{"status":"Conflict","error":"target_not_active","field":"to_org_id","message":"must be a tenant that is active"}`, rr.Body.String())
+			f.assertNotTransferred(t)
+			require.NoError(t, f.engine.FinishTenantPurge(ctx, orgB))
+		}
+	})
+
+	t.Run("a charge station of a tenant that is being purged does not leave it", func(t *testing.T) {
+		f := newTransferFixture(t)
+		_, err := f.engine.SetTenantStatus(ctx, orgA, store.TenantStatusCancelled)
+		require.NoError(t, err)
+		require.NoError(t, f.engine.BeginTenantPurge(ctx, orgA))
+		f.resolver.Invalidate(orgA)
+		rr := f.transfer(stationURN(orgA, transferStation), `{"to_org_id":"`+orgB+`"}`)
+		require.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+		f.assertNotTransferred(t)
+	})
+
 	t.Run("the org of the station", func(t *testing.T) {
 		f := newTransferFixture(t)
 		rr := f.transfer(stationURN(orgA, transferStation), `{"to_org_id":"`+strings.ToUpper(orgA)+`"}`)

@@ -414,6 +414,18 @@ func (h *handler) resolveStation(w http.ResponseWriter, r *http.Request) (*tenan
 		internalError(w, r, err)
 		return nil, false
 	}
+	// a charge station of a tenant that is being purged or is purged is answered like one
+	// that is not known, whatever host it comes through: the org that owns the station
+	// decides, not the tenant of the host. No other status of a tenant refuses a station
+	refused, err := h.resolver.StationRefused(r.Context(), res.StationKey)
+	if err != nil {
+		internalError(w, r, err)
+		return nil, false
+	}
+	if refused {
+		writeError(w, http.StatusNotFound, ErrorUnknownStation)
+		return nil, false
+	}
 	return res, true
 }
 

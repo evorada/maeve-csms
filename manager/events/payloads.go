@@ -515,3 +515,94 @@ type PkiCertificateRevokedData struct {
 	RevokedAt               time.Time `json:"revoked_at"`
 	RevokedBy               string    `json:"revoked_by"`
 }
+
+// TenantExportCompletedData is the payload of tenant.export_completed: the export of the
+// data of a tenant that was asked for through the control plane is written. It is emitted
+// in the org of the tenant; its resource is the job.
+//
+// FileId is the record of the file in the file store, ObjectKey where its content is in
+// the object store, Sha256 the SHA-256 of the file in lowercase hex and SizeBytes its
+// size. Counts is the number of rows per dataset, Masked whether the identifiers of
+// tokens are masked in it, and ExpiresAt when the file is deleted. There is no URL in the
+// event: the job of the control plane gives one, to who may ask for it.
+type TenantExportCompletedData struct {
+	JobId     string           `json:"job_id"`
+	OrgId     string           `json:"org_id"`
+	FileId    string           `json:"file_id"`
+	ObjectKey string           `json:"object_key"`
+	Sha256    string           `json:"sha256"`
+	SizeBytes int64            `json:"size_bytes"`
+	Counts    map[string]int64 `json:"counts"`
+	Masked    bool             `json:"masked"`
+	ExpiresAt *time.Time       `json:"expires_at,omitempty"`
+}
+
+// TenantExportFailedData is the payload of tenant.export_failed: the export of the data
+// of a tenant ended without a file. It is emitted in the org of the tenant; its resource
+// is the job. Error says why in words that hold no secret and no data of the tenant. A
+// new request makes a new job.
+type TenantExportFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}
+
+// TenantArchiveCompletedData is the payload of tenant.archive_completed: the legal archive
+// of a cancelled tenant that was asked for through the control plane is written to the
+// object store of the legal archive, where it cannot be changed or deleted until
+// RetainUntil. It is emitted in the org of the tenant; its resource is the job.
+//
+// ManifestKey is where the manifest of the archive is in the bucket of the legal archive;
+// the manifest names the other files, which are beside it. Sha256 is the SHA-256 of the
+// manifest in lowercase hex and SizeBytes its size. Counts is the number of rows per file
+// of the archive: cdrs, sessions and tariff_versions. There is no URL in the event, and
+// not the reason that the request gave.
+type TenantArchiveCompletedData struct {
+	JobId       string           `json:"job_id"`
+	OrgId       string           `json:"org_id"`
+	ManifestKey string           `json:"manifest_key"`
+	Sha256      string           `json:"sha256"`
+	SizeBytes   int64            `json:"size_bytes"`
+	RetainUntil time.Time        `json:"retain_until"`
+	Counts      map[string]int64 `json:"counts"`
+}
+
+// TenantArchiveFailedData is the payload of tenant.archive_failed: the legal archive of a
+// tenant ended without a manifest, so there is no archive. It is emitted in the org of the
+// tenant; its resource is the job. Error says why in words that hold no secret and no data
+// of the tenant. Nothing is deleted: what was written before it failed stays in the bucket
+// until its retention ends, and no job points to it. A new request makes a new job.
+type TenantArchiveFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}
+
+// TenantPurgedData is the payload of tenant.purged: the data of a cancelled tenant whose
+// legal archive is complete was deleted, as it was asked for through the control plane.
+// It is emitted in the org of the tenant; its resource is the job. It cannot be undone.
+//
+// Counts is the number of rows that were deleted per dataset, and per table for the
+// tables that are no dataset: cdrs for the CDRs, legacy_sessions for the sessions without
+// an org of their own that went with their CDRs, and file_objects for the files whose
+// content was deleted from the file store. The legal archive is not touched. The event
+// itself stays in the outbox until it is published and goes with the retention of the
+// outbox.
+type TenantPurgedData struct {
+	JobId  string           `json:"job_id"`
+	OrgId  string           `json:"org_id"`
+	Counts map[string]int64 `json:"counts"`
+}
+
+// TenantPurgeFailedData is the payload of tenant.purge_failed: a purge of a tenant ended
+// without the tenant being purged. It is emitted in the org of the tenant; its resource
+// is the job. Error says why: the code with which the purge was refused when the job
+// found that it may not run (as tenant_not_cancelled or archive_stale; nothing was
+// deleted then and the tenant is cancelled as before), or words that hold no secret and
+// no data of the tenant. A purge that failed after it began to delete leaves the tenant
+// purging; a new request goes on with it.
+type TenantPurgeFailedData struct {
+	JobId string `json:"job_id"`
+	OrgId string `json:"org_id"`
+	Error string `json:"error"`
+}

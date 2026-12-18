@@ -78,6 +78,10 @@ func (s *Server) apiAssetEvses(ctx context.Context, evses []*store.AssetEvse) ([
 // another org are the same field error, so that nothing is learnt about another org.
 func (s *Server) stationForEvses(ctx context.Context, orgId, stationKey string) (*store.ChargeStation, error) {
 	stationOrg, exists, err := s.scoper.StationOrg(ctx, stationKey)
+	if errors.Is(err, tenancy.ErrTenantPurged) {
+		// a charge station of a tenant that is being purged: not one that can have EVSEs
+		stationOrg, exists, err = "", false, nil
+	}
 	if err != nil {
 		return nil, err
 	}

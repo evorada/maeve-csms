@@ -82,6 +82,9 @@ func BuildPermissionIndex(swagger *openapi3.T) (map[string]string, error) {
 // charge station is suspended. Reading and commands to the charge station are not. An
 // operation without a charge station checks this itself (Server.targetOrg).
 //
+// A charge station of a tenant that is being purged or is purged is answered like one
+// that does not exist (404), for every operation: reading, writing and commands.
+//
 // The next handler finds the org of the charge station in its context
 // (tenancy.StationOrgFromContext) and a scope cache (tenancy.WithScopeCache).
 func AuthzMiddleware(scoper *tenancy.Scoper, index map[string]string, basePath string) MiddlewareFunc {
@@ -126,6 +129,12 @@ func AuthzMiddleware(scoper *tenancy.Scoper, index map[string]string, basePath s
 				}
 
 				orgId, exists, err := scoper.StationOrg(ctx, csId)
+				if errors.Is(err, tenancy.ErrTenantPurged) {
+					// the tenant is being purged or is purged: nobody reaches its
+					// charge stations any more
+					_ = render.Render(w, r, ErrNotFound)
+					return
+				}
 				if err != nil {
 					authzFailed(w, r, err)
 					return

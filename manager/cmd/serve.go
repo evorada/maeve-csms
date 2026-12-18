@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
 	"github.com/thoughtworks/maeve-csms/manager/config"
+	"github.com/thoughtworks/maeve-csms/manager/controlplane"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
@@ -21,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
 	"golang.org/x/exp/slog"
@@ -108,6 +110,10 @@ the gateway and send appropriate responses.`,
 			Cdrs:         settings.CdrGenerator,
 			SessionRules: settings.SessionRules,
 		}
+		if settings.TenantData != nil {
+			// the manifest of an export names the version that the control plane names
+			settings.TenantData.Version = controlplane.ManagerVersion()
+		}
 		internalDeps := server.InternalDeps{
 			Resolver:       settings.TenantResolver,
 			Engine:         settings.Storage,
@@ -120,6 +126,7 @@ the gateway and send appropriate responses.`,
 			Entitlements:   settings.Entitlements,
 			Commands:       settings.Commands,
 			Usage:          settings.Usage,
+			TenantData:     settings.TenantData,
 		}
 		if tenantCAs != nil {
 			apiDeps.TenantCAs = tenantCAs
@@ -129,17 +136,7 @@ the gateway and send appropriate responses.`,
 		apiServer := server.New("api", cfg.Api.Addr, nil, server.NewApiHandler(apiDeps))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, internalTLS, server.NewInternalHandler(internalDeps))
 
-		// every OCPP message is a sign of life of its station (Connectivity is nil when the
-		// storage does not track connectivity)
-		ocpp16Handler, ocpp201Handler := settings.Ocpp16Handler, settings.Ocpp201Handler
-		if settings.Connectivity != nil {
-			if ocpp16Handler != nil {
-				ocpp16Handler = settings.Connectivity.WrapHandler(ocpp16Handler)
-			}
-			if ocpp201Handler != nil {
-				ocpp201Handler = settings.Connectivity.WrapHandler(ocpp201Handler)
-			}
-		}
+		ocpp16Handler, ocpp201Handler, connectionEventHandler := stationHandlers(settings)
 
 		// the frames that are observed from now on are written to the message log, in the
 		// background; it is closed after everything that sends or handles frames has
@@ -156,6 +153,16 @@ the gateway and send appropriate responses.`,
 		// Vault cannot be used meanwhile
 		if settings.PKI != nil && settings.PKI.Vault != nil {
 			go settings.PKI.Vault.Run(ctx)
+		}
+		// a file service that could not be made because Vault did not give a secret is
+		// tried again until it is made; with the service there, this returns at once
+		if settings.Files != nil {
+			go settings.Files.Run(ctx)
+		}
+		// the same for the store of the legal archive, whose access key could not be
+		// read: an archive that is asked for meanwhile waits
+		if settings.LegalArchive != nil {
+			go settings.LegalArchive.Run(ctx)
 		}
 
 		// the CAs of the tenants that are asked for are created in the background until
@@ -197,8 +204,8 @@ the gateway and send appropriate responses.`,
 
 		// the connection events of the gateways, when the transport carries them
 		var connectionEvents transport.Connection
-		if listener, ok := settings.MsgListener.(transport.ConnectionEventListener); ok && settings.Connectivity != nil {
-			connectionEvents, err = listener.ListenConnectionEvents(context.Background(), settings.Connectivity)
+		if listener, ok := settings.MsgListener.(transport.ConnectionEventListener); ok && connectionEventHandler != nil {
+			connectionEvents, err = listener.ListenConnectionEvents(context.Background(), connectionEventHandler)
 			if err != nil {
 				errCh <- err
 			}
@@ -254,6 +261,30 @@ the gateway and send appropriate responses.`,
 
 		return err
 	},
+}
+
+// stationHandlers returns what handles the OCPP messages of the charge stations and the
+// connection events of the gateways; a handler is nil when there is nothing to handle.
+//
+// Every OCPP message is a sign of life of its station (Connectivity is nil when the
+// storage does not track connectivity). In front of everything stands the gate of the
+// tenants that are being purged: what a charge station of such a tenant still sends is
+// dropped before anything handles, records or counts it.
+func stationHandlers(settings *config.Config) (ocpp16, ocpp201 transport.MessageHandler, connectionEvents transport.ConnectionEventHandler) {
+	gate := tenancy.NewStationGate(settings.TenantResolver)
+	wrap := func(handler transport.MessageHandler) transport.MessageHandler {
+		if handler == nil {
+			return nil
+		}
+		if settings.Connectivity != nil {
+			handler = settings.Connectivity.WrapHandler(handler)
+		}
+		return gate.WrapHandler(handler)
+	}
+	if settings.Connectivity != nil {
+		connectionEvents = gate.WrapConnectionEvents(settings.Connectivity)
+	}
+	return wrap(settings.Ocpp16Handler), wrap(settings.Ocpp201Handler), connectionEvents
 }
 
 // closeMessageLog has the recorder of the message log (when there is one) write the
@@ -320,8 +351,8 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
 // of the CDRs, the time limits and purge of the session rules, the maintenance of the
 // message log, the prune of the status history, the rollover and prune of the presence
-// ledger and the renewal of the tenant CAs are left out when the storage or the
-// configuration has no use for them.
+// ledger, the renewal of the tenant CAs and the retention of the files are left out when
+// the storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -371,6 +402,20 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// replaced or that were revoked; only where the manager can create their keys
 	if job, ok := settings.PKI.RotateJob(); ok {
 		jobList = append(jobList, job)
+	}
+	// the uploads of the charge stations that are older than their retention, and the
+	// files whose upload never came; only when the file service is on (a run does
+	// nothing while the service waits for a secret from Vault)
+	if settings.Files != nil {
+		jobList = append(jobList, settings.Files.Job())
+	}
+	// the exports, the legal archives and the purges of the data of a tenant that the
+	// control plane asked for. An export is a file of the file service and an archive is
+	// written to the legal archive: the job takes only the kinds whose store is there. A
+	// purge needs neither, so the job is always there, and a run without a queued job
+	// does nothing
+	if settings.TenantData != nil {
+		jobList = append(jobList, settings.TenantData.Job())
 	}
 	return jobList
 }

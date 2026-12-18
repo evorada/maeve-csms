@@ -20,6 +20,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
@@ -38,6 +39,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	mqtt2 "github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 	natstransport "github.com/thoughtworks/maeve-csms/manager/transport/nats"
@@ -189,6 +191,22 @@ type Config struct {
 	// CAs into signers and creates the keys of new tenant CAs, and the connection to
 	// Vault, which whoever starts the manager runs when there is one.
 	PKI *PKI
+	// Files hands out the file service, which keeps the firmware images of the operators
+	// and the uploads of the charge stations, and deletes those whose time is over. It
+	// is nil unless [files] is enabled. Enabled, the service can still be missing for a
+	// while (files.ErrNotReady) when Vault did not give a secret while the manager
+	// started: whoever starts the manager runs the provider, which tries again.
+	Files *files.Provider
+	// LegalArchive hands out the object store of the legal archive, where the archives of
+	// cancelled tenants are written and locked. It is nil unless [legal_archive] is
+	// enabled. Enabled, the store can still be missing for a while
+	// (files.ErrArchiveNotReady) when its access key could not be read while the manager
+	// started: whoever starts the manager runs the provider, which tries again.
+	LegalArchive *files.ArchiveProvider
+	// TenantData asks for and writes the exports and the legal archives of the data of
+	// the tenants that the control plane asks for. It is nil with Firestore storage.
+	// Without [files] it refuses every export, without [legal_archive] every archive.
+	TenantData *tenantdata.Service
 }
 
 // devSubject is the caller of every API request in dev mode.
@@ -432,9 +450,22 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// checked whether the file store is on or not: what is wrong is said at the start
+	tenantData, err := parseTenantDataConfig(&cfg.TenantData)
+	if err != nil {
+		return nil, err
+	}
+
 	// nothing is asked of Vault here: a Vault that cannot be reached does not stop the
 	// manager
 	c.PKI, err = ConfigurePKI(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// checked whether the legal archive is on or not; nothing is read and nothing
+	// connects
+	legalArchive, err := parseLegalArchiveConfig(&cfg.LegalArchive, &cfg.Files.S3, c.PKI.Vault)
 	if err != nil {
 		return nil, err
 	}
@@ -600,6 +631,22 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	c.PresenceRollover = getPresenceRollover(c.Presence, c.Storage)
 	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
 	c.Usage = getUsageService(usageCompletenessLag, &cfg.Presence, cfg.Storage.Type, c.Storage)
+	// off by default: nothing is read then, no secret either
+	c.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, c.Storage, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
+	// off by default: nothing is read then, no secret either. On, nothing about it stops
+	// the manager
+	c.LegalArchive, err = getLegalArchive(ctx, &cfg.LegalArchive, cfg.Storage.Type, c.PKI.Vault)
+	if err != nil {
+		return nil, err
+	}
+	// nothing runs until the control plane asks for an export or an archive
+	c.TenantData, err = getTenantDataService(tenantData, legalArchive, cfg.Storage.Type, c.Storage, c.Files, c.LegalArchive, c.Events, c.TenantResolver)
+	if err != nil {
+		return nil, err
+	}
 	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
 	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
 

@@ -38,3 +38,15 @@ func (s *Store) ListSubtreeOrgIds(_ context.Context, _ string) ([]string, error)
 func (s *Store) SetTenantStatus(_ context.Context, _ string, _ store.TenantStatus) (bool, error) {
 	return false, fmt.Errorf("SetTenantStatus: %w", store.ErrNotImplemented)
 }
+
+func (s *Store) BeginTenantPurge(_ context.Context, _ string) error {
+	return fmt.Errorf("BeginTenantPurge: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) RevertTenantPurge(_ context.Context, _ string) error {
+	return fmt.Errorf("RevertTenantPurge: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) FinishTenantPurge(_ context.Context, _ string) error {
+	return fmt.Errorf("FinishTenantPurge: %w", store.ErrNotImplemented)
+}

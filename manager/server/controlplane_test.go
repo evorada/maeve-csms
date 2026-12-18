@@ -19,12 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/controlplane"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
+	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/internalapi"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
 	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"k8s.io/utils/clock"
@@ -68,12 +71,14 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 	}
 	sort.Strings(specified)
 	require.Equal(t, specified, registered)
-	require.Len(t, registered, 10, "a new operation: check that the tests of the control plane cover it")
+	require.Len(t, registered, 15, "a new operation: check that the tests of the control plane cover it")
 
 	result := make([]controlPlaneRoute, 0, len(registered)+1)
 	for _, route := range registered {
 		method, path, _ := strings.Cut(route, " ")
 		target := controlplane.BasePath + strings.ReplaceAll(path, "{orgId}", orgId)
+		// a job that the org does not have
+		target = strings.ReplaceAll(target, "{jobId}", unknownJobId)
 		// the route of the spec: the whole URN is encoded
 		target = strings.ReplaceAll(target, "{urn}", strings.ReplaceAll(url.PathEscape("urn:cpms:"+orgId+":station/aaaa.CP001"), ":", "%3A"))
 		require.NotContains(t, target, "{", "a parameter that this test does not know")
@@ -84,6 +89,10 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 		// the usage needs the meter and the day
 		if strings.HasSuffix(target, "/usage") {
 			target += "?meter=" + usage.MeterActiveConnectors + "&date=" + time.Now().UTC().Format(time.DateOnly)
+		}
+		// the purge needs its mode
+		if method == http.MethodDelete {
+			target += "?mode=purge"
 		}
 		result = append(result, controlPlaneRoute{method: method, target: target})
 	}
@@ -97,6 +106,32 @@ func controlPlaneRoutes(t *testing.T, orgId string) []controlPlaneRoute {
 // "/" is encoded, its ":" are not.
 func transferTarget(urn string) string {
 	return controlplane.BasePath + "/resources/" + url.PathEscape(urn) + ":transfer"
+}
+
+// unknownJobId is the id of a job on the data of a tenant that no tenant has.
+const unknownJobId = "0193b2c4-0000-7000-8000-00000000f0f0"
+
+// isExport reports whether the route asks for the export of the data of a tenant, which is
+// accepted and done later.
+func isExport(route controlPlaneRoute) bool {
+	return strings.HasSuffix(route.target, ":export")
+}
+
+// isArchive reports whether the route asks for the legal archive of a tenant, which is
+// only written for a tenant that is cancelled.
+func isArchive(route controlPlaneRoute) bool {
+	return strings.HasSuffix(route.target, ":archive")
+}
+
+// isPurge reports whether the route asks for the purge of the data of a tenant, which is
+// only done for a tenant that is cancelled.
+func isPurge(route controlPlaneRoute) bool {
+	return route.method == http.MethodDelete
+}
+
+// isJob reports whether the route reads a job on the data of a tenant.
+func isJob(route controlPlaneRoute) bool {
+	return strings.Contains(route.target, "/jobs/")
 }
 
 // isTransfer reports whether the route is the transfer of a resource, which needs the
@@ -146,8 +181,33 @@ func newMultiTenantInternalHandler(t *testing.T) (http.Handler, *testutil.Platfo
 			CompletenessLag: usage.DefaultCompletenessLag,
 			RetentionDays:   presence.DefaultRetentionDays,
 		},
+		TenantData: newTenantDataService(t, engine),
 	})
 	return handler, platform, engine
+}
+
+// newTenantDataService returns the service for the exports and the legal archives of the
+// data of the tenants of the store, with a file store and a legal archive in memory.
+func newTenantDataService(t *testing.T, engine *inmemory.Store) *tenantdata.Service {
+	t.Helper()
+	fileService, err := files.NewService(engine, files.NewMemoryObjectStore(), engine, clock.RealClock{}, files.Config{
+		PublicBaseURL:         "https://files.example.com",
+		SigningKey:            files.Secret(strings.Repeat("k", files.MinSigningKeyLength)),
+		MaxFirmwareBytes:      1 << 20,
+		MaxStationUploadBytes: 1 << 20,
+		DownloadMode:          files.URLModeEndpoint,
+		OperatorUploadMode:    files.URLModeEndpoint,
+		OperatorURLTTL:        15 * time.Minute,
+		Retention:             files.Retention{Export: 720 * time.Hour, Pending: 48 * time.Hour},
+	})
+	require.NoError(t, err)
+	provider, err := files.NewProvider(fileService)
+	require.NoError(t, err)
+	service, err := tenantdata.NewService(engine, provider, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
+	require.NoError(t, err)
+	service.Archive, err = files.NewArchiveProvider(files.NewMemoryArchiveStore())
+	require.NoError(t, err)
+	return service
 }
 
 func send(handler http.Handler, route controlPlaneRoute, token string) *httptest.ResponseRecorder {
@@ -198,7 +258,7 @@ func TestControlPlaneRefusesEveryCallerButAPlatformServiceThatMayManageTenants(t
 			}
 
 			// also where the control plane serves nothing
-			for _, target := range []string{"", "/", "/no-such-path", "/tenants", "/tenants/" + orgA + ":archive", "/manifest/"} {
+			for _, target := range []string{"", "/", "/no-such-path", "/tenants", "/tenants/" + orgA + ":purge", "/manifest/"} {
 				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 					rr := send(handler, controlPlaneRoute{method: method, target: controlplane.BasePath + target}, caller.token)
 					assert.Equal(t, caller.status, rr.Code, "%s %s", method, target)
@@ -220,6 +280,23 @@ func TestControlPlaneRefusesEveryCallerButAPlatformServiceThatMayManageTenants(t
 			if isTransfer(route) || isInventory(route) {
 				assert.Equal(t, http.StatusForbidden, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
 				assert.JSONEq(t, `{"status":"Forbidden","error":"forbidden"}`, rr.Body.String())
+				continue
+			}
+			if isJob(route) {
+				// let through: the tenant has no such job
+				assert.Equal(t, http.StatusNotFound, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
+				assert.JSONEq(t, `{"status":"Not Found","error":"job_not_found"}`, rr.Body.String())
+				continue
+			}
+			if isExport(route) {
+				assert.Equal(t, http.StatusAccepted, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
+				continue
+			}
+			if isArchive(route) || isPurge(route) {
+				// let through: the tenant is not cancelled, and only a cancelled tenant is
+				// archived or purged
+				assert.Equal(t, http.StatusConflict, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())
+				assert.Contains(t, rr.Body.String(), `"error":"tenant_not_cancelled"`)
 				continue
 			}
 			assert.Equal(t, http.StatusOK, rr.Code, "%s %s: %s", route.method, route.target, rr.Body.String())

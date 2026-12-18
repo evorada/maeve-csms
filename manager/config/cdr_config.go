@@ -100,6 +100,10 @@ func getCdrGenerator(settings cdrSettings, storageType string, engine store.Engi
 		Tenants:       tenants,
 		Clock:         clock.RealClock{},
 	}
+	// the resolver of the orgs also knows which tenants are being purged
+	if gate, ok := orgs.(cdrs.TenantGate); ok {
+		generator.Purges = gate
+	}
 	sweeper := &cdrs.Sweeper{
 		Generator:     generator,
 		Transactions:  engine,

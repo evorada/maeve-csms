@@ -86,7 +86,8 @@ func (s *Server) GetInventory(w http.ResponseWriter, r *http.Request, orgId OrgI
 		s.storeError(w, "get tenant", id, err)
 		return
 	}
-	if tenant == nil {
+	// a tenant that is being purged or is purged is answered like one that is not there
+	if tenant == nil || tenant.Status.Purged() {
 		writeError(w, http.StatusNotFound, codeTenantNotFound)
 		return
 	}

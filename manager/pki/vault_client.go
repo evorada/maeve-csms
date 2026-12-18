@@ -451,6 +451,43 @@ func (c *VaultClient) read(ctx context.Context, doing, path string) (map[string]
 	return secret.Data, nil
 }
 
+// MaxVaultSecretPathLength is the most characters of the path of a secret under the mount
+// of its KV engine.
+const MaxVaultSecretPathLength = 512
+
+// ReadKVv2 reads the current version of a secret of a KV engine of version 2: the engine
+// that is mounted at mount (as in "secret"), the secret at path under it (as in
+// "maeve/files"). It returns the keys of the secret with their values, and nil without an
+// error when Vault has no such secret, or when its current version was deleted.
+//
+// The client asks with the token of its login, the one that the key manager uses: the
+// policy of that login must allow reading the secret. The values go to the caller and
+// nowhere else: neither the log nor an error has them. An error says what failed without
+// the mount and the path, which are in the log.
+func (c *VaultClient) ReadKVv2(ctx context.Context, mount, path string) (map[string]any, error) {
+	const doing = "reading a secret"
+	if !validVaultMount(mount) {
+		return nil, errors.New("vault: the mount of the secret is not a mount path")
+	}
+	// the same segments as a mount: no "..", no query and nothing to escape
+	if len(path) > MaxVaultSecretPathLength || !vaultMountPattern.MatchString(path) {
+		return nil, errors.New("vault: the path of the secret is not a secret path")
+	}
+	ctx, cancel := c.bound(ctx)
+	defer cancel()
+	answer, err := c.read(ctx, doing, mount+"/data/"+path)
+	if err != nil || answer == nil {
+		return nil, err
+	}
+	// the secret itself is under "data", next to its metadata; a version that was
+	// deleted has none
+	secret, ok := answer["data"].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	return secret, nil
+}
+
 // write writes data to a path of Vault and returns what Vault answers, which can be
 // nothing.
 func (c *VaultClient) write(ctx context.Context, doing, path string, data map[string]any) (map[string]any, error) {

@@ -494,3 +494,70 @@ func TestVaultClientUnreachable(t *testing.T) {
 		assert.Len(t, vault.Requests(), 1, "sent once")
 	})
 }
+
+func TestVaultClientReadKVv2(t *testing.T) {
+	ctx := context.Background()
+	const value = "the-value-of-the-secret"
+	vault := pkitest.NewVault(t)
+	vault.SetSecret("secret", "maeve/files", map[string]any{"signing_key": value, "count": 3})
+	vault.SetSecret("secret", "maeve/deleted", nil)
+	vault.SetSecret("team/kv", "one", map[string]any{"k": "v"})
+	client, err := pki.NewVaultClient(vaultConfig(t, vault))
+	require.NoError(t, err)
+
+	t.Run("returns the keys of the current version", func(t *testing.T) {
+		secret, err := client.ReadKVv2(ctx, "secret", "maeve/files")
+		require.NoError(t, err)
+		assert.Equal(t, value, secret["signing_key"])
+		assert.Len(t, secret, 2, "the metadata of the version is not part of the secret")
+
+		requests := vault.RequestsTo("secret/data/maeve/files")
+		require.Len(t, requests, 1)
+		assert.Equal(t, http.MethodGet, requests[0].Method)
+		assert.NotEmpty(t, requests[0].Token)
+		assert.Equal(t, 1, vault.Logins())
+	})
+
+	t.Run("a mount of more than one segment", func(t *testing.T) {
+		secret, err := client.ReadKVv2(ctx, "team/kv", "one")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"k": "v"}, secret)
+		assert.Equal(t, 1, vault.Logins(), "the login of the client is used again")
+	})
+
+	t.Run("a secret that is not there, and one that was deleted, is nil", func(t *testing.T) {
+		for _, path := range []string{"maeve/none", "maeve/deleted"} {
+			secret, err := client.ReadKVv2(ctx, "secret", path)
+			require.NoError(t, err, path)
+			assert.Nil(t, secret, path)
+		}
+	})
+
+	t.Run("a mount or a path that is none is refused before anything is sent", func(t *testing.T) {
+		before := len(vault.Requests())
+		for _, c := range [][2]string{
+			{"", "maeve/files"}, {"secret", ""}, {"../sys", "maeve"}, {"secret", "../../sys/seal"},
+			{"secret", "maeve/files?version=1"}, {"secret", "/maeve"}, {"secret", "maeve/"}, {"secret", "a b"},
+			{"secret", strings.Repeat("a", pki.MaxVaultSecretPathLength+1)},
+		} {
+			_, err := client.ReadKVv2(ctx, c[0], c[1])
+			require.Error(t, err, "%q %q", c[0], c[1])
+		}
+		assert.Len(t, vault.Requests(), before)
+	})
+
+	t.Run("a refusal of Vault names neither the secret nor its value", func(t *testing.T) {
+		vault.Intercept(func(w http.ResponseWriter, r pkitest.VaultRequest) bool {
+			if !strings.HasPrefix(r.Path, "secret/data/") {
+				return false
+			}
+			pkitest.VaultErrors(w, http.StatusForbidden, "permission denied")
+			return true
+		})
+		t.Cleanup(func() { vault.Intercept(nil) })
+		_, err := client.ReadKVv2(ctx, "secret", "maeve/files")
+		require.ErrorIs(t, err, pki.ErrKeyBackendUnavailable)
+		assert.ErrorContains(t, err, "Vault answered 403")
+		assertNoSecrets(t, vault, err, value, "maeve/files", "signing_key")
+	})
+}

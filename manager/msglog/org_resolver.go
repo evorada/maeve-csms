@@ -6,10 +6,13 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
 	"k8s.io/utils/clock"
+
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
 
 const (
@@ -53,6 +56,10 @@ type StationOrgResolver struct {
 
 func (r StationOrgResolver) OrgIdForStationKey(ctx context.Context, stationKey string) (string, error) {
 	orgId, _, err := r.Stations.StationOrg(ctx, stationKey)
+	if errors.Is(err, tenancy.ErrTenantPurged) {
+		// nothing is written for a tenant that is being purged: as for a station of no org
+		return "", fmt.Errorf("%w: %w", ErrUnknownOrg, err)
+	}
 	if err != nil {
 		return "", err
 	}

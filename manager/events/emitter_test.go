@@ -18,6 +18,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"golang.org/x/exp/slog"
 	clocktest "k8s.io/utils/clock/testing"
@@ -362,4 +363,41 @@ func (s *recordingStore) AppendOutboxEvents(_ context.Context, events ...*store.
 	}
 	s.appended = append(s.appended, events...)
 	return nil
+}
+
+// purgingStations says that the stations whose key starts with "purged." belong to a
+// tenant that is being purged, and the others to the test org.
+type purgingStations struct{}
+
+func (purgingStations) OrgIdForStation(_ context.Context, stationKey string) (string, error) {
+	if strings.HasPrefix(stationKey, "purged.") {
+		return "", fmt.Errorf("charge station %s: %w", stationKey, tenancy.ErrTenantPurged)
+	}
+	return testOrgId, nil
+}
+
+// The events of the charge stations of a tenant that is being purged are dropped, and
+// the others of the same call are stored: a change of many stations of many orgs does
+// not fail for one of them.
+func TestEmitDropsTheEventsOfAPurgingTenant(t *testing.T) {
+	s := &recordingStore{}
+	emitter := newEmitter(s)
+	emitter.Orgs = purgingStations{}
+	ofPurged := sessionEvent()
+	ofPurged.StationKey = "purged.cs001"
+
+	require.NoError(t, emitter.Emit(context.Background(), ofPurged, sessionEvent(), ofPurged))
+	assert.Equal(t, 1, s.calls)
+	require.Len(t, s.appended, 1)
+	assert.Equal(t, testOrgId, s.appended[0].OrgId)
+
+	// only events of such stations: nothing is stored
+	s.calls, s.appended = 0, nil
+	require.NoError(t, emitter.Emit(context.Background(), ofPurged))
+	assert.Zero(t, s.calls)
+
+	// any other error of the org still fails the whole call
+	emitter.Orgs = failingResolver{}
+	require.ErrorIs(t, emitter.Emit(context.Background(), sessionEvent()), errResolver)
+	assert.Zero(t, s.calls)
 }

@@ -57,6 +57,21 @@ func TestStationOrgResolver(t *testing.T) {
 			_, err := resolver.OrgIdForStationKey(ctx, stationKey)
 			assert.ErrorIs(t, err, msglog.ErrUnknownOrg, stationKey)
 		}
+
+		// nothing is recorded for a tenant that is being purged: as for a station of no
+		// org, so that what records many stations at once goes on with the others
+		_, err = engine.SetTenantStatus(ctx, orgA, store.TenantStatusCancelled)
+		require.NoError(t, err)
+		require.NoError(t, engine.BeginTenantPurge(ctx, orgA))
+		resolver.Stations.(*tenancy.Scoper).Resolver.Invalidate(orgA)
+		for _, stationKey := range []string{"aaaa.CP001", "aaaa.NEW"} {
+			_, err := resolver.OrgIdForStationKey(ctx, stationKey)
+			assert.ErrorIs(t, err, msglog.ErrUnknownOrg, stationKey)
+			assert.ErrorIs(t, err, tenancy.ErrTenantPurged, stationKey)
+		}
+		got, err := resolver.OrgIdForStationKey(ctx, "aaaa.MOVED")
+		require.NoError(t, err)
+		assert.Equal(t, orgB, got, "a station that left the tenant is not refused with it")
 	})
 
 	t.Run("single mode", func(t *testing.T) {

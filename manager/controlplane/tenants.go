@@ -110,13 +110,22 @@ func (s *Server) requestTenantCA(tenant *store.Tenant) {
 }
 
 // SuspendTenant stops the tenant from changing its data through the API. It does not
-// touch its charge stations.
+// touch its charge stations. Like resuming and cancelling, it answers a tenant that is
+// being purged or is purged like one that is not there: the store changes nothing.
 func (s *Server) SuspendTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) {
 	s.setTenantStatus(w, r, orgId, store.TenantStatusSuspended)
 }
 
 func (s *Server) ResumeTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) {
 	s.setTenantStatus(w, r, orgId, store.TenantStatusActive)
+}
+
+// CancelTenant sets the status of the tenant to cancelled: it has ended its contract. As
+// with a suspension the tenant cannot change its data through the API any more, and its
+// charge stations are not touched: they stay connected, and charging goes on. Nothing is
+// deleted.
+func (s *Server) CancelTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) {
+	s.setTenantStatus(w, r, orgId, store.TenantStatusCancelled)
 }
 
 func (s *Server) setTenantStatus(w http.ResponseWriter, r *http.Request, orgId string, status store.TenantStatus) {
@@ -126,6 +135,8 @@ func (s *Server) setTenantStatus(w http.ResponseWriter, r *http.Request, orgId s
 		return
 	}
 
+	// the store decides what becomes of the status in one step: a cancelled tenant that
+	// is asked to be suspended stays cancelled, and the answer says what the status is
 	found, err := s.Tenants.SetTenantStatus(r.Context(), id, status)
 	// also after an error: the store may have changed the status and failed to say so
 	s.invalidate(id)
@@ -155,7 +166,8 @@ func (s *Server) GetTenantEntitlements(w http.ResponseWriter, r *http.Request, o
 		s.storeError(w, "get tenant", id, err)
 		return
 	}
-	if tenant == nil {
+	// a tenant that is being purged or is purged is answered like one that is not there
+	if tenant == nil || tenant.Status.Purged() {
 		writeError(w, http.StatusNotFound, codeTenantNotFound)
 		return
 	}
@@ -220,6 +232,8 @@ func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId 
 // said only goes to the log.
 func (s *Server) storeError(w http.ResponseWriter, action, orgId string, err error) {
 	switch {
+	case errors.Is(err, store.ErrTenantPurged):
+		writeProblem(w, http.StatusConflict, codeTenantPurged, "", "the tenant is being purged or is purged: it is not provisioned again")
 	case errors.Is(err, store.ErrTenantImmutable):
 		writeError(w, http.StatusConflict, codeImmutableField)
 	case errors.Is(err, store.ErrTenantConflict):

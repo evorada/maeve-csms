@@ -118,6 +118,41 @@ Configuration is defined in TOML.
 | pki           | rotate_before               | string | How long before the end of its certificate a tenant CA gets its next one, e.g. `"4380h"` (the default, half a year). A positive duration, shorter than `intermediate_validity` |
 | pki           | auto_provision              | bool   | Whether a tenant gets its CA as soon as it needs one (`true`, the default) or only when its first certificate is signed. See [the CAs of the tenants](#the-cas-of-the-tenants) |
 | pki           | ca_organization             | string | The organization (`O`) in the subject of the certificates of the tenant CAs, e.g. `"Example Charging"`: 64 characters at most. Empty (the default): the subject has no organization |
+| files         | enabled                     | bool   | Whether the manager keeps files: the firmware images that operators upload and the diagnostics and logs that charge stations upload. Default `false`: nothing of the section is read or checked, and no secret is read. See [the file store](#the-file-store). Not with Firestore storage: the manager does not start with both |
+| files         | backend                     | string | Where the content of the files is: "s3" (the default; a bucket of an S3 object store such as MinIO, see `[files.s3]`) or "memory" (the memory of the manager, for development: lost when the manager stops) |
+| files         | public_base_url             | string | The URL under which the charge stations and the operators reach the file endpoints of the manager, e.g. `"https://files.example.com"`: an http or https URL without credentials, query or fragment and without a slash at its end. Required. The manager warns at its start when it is not an `https` URL |
+| files         | signing_key                 | string | A [secret reference](#the-file-store) to the key that signs the tokens in the URLs of the file endpoints: at least 32 bytes. Default `"file:/vault/secrets/maeve-files-signing-key"` |
+| files         | download_mode               | string | How the URL of an HTTPS download is made: "presigned" (the default; a URL that the object store signed, so the download goes to the object store) or "endpoint" (a URL of the manager with a token, so the download goes through the manager). The "memory" backend always uses the endpoint |
+| files         | operator_upload_mode        | string | How an operator uploads a firmware image: "presigned" (the default; a `PUT` to a URL that the object store signed) or "endpoint" (to the manager). The "memory" backend always uses the endpoint |
+| files         | operator_url_ttl            | string | How long the upload URL of an operator is valid, e.g. `"15m"` (the default). Positive, 168 hours at most, and not longer than `retention.pending` |
+| files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
+| files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
+| files.retention | diagnostics               | string | How long a diagnostics file is kept after its upload, e.g. `"720h"` (the default, 30 days). `"0s"` keeps the files until they are deleted through the manager |
+| files.retention | log                       | string | How long a log file is kept after its upload, e.g. `"720h"` (the default). `"0s"` keeps the files |
+| files.retention | firmware                  | string | How long a firmware image is kept after its upload. Default `"0s"`: firmware is kept until it is deleted through the manager |
+| files.retention | pending                   | string | How long a file may wait for its upload before it is given up and deleted, e.g. `"48h"` (the default). Positive |
+| files.s3      | endpoint                    | string | Host and port at which the manager reaches the object store, without a scheme, e.g. `"minio.minio.svc:9000"`. Required with the "s3" backend |
+| files.s3      | use_ssl                     | bool   | Whether the manager talks TLS to `endpoint`. Default `true` |
+| files.s3      | public_endpoint             | string | Host and port under which the charge stations and the operators reach the object store, without a scheme, e.g. `"files-s3.example.com"`: the pre-signed URLs are made for it. Required with the "s3" backend, also when it is the same as `endpoint` |
+| files.s3      | public_use_ssl              | bool   | Whether the pre-signed URLs are `https` URLs. Default `true`; the manager warns at its start when it is `false` |
+| files.s3      | region                      | string | The region of the bucket. Default `"us-east-1"`, which MinIO takes |
+| files.s3      | bucket                      | string | The bucket of the files. Required with the "s3" backend. It must exist: the manager never creates a bucket, and does not start when the object store answers that there is none |
+| files.s3      | path_style                  | bool   | Whether the bucket is in the path of a URL (`https://host/bucket/key`, the default `true`, as MinIO has it) or in the name of the host (`https://bucket.host/key`) |
+| files.s3      | key_prefix                  | string | What every object key starts with, e.g. `"prod/"`, for a bucket that is shared: path segments of letters, digits, `.`, `_` and `-`, each ended by a slash. Default `""`: none |
+| files.s3      | access_key_id               | string | A [secret reference](#the-file-store) to the id of the access key of the object store. Default `"file:/vault/secrets/maeve-files-s3-access-key-id"` |
+| files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
+| tenant_data   | export_url_ttl              | string | How long the URL to an export of the data of a tenant works, e.g. `"24h"` (the default). Positive, `"168h"` (7 days) at most. See [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) |
+| tenant_data   | export_retention            | string | How long the file of an export is kept after it was written, e.g. `"720h"` (the default, 30 days). Positive: an export is never kept for ever |
+| legal_archive | enabled                     | bool   | Whether the manager has a legal archive: a bucket with an object lock into which it writes what has to be kept of a cancelled tenant when the platform asks for it. Default `false`: the section is checked for its form, no secret is read and nothing connects. See [the legal archive of a tenant](#the-legal-archive-of-a-tenant). With Firestore storage the manager starts without it (a warning in the log) |
+| legal_archive | prefix                      | string | What the key of every object of an archive starts with, e.g. `"cpms/"` (the default): empty, or path segments of letters, digits, `.`, `_` and `-`, each ended by a slash |
+| legal_archive | default_retention           | string | How long the objects of an archive are locked when the request names no date, e.g. `"87600h"` (the default: 3650 days, which is two or three days less than ten calendar years). Positive, `"262800h"` (30 years of 365 days) at most |
+| legal_archive.s3 | endpoint                 | string | Host and port at which the manager reaches the object store of the archive, without a scheme, e.g. `"minio.minio.svc:9000"`. Required with `enabled = true` |
+| legal_archive.s3 | use_ssl                  | bool   | Whether the manager talks TLS to `endpoint`. Default `true` |
+| legal_archive.s3 | region                   | string | The region of the bucket. Default `"us-east-1"`, which MinIO takes |
+| legal_archive.s3 | bucket                   | string | The bucket of the archive. Required with `enabled = true`. Not the bucket of `[files.s3]`: the same bucket at the same endpoint (also the public one of the files) stops the manager at its start. The manager never creates it and never changes how it is set up |
+| legal_archive.s3 | path_style               | bool   | Whether the bucket is in the path of a URL (the default `true`, as MinIO has it) or in the name of the host |
+| legal_archive.s3 | access_key_id            | string | A [secret reference](#the-file-store) to the id of the access key that writes the archive. Default `"file:/vault/secrets/maeve-legal-archive-s3-access-key-id"` |
+| legal_archive.s3 | secret_access_key        | string | A [secret reference](#the-file-store) to the secret of that access key. Default `"file:/vault/secrets/maeve-legal-archive-s3-secret-access-key"` |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -160,6 +195,17 @@ charge stations (`cpms.connector.command`) and the station PKI of the tenant (`c
 certificates and the certificates of its charge stations) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
 resumption at once, any other instance within `[tenancy] cache_ttl`.
+
+A tenant that has ended its contract is cancelled by the platform (`POST /_control/v1/tenants/{orgId}:cancel`,
+from active or from suspended). For the API a cancelled tenant is like a suspended one: the same operations are
+answered with `403` and the error `tenant_suspended`, and everything else stays possible. Its charge stations
+connect, authorize and charge as before, and nothing of the tenant is deleted. Suspending a cancelled tenant
+changes nothing: it stays cancelled. `POST /_control/v1/tenants/{orgId}:resume` makes a tenant active again,
+whether it was suspended or cancelled. A cancelled tenant is what
+[the legal archive](#the-legal-archive-of-a-tenant) is written for, and what
+[a purge](#the-purge-of-a-tenant) deletes. A tenant that is being purged (`purging`) or
+is purged (`purged`) is the only one whose charge stations are refused; the API answers
+its charge stations and every write for it with `404`.
 
 The entitlements that the platform sends with a tenant (`mode = "multi"`) can limit its connectors with
 `cpms.connectors.max`. While the `enforcement` of that limit is `hard`, a new charge station is not registered
@@ -448,9 +494,15 @@ hour, not with Firestore storage, see [the message log](#the-message-log)),
 `status-history-prune` (every 24 hours, not with Firestore storage, see
 [the status history](#the-status-history)), `presence-rollover` (every minute; it has
 work to do once a UTC day) and `presence-prune` (every hour), both not with Firestore
-storage, see [the presence ledger](#the-presence-ledger), and `pki-rotate` (every hour,
+storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every hour,
 only with a `[pki] key_backend` that creates keys, see
-[the CAs of the tenants](#the-cas-of-the-tenants)). A job runs
+[the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
+only with `[files] enabled`, see [the file store](#the-file-store)), and
+`tenant-data-jobs` (every 30 seconds, only with `[files] enabled` or
+`[legal_archive] enabled` and not with Firestore storage, see
+[the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) and
+[the legal archive of a tenant](#the-legal-archive-of-a-tenant)).
+A job runs
 one interval after it starts, then one interval after the end of each run. A run that
 fails or panics is logged (`job failed`, `job panicked`) and the next one runs as usual.
 
@@ -959,6 +1011,13 @@ after twice the time of the try before, a minute at most. Until a login succeeds
 needs a key in Vault fails with an error for its caller, and everything else goes on: the
 charge stations stay connected and are served.
 
+One thing is asked of Vault while the manager starts, and it is a choice of the
+configuration: a secret of [the file store](#the-file-store) that is given as a
+`vault-kv://` reference. It does not stop the manager either. When Vault does not give the
+secret (it does not answer, it refuses, or it has no such secret), the manager starts
+without the file service after one try, which takes `request_timeout` at most, and tries
+again in the background until the secret can be read.
+
 Every request to Vault takes `request_timeout` at most, and so does a signature or the
 creation of a key as a whole, the login that it may need included. The manager sends a
 request once: when a signature fails or is not answered in time, its caller gets the
@@ -1297,6 +1356,573 @@ that is not zero.
 
 How an issuing CA is set up with these commands is described in
 [the manager overview](../../docs/manager.md#setting-up-an-issuing-ca).
+
+#### The file store
+
+With `[files] enabled = true` the manager keeps files for the orgs: the firmware images
+that operators upload, the diagnostics and log files that charge stations upload, and
+[the exports of the data of a tenant](#the-export-of-the-data-of-a-tenant) that the
+manager writes itself.
+The content of a file is an object in a bucket of an S3 object store (MinIO); what is
+known about it (its org, kind, name, size, SHA-256, status and expiry) is a row in the
+PostgreSQL storage. The Firestore storage keeps no such rows: with it and
+`enabled = true` the manager does not start.
+
+The section sets up the store and its rules. The endpoints that serve the URLs below and
+the commands that hand a file to a charge station are other parts of the manager, which
+use it. With `enabled = false` (the default) nothing of the section is read, no secret
+is read, no connection is made and no job runs.
+
+```toml
+[files]
+enabled = true
+public_base_url = "https://files.example.com"
+
+[files.s3]
+endpoint = "minio.minio.svc:9000"
+public_endpoint = "files-s3.example.com"
+bucket = "maeve-files"
+```
+
+**Secrets.** Nothing secret is written into the TOML file. `signing_key`,
+`s3.access_key_id` and `s3.secret_access_key` are references that say where the secret
+is, in one of three forms:
+
+| Reference | Where the secret is |
+|-----------|---------------------|
+| `file:/absolute/path` | The content of a file, e.g. one that the Vault Agent or the Vault Secrets Operator renders into the pod (the defaults name `/vault/secrets/maeve-files-...`). One line break at the end of the file (`\n` or `\r\n`) is not part of the secret, because rendered files end with one; nothing else is trimmed. The file has 64 KiB at most |
+| `env:NAME` | The value of the environment variable `NAME` |
+| `vault-kv://<mount>/<path>#<key>` | The key `<key>` of the secret at `<path>` in the key/value engine (version 2) that is mounted at `<mount>`, e.g. `vault-kv://secret/maeve/files#signing_key`. It is read through the connection of [`[vault]`](#the-keys-of-the-station-pki), with the same login: the policy of the manager must allow `read` on `<mount>/data/<path>`. Without `[vault] address` such a reference is refused at startup, with an error that names the key of `[files]` |
+
+The secrets are read once, when the manager starts: to rotate one, change it where it is
+kept and restart the manager. A `file:` or `env:` reference that cannot be read (no such
+file, a variable that is not set, an empty value) stops the manager at its start with an
+error that names the key of `[files]` and the reference, never the value. A value that is
+not one of the three forms is refused in the same way, without being repeated, so that a
+secret that was written into the file by mistake does not end up in the log. The signing
+key must have at least 32 bytes, e.g. `openssl rand -base64 48`. Whoever has it can make
+upload and download URLs for every file; a new key ends every URL of the file endpoints
+that was handed out before.
+
+**When Vault does not give a secret.** A `vault-kv://` reference that Vault does not
+resolve (Vault does not answer or refuses, or it has no such secret, no such key or an
+empty value) never stops the manager, so that the charge stations are served whatever
+state Vault is in. The manager starts without the file service and logs an error that
+names the key of `[files]` and the reference. It then tries again on its own, first after
+5 seconds and then after twice the time of the try before, a minute at most, and logs each
+try that fails; the file service is on as soon as one succeeds, without a restart. Until
+then files cannot be stored or read, and the retention deletes nothing. Every replica does
+this for itself. Once the manager runs, nothing about the file service stops it any more:
+a later try that fails for another reason (a signing key from Vault that is too short, a
+bucket that does not exist, an access key that the object store refuses) is logged and
+tried again too. The same findings do stop the manager when they are made at its start,
+with Vault answering, and so does everything that is wrong with the section itself, which
+is checked before a secret is read.
+
+**The bucket.** The manager never creates a bucket and never changes the settings of
+one. At its start it asks the object store whether the bucket is there:
+
+* a bucket that is not there, and an access key that the object store refuses, stop the
+  manager with an error that names `files.s3`;
+* an object store that does not answer within 15 seconds, or that answers with a server
+  error (a status from 500 on, as a proxy gives when the object store behind it is
+  down), does not: the manager starts and logs an error, the charge stations are
+  served, and the calls of the file store fail until the object store answers again.
+
+The access key needs to read, write and delete the objects of the bucket, to abort
+multipart uploads and to list the bucket, and nothing else (see
+[the manager overview](../../docs/manager.md#the-object-store-of-the-files)). Every
+object key starts with `key_prefix` and the id of the org that owns the file:
+
+```
+{key_prefix}{org id}/{kind}/{yyyy}/{mm}/{file id}/{file name}
+```
+
+`{kind}` is `firmware`, `diagnostics`, `log` or `export`, and the year and the month are
+those of the creation of the file in UTC. Of the name that somebody gave the file only letters,
+digits, `.`, `_` and `-` are kept (100 characters at most, no dots at its start and
+never two in a row); the key is never made from a path that a caller or a charge station
+sent.
+
+An object is written once: the manager and the pre-signed upload URLs write with
+`If-None-Match: *`, so that content that is there is never replaced. The object store
+must honour that header on `PutObject` and `CompleteMultipartUpload` (MinIO and AWS S3
+do); with one that ignores it, a second upload to the same pre-signed URL would replace
+the first for as long as the URL is valid. The manager sends content in parts of 8 MiB
+and holds one part in memory at a time, so an upload through the manager costs 8 MiB of
+memory while it runs, whatever its size.
+
+A write to the object store can end with an error although the object arrived: the
+answer got lost, or the connection broke and the request was sent again, so that the
+object store refused the second request because of the object of the first. The manager
+therefore gives every object that it writes a random mark in the metadata of the object
+(the header `x-amz-meta-write`), and after a write that ended with an error it asks the
+object store whether the object under the key carries the mark of that write. If it
+does, the write counts as done; if the object is of another writer, the key is taken,
+as before. The mark has no meaning and is no secret: whoever downloads the object sees
+it among the headers of the answer. An object that was uploaded with a pre-signed URL
+has no mark.
+
+**URLs.** A file is uploaded and downloaded with a URL that is valid for a limited time
+and for that one file:
+
+* the endpoint of the manager, `{public_base_url}/u/{token}` for an upload and
+  `{public_base_url}/d/{token}` for a download. The token names the file, the direction
+  and the end of its lifetime, is signed with `signing_key` (HMAC-SHA-256) and has 63
+  characters at most;
+* a pre-signed URL of the object store at `s3.public_endpoint`, for the downloads when
+  `download_mode = "presigned"` and for the upload of an operator when
+  `operator_upload_mode = "presigned"`. A charge station always uploads through the
+  manager, which stops an upload at `max_upload_bytes.station`. A download falls back
+  to the endpoint of the manager when the pre-signed URL is longer than the charge
+  station can take.
+
+Such a URL is a secret for as long as it is valid: the manager logs none.
+
+**Who may use a file.** A file belongs to one org. Only callers whose scope includes
+that org manage it (complete its upload, delete it). Firmware can also be used by the
+orgs below its owner in the tenant tree, so that an operator shares its firmware with
+its customers by owning it: their charge stations can be told to download it. An org
+next to the owner, and an org above it, never can, and diagnostics, logs and exports
+never leave their org. The file store never looks at the status of a tenant: the files of a
+suspended tenant are kept and expire like all others, and its charge stations keep
+uploading and downloading.
+
+**Uploads.** The upload of a firmware image is announced first, with its name and,
+when they are known, its size and SHA-256; the file is `pending` until the content is
+there and was checked. The manager reads the content, counts it and computes its
+SHA-256: content that is empty, larger than `max_upload_bytes`, or not what was
+announced fails the upload, and what arrived is deleted. A file takes one upload; one
+that failed takes no second, and a new upload is announced instead.
+
+**Retention.** The job `files-retention` runs every hour. It deletes the content of
+the files whose `retention` is over (counted from the upload) and of the files that
+waited for their upload longer than `retention.pending`, and marks their rows deleted;
+the rows are kept. Firmware has no retention by default; an export is kept for
+`[tenant_data] export_retention`. A change of a retention holds
+for the files that are uploaded after it. A file that cannot be deleted (the object
+store does not answer) is logged with the failed run and tried again by the next one.
+An object that is written with a pre-signed upload URL after its file was deleted, which
+the URL allows until its lifetime ends, is not found by the job: keep `operator_url_ttl`
+short.
+
+#### The export of the data of a tenant
+
+The platform can ask the manager for a copy of what the manager holds about one tenant:
+for the tenant itself (data portability), and before the tenant is removed. The copy is
+one file, written by a background job and handed out with a URL. What the law asks to be
+kept of a tenant after its contract has ended is not an export: see
+[the legal archive of a tenant](#the-legal-archive-of-a-tenant).
+
+`POST /_control/v1/tenants/{orgId}:export` (operation `exportTenant` of
+[`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)) asks for it and is
+answered at once with `202` and a job. `GET /_control/v1/tenants/{orgId}/jobs/{jobId}`
+(operation `getTenantDataJob`) answers the job as it is now: `queued`, `running`,
+`succeeded` or `failed`. Both are for a service of the platform that has the permission
+`cpms.tenant.manage`, for every tenant, whatever the org of its token. An org that is
+not a tenant is answered with 404 (`tenant_not_found`), a job that the tenant does not
+have with 404 (`job_not_found`). The status of the tenant is not looked at: a tenant that
+is suspended or cancelled is exported like an active one, and an export changes nothing
+of the tenant and never stops its charge stations.
+
+**One export at a time.** While an export of a tenant is queued or running, a second
+request is answered with that same job (again `202`), so a caller can send its request
+again without making a second file. After the job has ended, a request makes a new job.
+
+**The file.** An export is a zip file `cpms-export-{job id}.zip` with one file for each
+dataset and a `manifest.json` at its end:
+
+* `{dataset}.ndjson` has one JSON object on each line, one for each row, with the columns
+  of the dataset in a fixed order. A column without a value is `null`; times are in UTC.
+  A dataset without rows is an empty file.
+* `manifest.json` names the product (`cpms`), the version of the manager, the org, the
+  job, when the export was made (`generated_at`), whether the identifiers of tokens are
+  masked (`masked`), and for each file its name, its number of rows and the SHA-256 of
+  its content.
+
+The datasets, in the order of the file (what other rows refer to comes first):
+
+| Dataset | What it holds |
+|---------|---------------|
+| `tenant`, `tenant_hostnames` | The tenant and its host names. Of its config only the settings that are no secret |
+| `locations`, `evses`, `connectors` | The assets of the org |
+| `stations`, `station_settings`, `station_runtime`, `station_status`, `connector_status`, `station_events`, `device_reports`, `variable_monitoring` | The charge stations of the org and what the manager knows about them |
+| `token_groups`, `tokens` | The tokens of the org |
+| `tariffs`, `tariff_versions` | The tariffs of the org |
+| `transactions`, `transaction_meter_values`, `meter_values`, `cdrs` | The sessions of the org, their meter values and their CDRs |
+| `reservations`, `charging_profiles`, `local_auth_list`, `local_auth_list_versions`, `display_messages` | What was set on the charge stations |
+| `session_rules`, `session_rule_events` | The session rules of the org and when they fired |
+| `commands` | The commands to the charge stations and their results |
+| `status_history`, `presence` | The status history and the presence ledger of the connectors |
+| `trust_anchors`, `station_certificates` | The CA certificates of the org and the certificates that were issued to its charge stations (certificates only, never a key) |
+| `files` | What is known about the files of the org (not their content) |
+| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org |
+
+The rows are those of the org itself, never those of the orgs below or above it. A
+session, with its meter values and its CDR, stays with the org that owned it when it
+started, also after its charge station moved to another org. What the manager keeps for
+each charge station without the org (its settings, its runtime details, its status) is
+exported with the org that the charge station belongs to now.
+
+**What is never exported.** No secret leaves the manager in an export, whoever asks:
+
+* the hashes of the passwords of the charge stations, the hash of the onboarding
+  password in the config of the tenant, and the user names and password hashes of the
+  file transfers;
+* the value of a setting of a charge station whose name says that it is a secret
+  (`AuthorizationKey`, `BasicAuthPassword` and every name with `password`, `passphrase`,
+  `secret`, `privatekey` or `psk` in it), and the values in the payload of a command
+  that the command marked as secret: both are `"***"`;
+* in what a command sent to a charge station and in what the charge station answered,
+  the value of such a setting (`ChangeConfiguration`, `SetVariables` and the answers to
+  `GetConfiguration` and `GetVariables`) and the location of a file transfer (`location`
+  and `remoteLocation`, as in `UpdateFirmware`, `GetDiagnostics` and `GetLog`): a
+  location can hold the user and the password of a file server, a signature or a token
+  of a download, so the whole location is `"***"`, also in a command that an operator
+  made and that marked nothing as secret;
+* the OCPI credentials tokens, and the reference to the private key of a CA;
+* where the content of a file is in the object store, and the identifier of the access
+  token of the request that made a command or a file.
+
+Not part of an export at all: the message log (it is large and is read through the
+API), the requests to charge stations that wait to be sent, the requests for file
+transfers (their locations can hold the credentials of a file server), the events that
+wait for the message bus, and what belongs to the platform and not to one org (the
+contract certificates, the issuing CAs of the platform). The content of the files of the
+org (firmware, diagnostics, logs) is not copied into the export either; the dataset
+`files` lists them, including the export itself as the file that it was while it was
+written.
+
+Every dataset names its columns: a column that is added to a table is not exported
+until it is added to the dataset, and a test of the PostgreSQL storage fails when a
+table or a column of the schema is neither exported nor left out with a reason.
+
+**Masking.** The identifiers of tokens are masked like in the message log: of an
+identifier only its last 4 characters are shown, and one of 4 characters or less not at
+all. That holds for the uid, the contract id, the visual number and the group id of a
+token, wherever they are: in the tokens, the sessions, the CDRs, the reservations, the
+local authorization lists, the session rules for a token and their events, and in the
+payloads, results and progress of the commands. A request with the body
+`{"unmasked": true}` asks for an export with the identifiers as they are. It needs the
+permission `cpms.message_log.read_sensitive` on top; without it the request is answered
+with 403. The manifest and the job say whether an export is masked. While an export of a
+tenant is queued or running, a request for the other choice of masking is answered with
+409 (`export_in_progress`). The secrets above stay out of an unmasked export too. The URL
+to the file of an unmasked export is given only to a caller with that permission:
+another caller gets the job without `download_url`.
+
+**The job.** The job `tenant-data-jobs` looks for exports to write every 30 seconds. The
+rows go from the database to the object store one by one, so an export costs the same
+memory whatever its size (8 MiB for the part of the file that is being sent). Each
+dataset is read on its own: an export is not one snapshot of the database, and a row
+that is written while the export runs can be in one dataset and not yet in another. With
+a read replica the datasets are read from it.
+
+With several instances of the manager each export is written by one of them. While it
+writes, the instance says so every 30 seconds; when it stops or dies, another instance
+starts the export again from the beginning after 5 minutes, with a new file. An export
+that was started 3 times and never ended is given up. An export whose data cannot be
+read, or whose file cannot be written, fails at once and is not tried again: the job is
+`failed` with an `error` in fixed words (never what the database or the object store
+said, which is in the log), and a new request makes a new job. Nothing of a file that
+failed is left in the object store; what an instance that died left behind is removed by
+the retention of the file store after `[files.retention] pending`, which is also the
+longest that writing one export may take.
+
+**The download.** The answer for a job that succeeded has the number of rows of each
+dataset (`counts`), the size and the SHA-256 of the file, and `download_url` with
+`download_expires_at`: a URL to the file as [the file store](#the-file-store) makes it
+(pre-signed, or the endpoint of the manager, by `[files] download_mode`), which works for
+`export_url_ttl` and never longer than the file is kept. Every request for the job makes
+a new URL. The URL is a secret: it is in that answer only (sent with
+`Cache-Control: no-store`), never in a log, in the job or in an event. The file is
+deleted `export_retention` after it was written, by the job `files-retention`; the job
+stays and is answered without a URL from then on.
+
+**Events.** When an export has ended, the manager emits `tenant.export_completed` (with
+the job, the file, its size and SHA-256, the number of rows of each dataset, whether it
+is masked and when the file expires; no URL) or `tenant.export_failed` (with the job
+and the error), for the org of the tenant; see [domain events](#domain-events).
+
+**Without a file store.** An export is a file of the file store. With
+`[files] enabled = false` a request is answered with 503 (`export_not_configured`) and
+no job is made. While the file store waits for a secret from Vault (see
+[the file store](#the-file-store)), requests are taken and the jobs wait until it is
+there. The section is read and checked in both cases: a value that is not valid stops
+the manager at its start with an error that names the key. Firestore storage keeps no
+jobs: both requests are answered with 501.
+
+```toml
+[tenant_data]
+export_url_ttl = "24h"
+export_retention = "720h"
+```
+
+#### The legal archive of a tenant
+
+When a tenant has ended its contract, the law still asks for its invoicing records for
+years. The platform can ask the manager to write them into a legal archive: a bucket of
+an S3 object store with an object lock, in which what was written cannot be changed or
+deleted until its retention ends. The manager only ever writes there. It has no call, no
+job and no setting that deletes or changes an object of the archive.
+
+**The order.** Cancel the tenant (`POST /_control/v1/tenants/{orgId}:cancel`), then ask
+for the archive (`POST /_control/v1/tenants/{orgId}:archive`, operation `archiveTenant`
+of [`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)). The request is
+answered at once with `202` and a job, which
+`GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows like the job of an export. Both
+are for a service of the platform with the permission `cpms.tenant.manage`. Only a
+tenant with the status `cancelled` is archived: for another one the request is answered
+with 409 (`tenant_not_cancelled`), and a job whose tenant was made active again before
+it ran fails without writing. The charge stations of a cancelled tenant keep charging,
+so CDRs can still be made after an archive was written: an archive holds what there was
+at the moment it was read, and a later request writes a new, whole archive beside it.
+
+**The request.** The body is optional:
+
+```json
+{"retain_until": "2036-12-31", "reason": "end of contract"}
+```
+
+* `retain_until` is the last day on which the objects are locked, as `YYYY-MM-DD`. They
+  are locked through the whole of that day in UTC: until 00:00:00 UTC of the day after.
+  The day must not be over, and it is 30 years from now at most: a date further away is
+  taken for a typing mistake, because an object that is locked cannot be corrected.
+  Without it the objects are locked for `default_retention` from the moment of the
+  request (rounded up to a whole second).
+* `reason` is free text of the caller, 500 characters at most. It is kept with the job
+  and written into the manifest. The manager never logs it and puts it into no event.
+
+A field that the request does not have (a misspelled `retain_until`, say) is refused
+with 400 and not skipped, and a `retain_until` that is not a date, that is over or too
+far away, and a `reason` that is too long are refused with 422 and the `field`. What is
+checked, in this order: the org id (400), the body (400, 413), whether the storage keeps
+jobs (501), whether the manager has a legal archive (503 `archive_not_configured`), the
+fields (422), the tenant (404), its status (409 `tenant_not_cancelled`), an archive in
+progress (409 `archive_in_progress`).
+
+**One archive at a time.** While an archive of a tenant is queued or running, a request
+that asks the same (the same `retain_until`, or none, and the same `reason`) is answered
+with that job again, and a request that asks something else with 409
+(`archive_in_progress`). After the job has ended, a request makes a new job.
+
+**What is written.** Below `{prefix}{org id}/{job id}/attempt-{n}/`, where `n` counts
+how often the job was started:
+
+* `cdrs.ndjson.gz`: every CDR of the org, with every column that
+  [an export](#the-export-of-the-data-of-a-tenant) has for a CDR. The identifiers of
+  tokens are written as they are: the archive is the record that the law asks for.
+* `sessions.ndjson.gz`: the sessions that these CDRs were made from (the rows of
+  `transactions` that a CDR of the org names by charge station and transaction id), also
+  when the charge station belongs to another org today. Without the columns that say
+  nothing about what was charged and billed (the token group, the working state of the
+  cost and idle calculation, the reservation). The times of a session are written as
+  they are stored, without an offset; they are UTC.
+* `tariff_versions.ndjson.gz`: the versions of the tariffs of the org that these CDRs
+  were priced with, without who created them.
+* `manifest.json`, written last: `product`, `app_version`, `org_id`, `job_id`,
+  `generated_at`, `retain_until`, `retention_mode` (`"GOVERNANCE"`), `reason`,
+  `requested_by` and, for each of the three files, its name, its number of rows and the
+  SHA-256 of the object as it is stored (the compressed bytes).
+
+Each file is JSON lines (one object per row), compressed with gzip. All three are read
+at one moment: one read-only transaction of the primary database (repeatable read, never
+the read replica), so the sessions and tariff versions are those of exactly the CDRs in
+the archive. That transaction stays open while the archive is written, which keeps the
+database from cleaning up rows that were changed meanwhile; for a tenant with very many
+CDRs, ask for the archive when the database is not busy. Only the data of the org itself
+is archived, never that of the orgs below it. The rows go from the database to the
+object store one by one, so an archive costs the same memory whatever its size.
+
+Every object is written once, with the retention mode `GOVERNANCE` until `retain_until`.
+An archive counts only with its manifest, and the archive of a job is the one whose
+manifest the job names. When an attempt does not finish (the instance of the manager
+died, or the object store failed halfway), its objects stay in the bucket, locked like
+the others: the manager cannot remove them. The next attempt writes under its own
+`attempt-{n}/`, so it never meets them. Objects under a prefix that no succeeded job
+names are leftovers of that kind and hold nothing that the archive of the job does not
+hold.
+
+**The job.** The job `tenant-data-jobs` writes the archives as it writes the exports:
+one instance of the manager at a time, with a heartbeat, started again by another
+instance after 5 minutes without one, given up after 3 starts. A job that succeeded
+answers with the number of rows (`counts`: `cdrs`, `sessions`, `tariff_versions`), with
+`retain_until`, and with `manifest_key`, `sha256` and `size_bytes` of the manifest.
+There is never a URL to an archive: who may read it reads it from the bucket. A job that
+failed has an `error` in fixed words, and a new request makes a new job.
+
+**The bucket.** Each time an archive job runs, before it writes anything, the manager
+asks the object store about the bucket (it also does so once when it starts, for the
+log). The bucket must
+
+* exist, **with an object lock**. A bucket only gets an object lock when it is created
+  (`mc mb --with-lock`, `aws s3api create-bucket --object-lock-enabled-for-bucket`); it
+  cannot be added later;
+* have a **default retention with the mode `GOVERNANCE`** (of any length: every object
+  of an archive carries its own date);
+* have a **default encryption** (SSE-S3 or SSE-KMS).
+
+When it does not, the job fails with an `error` that starts with
+`archive_bucket_not_compliant` and says what is missing, and nothing is written. An
+object store that does not answer, and one that does not let the manager ask, fail the
+job with their own words. The manager never creates the bucket and never changes its
+settings.
+
+**The access key of the writer.** The manager needs a key that can ask the bucket how
+it is set up and write objects with a retention, and nothing else. It must not be able
+to delete an object or a version (`s3:DeleteObject`, `s3:DeleteObjectVersion`), to lift
+a retention (`s3:BypassGovernanceRetention`) or to change the bucket. The manager sends
+none of these requests; without the permissions it could not, whatever went wrong in
+it. Use a key of its own for the archive, not the key of the file store. The policy, and
+how the bucket is made, are in
+[the object store of the legal archive](../../docs/manager.md#the-object-store-of-the-legal-archive).
+
+**Correcting an archive** (personal data that has to be erased before its time, an
+archive that was written for the wrong tenant) is not something the manager does. With
+the mode `GOVERNANCE` a platform administrator who has `s3:BypassGovernanceRetention`
+can remove a version of an object before its retention ends: a break-glass act outside
+the manager, with a key that the manager never holds.
+
+**Events.** When an archive has ended, the manager emits `tenant.archive_completed`
+(with the job, the key of the manifest, its SHA-256 and size, `retain_until` and the
+number of rows of each file; no reason) or `tenant.archive_failed` (with the job and the
+error), for the org of the tenant; see [domain events](#domain-events).
+
+**Nothing about the legal archive stops the manager.** The section is checked for its
+form when the manager starts, enabled or not, and a value that is not valid stops it
+with an error that names the key. Beyond that the charge stations are served whatever
+the archive does: an access key that cannot be read yet (Vault does not give it, the
+file is not rendered) leaves the manager without the store of the archive, it tries
+again until the key is there, and requests are taken meanwhile and their jobs wait; a
+bucket that is missing or not set up right, and an object store that does not answer,
+are logged as errors at the start and fail the archive jobs until they are right. With
+`enabled = false` a request is answered with 503 (`archive_not_configured`) and no job
+is made. The legal archive does not need the file store, and the file store does not
+need it. Firestore storage keeps no jobs: the request is answered with 501.
+
+The access key is given as [secret references](#the-file-store), like that of the file
+store: never as a value in the configuration.
+
+```toml
+[legal_archive]
+enabled = true
+prefix = "cpms/"
+default_retention = "87600h"
+
+[legal_archive.s3]
+endpoint = "minio.minio.svc:9000"
+bucket = "maeve-legal-archive"
+access_key_id = "vault-kv://secret/maeve/legal-archive#access_key_id"
+secret_access_key = "vault-kv://secret/maeve/legal-archive#secret_access_key"
+```
+
+#### The purge of a tenant
+
+When a cancelled tenant has its legal archive, the platform can ask the manager to
+delete its data: `DELETE /_control/v1/tenants/{orgId}?mode=purge` (operation
+`purgeTenant` of [`controlplane-spec.yaml`](../controlplane/controlplane-spec.yaml)),
+for a service of the platform with the permission `cpms.tenant.manage`. **A purge
+cannot be undone.** It has no setting of its own: it uses the file store (`[files]`) to
+delete the content of the files of the tenant, and never the legal archive.
+
+**The order.** Cancel the tenant (`POST /_control/v1/tenants/{orgId}:cancel`), hand it
+its export if it wants one (`POST /_control/v1/tenants/{orgId}:export`: after a purge
+there is nothing left to export), write its legal archive
+(`POST /_control/v1/tenants/{orgId}:archive`) and wait until that job has succeeded, then
+ask for the purge. The request is answered at once with `202` and a job, which
+`GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows like the other jobs. A request
+for a tenant that is purged already is answered with `200` and the job that purged it; a
+request while a purge is in progress with `202` and that job.
+
+**What the platform must check, and what the manager checks.** The tenant must be
+`cancelled`; the last legal archive of the org that succeeded must hold exactly the CDRs
+that the org has now and be retained beyond now; no export and no archive of the org may
+be queued or running; no session of the org may wait for its CDR; no session of the org
+that has not ended may have shown activity (its start, a change, a meter value) in the
+last 24 hours (a session that has been silent longer is deleted without a CDR); and no
+row of another org may refer to a row of the org (a connector, an EVSE, a charge station
+at a location, a token group, a token or a credit CDR). The credential with which a
+charge station of an org below downloads a file of the org (a firmware it inherits)
+refuses nothing: it is deleted with the file, and opens nothing once the file is gone.
+What is checked, in this order:
+the org id (400), `mode` (400), whether the storage keeps jobs (501: Firestore), the
+tenancy mode (409 `single_mode`: in mode `single` the charge stations of one org cannot
+be refused), the tenant (404), then the conflicts, each with 409 and its code:
+`tenant_not_cancelled`, `archive_in_progress`, `export_in_progress`, `archive_required`,
+`archive_stale` (a CDR was made after the archive: ask for a new archive), `cdrs_pending`,
+`sessions_active` and `foreign_references`. Nothing is queued then and nothing changes.
+
+**The job.** The job `tenant-data-jobs` runs the purge, one instance of the manager at a
+time, in these steps:
+
+1. It checks everything again: the request may be minutes old. A check that fails ends
+   the job as failed with the code as its error, and the tenant stays `cancelled`.
+   While the org has files whose content is not deleted yet and the file store is not
+   ready, the job stays queued; without a file store at all it fails with fixed words
+   and changes nothing.
+2. It makes the tenant `purging`. **From this moment the charge stations of the org are
+   refused:** the lookup of the gateway answers them like a charge station that the
+   manager does not know, what they still send (messages, connections and
+   disconnections) is dropped and recorded nowhere, no CDR is made for the org, the API
+   answers every operation on a charge station of the org and every write for the org
+   like one on something that does not exist (`404`), and the control plane answers the
+   tenant like one that does not exist (`404`; `PUT` with `409 tenant_purged`),
+   except for the purge itself and its job. Until then the tenant is cancelled as before:
+   `active`, `suspended` and `cancelled` never refuse a charge station, a session or a
+   command.
+3. It waits until every instance of the manager refuses the org: `[tenancy] cache_ttl`,
+   then the 5 minutes for which the message log and the status history remember the
+   org of a charge station, and 30 seconds more; about 6 minutes with the default
+   `cache_ttl`. Then it checks once more that the archive is complete and that no CDR
+   is pending. When not, the tenant is `cancelled` again, the job fails with the code
+   and nothing is deleted.
+4. It deletes the CDRs of the org in one transaction that compares their number with
+   the number of CDRs of the archive, and rolls back when they differ (the tenant is
+   `cancelled` again, `archive_stale`, nothing deleted). The sessions without an org of
+   their own that these CDRs name go in the same transaction. **That transaction is the
+   point of no return:** the job records in it against which archive the CDRs were
+   deleted, and from then on it only goes forward.
+5. It deletes the content of every file of the org from the file store, of every kind
+   and status, exports included.
+6. It deletes the rows of the org, table by table in an order in which no foreign key
+   deletes or changes a row of another org (except the credentials of other orgs to a
+   file of the org, which go with the file), in batches of at most 5 000 rows, each its
+   own transaction, and goes over the tables again until a whole pass deletes nothing
+   (5 passes at most: then the job fails and the tenant stays `purging`).
+7. It makes the tenant `purged` and ends the job with the number of rows that it deleted
+   per dataset and table (`counts`, with `cdrs`, `legacy_sessions` and
+   `file_objects`), and the event `tenant.purged` in the same transaction; a job that
+   fails emits `tenant.purge_failed` with its error. The start and the end of a purge
+   are logged with the org id, the job id and the counts.
+
+A job can be stopped anywhere (the instance dies, the database fails). Another instance
+starts it again after 5 minutes without a heartbeat, from the first step, and finds done
+what is done; after 3 starts it fails. A purge that failed after its first delete leaves
+the tenant `purging`: a new request makes a new job, which goes on without the checks
+of the request.
+
+**What is deleted.** Every row of the org, in every table: its charge stations and every
+row that is kept by the key of one of them (status, settings, certificates, reports,
+requests and the rest; a station whose row is gone belongs to the tenant whose org key
+its key starts with), its sessions with their meter values (also on a charge station
+that is in another org now), its CDRs, tokens and token groups, tariffs with their
+versions, locations, EVSEs and connectors, reservations, charging profiles, commands,
+session rules, the status history, the presence ledger, the message log, the trust
+anchors and the certificates issued for its stations, its OCPI parties and
+registrations, its files with their credentials, its export jobs, and its domain events
+that were published. Nothing
+of another org: a session of another org on a charge station that is in the purged org
+now stays, complete, and the tenants below the purged one are not touched.
+
+**What is kept.** The row of the tenant as a tombstone: the org id, the place in the
+tree, the slug and the org key, which are never given to another tenant, and the org
+key keeps the station keys of the org from ever belonging to another one. Its parties,
+entitlements and config are cleared, and so are its hostnames, unless a charge station
+that was transferred to another org still connects through them. Kept as well: the
+archive and purge jobs of the org (they say where the legal archive is and what was
+deleted), the domain events of the org that were not published yet (they are published
+and go with the retention of the outbox), and the legal archive, which the purge does
+not touch at all.
 
 ### Contract certificate validator
 

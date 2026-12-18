@@ -161,6 +161,10 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 			case errors.Is(err, ErrNoCdr):
 				// a transaction that gets no CDR, which was listed all the same (it was
 				// marked a moment ago): not a failure, and the next list leaves it out
+			case errors.Is(err, ErrTenantPurged):
+				// the tenant of the transaction is being purged: it gets no CDR, and the
+				// transaction goes with the purge. It stays in the list until then
+				left++
 			case ctx.Err() != nil:
 				// the manager stops, or the job lost its lease: not a failure of the
 				// transaction

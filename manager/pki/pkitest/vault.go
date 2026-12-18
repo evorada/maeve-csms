@@ -26,8 +26,9 @@ import (
 )
 
 // Vault stands in for HashiCorp Vault in tests: the login of the Kubernetes auth method,
-// the renewal of a token, and the keys and the signatures of a Transit engine, made with
-// real keys that never leave the fake.
+// the renewal of a token, the keys and the signatures of a Transit engine, made with
+// real keys that never leave the fake, and the reading of the secrets of a KV engine of
+// version 2.
 type Vault struct {
 	// URL is the address of the fake.
 	URL string
@@ -48,6 +49,9 @@ type Vault struct {
 	// the Transit mounts and their keys, by "mount/name"
 	mounts map[string]bool
 	keys   map[string]*vaultKey
+	// the secrets of the KV engines, by "mount/data/path"; nil for a secret whose current
+	// version was deleted
+	secrets map[string]map[string]any
 	// what was asked
 	requests  []VaultRequest
 	intercept func(w http.ResponseWriter, r VaultRequest) bool
@@ -119,6 +123,7 @@ func newVault() *Vault {
 		tokens:    make(map[string]bool),
 		mounts:    map[string]bool{VaultTransitMount: true},
 		keys:      make(map[string]*vaultKey),
+		secrets:   make(map[string]map[string]any),
 	}
 }
 
@@ -143,6 +148,14 @@ func (v *Vault) AddTransitMount(mount string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.mounts[mount] = true
+}
+
+// SetSecret puts a secret at path into the KV engine of version 2 that is mounted at
+// mount. With nil for data it is a secret whose current version was deleted.
+func (v *Vault) SetSecret(mount, path string, data map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.secrets[mount+"/data/"+path] = data
 }
 
 // RevokeTokens makes every token of a login invalid.
@@ -289,6 +302,7 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		vaultErrors(w, http.StatusForbidden, "permission denied")
 	case request.Path == "auth/token/renew-self" && write:
 		v.auth(w, request.Token)
+	case !write && v.secret(w, request):
 	default:
 		v.transit(w, request, write)
 	}
@@ -313,6 +327,30 @@ func (v *Vault) auth(w http.ResponseWriter, token string) {
 		"lease_duration": v.tokenTTL,
 		"renewable":      v.renewable,
 	}})
+}
+
+// secret answers the reading of a secret of a KV engine of version 2, and reports whether
+// the path is one.
+func (v *Vault) secret(w http.ResponseWriter, request VaultRequest) bool {
+	data, found := v.secrets[request.Path]
+	if !found {
+		return false
+	}
+	if data == nil {
+		// as Vault answers for a version that was deleted: not found, with its metadata
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"data":     nil,
+			"metadata": map[string]any{"version": 1, "deletion_time": "2024-01-01T00:00:00Z", "destroyed": false},
+		}})
+		return true
+	}
+	vaultJSON(w, map[string]any{"data": map[string]any{
+		"data":     data,
+		"metadata": map[string]any{"version": 1, "deletion_time": "", "destroyed": false},
+	}})
+	return true
 }
 
 func (v *Vault) transit(w http.ResponseWriter, request VaultRequest, write bool) {

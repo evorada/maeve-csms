@@ -21,6 +21,12 @@ const DefaultCacheTTL = 30 * time.Second
 // ErrUnknownHost is returned in multi mode when no tenant has the host.
 var ErrUnknownHost = errors.New("unknown host")
 
+// ErrTenantPurged is returned for a charge station whose org is a tenant that is being
+// purged or is purged (store.TenantStatus.Purged). Nothing is written for such a
+// station: what it sends is dropped, it is not let in again, and no job makes a row for
+// it. The statuses active, suspended and cancelled never give this error.
+var ErrTenantPurged = errors.New("tenant is being purged or is purged")
+
 // StationOrgResolver gives the org that owns a station key.
 type StationOrgResolver interface {
 	OrgIdForStation(ctx context.Context, chargeStationId string) (string, error)
@@ -78,7 +84,9 @@ type StationResolution struct {
 // Single mode ignores the host: the station key is the station id and the org is the
 // default org. Multi mode takes the tenant that has the host (normalized with
 // store.NormalizeHost); ErrUnknownHost when there is none. The status of the tenant is
-// not looked at: a suspended tenant still resolves.
+// not looked at: a suspended tenant still resolves, and so does a purged tenant that
+// kept a hostname for a charge station that was transferred to another org. Whether the
+// station is let in is decided by the org that owns it (StationRefused).
 //
 // The station id is not checked here (see ValidateStationId) and the station does not
 // have to exist.
@@ -179,12 +187,21 @@ func (r *Resolver) Invalidate(orgId string) {
 // that has the org key of the station key, otherwise DefaultOrgId. A station of the
 // legacy org has no org yet: the rows of the legacy org are given to the default org
 // when the manager starts.
+//
+// This is where the org of a station key is decided, and so it is where a tenant that
+// is being purged or is purged is refused: the error is ErrTenantPurged then, and the
+// caller has no org to write anything for. A station whose record was deleted by the
+// purge is still refused, because the tenant keeps its org key. The status comes from
+// the cache of the resolver (see TenantByOrgId).
 func (r *Resolver) OrgIdForStation(ctx context.Context, chargeStationId string) (string, error) {
 	auth, err := r.Stations.LookupChargeStationAuth(ctx, chargeStationId)
 	if err != nil {
 		return "", fmt.Errorf("lookup org of charge station %s: %w", chargeStationId, err)
 	}
 	if orgId := StationOrgId(auth, ""); orgId != "" {
+		if err := r.checkOrg(ctx, orgId); err != nil {
+			return "", fmt.Errorf("charge station %s: %w", chargeStationId, err)
+		}
 		return orgId, nil
 	}
 	tenant, err := r.TenantForStationKey(ctx, chargeStationId)
@@ -192,9 +209,56 @@ func (r *Resolver) OrgIdForStation(ctx context.Context, chargeStationId string) 
 		return "", fmt.Errorf("lookup org of charge station %s: %w", chargeStationId, err)
 	}
 	if tenant != nil {
+		if tenant.Status.Purged() {
+			return "", fmt.Errorf("charge station %s: %w", chargeStationId, ErrTenantPurged)
+		}
 		return tenant.OrgId, nil
 	}
 	return r.defaultOrgId(), nil
+}
+
+// OrgPurged reports whether the org is a tenant that is being purged or is purged. It is
+// false in single mode and for an org that is not a tenant here. The status comes from
+// the cache of the resolver: a change through this manager is seen at once (Invalidate),
+// a change through another instance after CacheTTL at the latest.
+func (r *Resolver) OrgPurged(ctx context.Context, orgId string) (bool, error) {
+	tenant, err := r.TenantByOrgId(ctx, orgId)
+	if err != nil {
+		return false, err
+	}
+	return tenant != nil && tenant.Status.Purged(), nil
+}
+
+// checkOrg returns ErrTenantPurged for an org whose tenant is being purged or is purged.
+func (r *Resolver) checkOrg(ctx context.Context, orgId string) error {
+	purged, err := r.OrgPurged(ctx, orgId)
+	if err != nil {
+		return err
+	}
+	if purged {
+		return ErrTenantPurged
+	}
+	return nil
+}
+
+// StationRefused reports whether the charge station belongs to a tenant that is being
+// purged or is purged: such a station is answered like one that is not known. It is the
+// decision of OrgIdForStation.
+func (r *Resolver) StationRefused(ctx context.Context, stationKey string) (bool, error) {
+	if !r.multi() {
+		return false, nil
+	}
+	_, err := r.OrgIdForStation(ctx, stationKey)
+	if errors.Is(err, ErrTenantPurged) {
+		return true, nil
+	}
+	return false, err
+}
+
+// CacheLifetime is how long the resolver keeps the status of a tenant at most: the time
+// after which every instance of the manager has seen a change of it.
+func (r *Resolver) CacheLifetime() time.Duration {
+	return r.cacheTTL()
 }
 
 // StationIdFromKey returns the id that a charge station presents (the id of the URL it

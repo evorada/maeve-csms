@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
@@ -67,6 +68,10 @@ type Server struct {
 	// TenantCAs is asked for the CA of a tenant whose config registers its charge
 	// stations with certificates by default. Nil asks for nothing.
 	TenantCAs TenantCARequester
+	// TenantData asks for the exports and the legal archives of the data of a tenant and
+	// reads their jobs. Nil, with a storage that keeps no jobs, answers a request for
+	// them with 501.
+	TenantData *tenantdata.Service
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has

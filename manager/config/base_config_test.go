@@ -204,6 +204,24 @@ func TestParseConfig(t *testing.T) {
 		Usage: config.UsageConfig{
 			CompletenessLag: "15m",
 		},
+		TenantData: config.TenantDataConfig{
+			ExportURLTTL:    "12h",
+			ExportRetention: "168h",
+		},
+		LegalArchive: config.LegalArchiveConfig{
+			Enabled:          true,
+			Prefix:           "eu/cpms/",
+			DefaultRetention: "61320h",
+			S3: config.LegalArchiveS3Config{
+				Endpoint:        "archive.minio.svc:9000",
+				UseSSL:          false,
+				Region:          "eu-west-1",
+				Bucket:          "station-legal-archive",
+				PathStyle:       false,
+				AccessKeyID:     "vault-kv://secret/manager/legal-archive#access_key_id",
+				SecretAccessKey: "file:/run/secrets/legal-archive-s3-secret-access-key",
+			},
+		},
 		Vault: config.VaultConfig{
 			Address:                 "https://vault.vault.svc:8200",
 			CACertFile:              "/etc/vault/ca.pem",
@@ -225,6 +243,29 @@ func TestParseConfig(t *testing.T) {
 			RotateBefore:         "2160h",
 			AutoProvision:        false,
 			CAOrganization:       "Example Charging",
+		},
+		Files: config.FilesConfig{
+			Enabled:            true,
+			Backend:            "s3",
+			PublicBaseURL:      "https://files.example.com",
+			SigningKey:         "vault-kv://secret/manager/files#signing_key",
+			MaxUploadBytes:     config.FilesMaxUploadBytesConfig{Firmware: 268435456, Station: 52428800},
+			DownloadMode:       "endpoint",
+			OperatorUploadMode: "endpoint",
+			OperatorURLTTL:     "10m",
+			Retention:          config.FilesRetentionConfig{Diagnostics: "168h", Log: "336h", Firmware: "8760h", Pending: "24h"},
+			S3: config.FilesS3Config{
+				Endpoint:        "minio.minio.svc:9000",
+				UseSSL:          false,
+				PublicEndpoint:  "files-s3.example.com",
+				PublicUseSSL:    false,
+				Region:          "eu-west-1",
+				Bucket:          "station-files",
+				PathStyle:       false,
+				KeyPrefix:       "eu/",
+				AccessKeyID:     "env:FILES_S3_ACCESS_KEY_ID",
+				SecretAccessKey: "file:/run/secrets/files-s3-secret-access-key",
+			},
 		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{

@@ -11,6 +11,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const BeginTenantPurge = `-- name: BeginTenantPurge :execrows
+
+UPDATE tenants SET status = 'purging', updated_at = NOW()
+WHERE org_id = $1 AND status = 'cancelled'
+`
+
+// The purge of a tenant changes its status with the three statements below. Each looks
+// at the status and writes it in one step.
+func (q *Queries) BeginTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, BeginTenantPurge, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const DeletePurgedTenantHostnames = `-- name: DeletePurgedTenantHostnames :execrows
+DELETE FROM tenant_hostnames h
+WHERE h.org_id = $1
+  AND EXISTS (SELECT 1 FROM tenants p WHERE p.org_id = h.org_id AND p.status = 'purged')
+  AND NOT EXISTS (
+      SELECT 1 FROM charge_stations cs JOIN tenants t ON t.org_id = h.org_id
+      WHERE cs.org_id <> t.org_id AND starts_with(cs.charge_station_id, t.org_key || '.'))
+`
+
+// The hostnames of a purged tenant go, unless a charge station that has the org key of
+// the tenant in its station key is in another org now: it was transferred, and still
+// connects through a hostname of this tenant.
+func (q *Queries) DeletePurgedTenantHostnames(ctx context.Context, orgID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, DeletePurgedTenantHostnames, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const DeleteTenantHostnames = `-- name: DeleteTenantHostnames :exec
 DELETE FROM tenant_hostnames WHERE org_id = $1
 `
@@ -18,6 +54,22 @@ DELETE FROM tenant_hostnames WHERE org_id = $1
 func (q *Queries) DeleteTenantHostnames(ctx context.Context, orgID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, DeleteTenantHostnames, orgID)
 	return err
+}
+
+const FinishTenantPurge = `-- name: FinishTenantPurge :execrows
+UPDATE tenants SET status = 'purged', parties = '[]'::jsonb, entitlements = '{}'::jsonb,
+    config = '{}'::jsonb, updated_at = NOW()
+WHERE org_id = $1 AND status = 'purging'
+`
+
+// What is left of a purged tenant: the org id, the place in the tree, the slug and the
+// org key.
+func (q *Queries) FinishTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, FinishTenantPurge, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const GetTenant = `-- name: GetTenant :one
@@ -173,19 +225,31 @@ func (q *Queries) GetTenantByOrgKey(ctx context.Context, orgKey string) (GetTena
 }
 
 const GetTenantIdentityForUpdate = `-- name: GetTenantIdentityForUpdate :one
-SELECT slug, org_key FROM tenants WHERE org_id = $1 FOR UPDATE
+SELECT slug, org_key, status FROM tenants WHERE org_id = $1 FOR UPDATE
 `
 
 type GetTenantIdentityForUpdateRow struct {
 	Slug   string `db:"slug" json:"slug"`
 	OrgKey string `db:"org_key" json:"org_key"`
+	Status string `db:"status" json:"status"`
 }
 
 func (q *Queries) GetTenantIdentityForUpdate(ctx context.Context, orgID pgtype.UUID) (GetTenantIdentityForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, GetTenantIdentityForUpdate, orgID)
 	var i GetTenantIdentityForUpdateRow
-	err := row.Scan(&i.Slug, &i.OrgKey)
+	err := row.Scan(&i.Slug, &i.OrgKey, &i.Status)
 	return i, err
+}
+
+const GetTenantStatus = `-- name: GetTenantStatus :one
+SELECT status FROM tenants WHERE org_id = $1
+`
+
+func (q *Queries) GetTenantStatus(ctx context.Context, orgID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, GetTenantStatus, orgID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
 }
 
 const InsertTenant = `-- name: InsertTenant :exec
@@ -244,7 +308,8 @@ func (q *Queries) InsertTenantHostname(ctx context.Context, arg InsertTenantHost
 
 const ListSubtreeOrgIds = `-- name: ListSubtreeOrgIds :many
 SELECT org_id FROM tenants
-WHERE org_id = $1 OR path ~ ($2::text)::lquery
+WHERE (org_id = $1 OR path ~ ($2::text)::lquery)
+  AND status NOT IN ('purging', 'purged')
 ORDER BY org_id
 `
 
@@ -253,6 +318,7 @@ type ListSubtreeOrgIdsParams struct {
 	Lquery string      `db:"lquery" json:"lquery"`
 }
 
+// A tenant that is being purged or is purged is not one that a caller can reach.
 func (q *Queries) ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, ListSubtreeOrgIds, arg.OrgID, arg.Lquery)
 	if err != nil {
@@ -342,17 +408,48 @@ func (q *Queries) ListTenants(ctx context.Context, arg ListTenantsParams) ([]Lis
 	return items, nil
 }
 
+const RevertTenantPurge = `-- name: RevertTenantPurge :execrows
+UPDATE tenants SET status = 'cancelled', updated_at = NOW()
+WHERE tenants.org_id = $1 AND tenants.status = 'purging'
+  AND NOT EXISTS (
+      SELECT 1 FROM tenant_data_jobs j
+      WHERE j.org_id = tenants.org_id AND j.kind = 'purge'
+        AND (j.params #>> '{purge,cdrs_deleted}') = 'true')
+`
+
+// Back to cancelled, as long as no purge job of the org has recorded that it deleted
+// the CDRs: after that the purge does not go back.
+func (q *Queries) RevertTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, RevertTenantPurge, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const SetTenantStatus = `-- name: SetTenantStatus :execrows
-UPDATE tenants SET status = $2, updated_at = NOW() WHERE org_id = $1
+UPDATE tenants SET
+    updated_at = CASE
+        WHEN status = $1::text THEN updated_at
+        WHEN status = 'cancelled' AND $1::text = 'suspended' THEN updated_at
+        ELSE NOW() END,
+    status = CASE
+        WHEN status = 'cancelled' AND $1::text = 'suspended' THEN status
+        ELSE $1::text END
+WHERE org_id = $2 AND status NOT IN ('purging', 'purged')
 `
 
 type SetTenantStatusParams struct {
-	OrgID  pgtype.UUID `db:"org_id" json:"org_id"`
 	Status string      `db:"status" json:"status"`
+	OrgID  pgtype.UUID `db:"org_id" json:"org_id"`
 }
 
+// One statement decides and writes: a cancelled tenant that is asked to be suspended stays
+// cancelled, every other status is set as it is asked for. The row is matched either way,
+// so that the caller can tell a tenant that keeps its status from one that does not exist.
+// updated_at moves only when the status does.
 func (q *Queries) SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SetTenantStatus, arg.OrgID, arg.Status)
+	result, err := q.db.Exec(ctx, SetTenantStatus, arg.Status, arg.OrgID)
 	if err != nil {
 		return 0, err
 	}

@@ -17,11 +17,18 @@ type Querier interface {
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
 	ApplicableSessionRules(ctx context.Context, arg ApplicableSessionRulesParams) ([]SessionRule, error)
+	// The purge of a tenant changes its status with the three statements below. Each looks
+	// at the status and writes it in one step.
+	BeginTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	// A tariff moves to a new version only when it still has the version that the caller
 	// saw and is not deleted: no row is changed otherwise. The row stays locked until the
 	// transaction ends, so that two new versions of one tariff are made one after the other.
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
+	// A runner takes the oldest job that is queued, or that is running with a heartbeat that
+	// is too old and attempts left. SKIP LOCKED makes two runners that claim at the same time
+	// take different jobs: the row that one of them has locked is passed over by the other.
+	ClaimTenantDataJob(ctx context.Context, arg ClaimTenantDataJobParams) (TenantDataJob, error)
 	ClaimUnpublishedOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	ClearActivePlatformIssuingCA(ctx context.Context, id pgtype.UUID) error
 	ClearSigningIntermediate(ctx context.Context, arg ClearSigningIntermediateParams) error
@@ -100,12 +107,19 @@ type Querier interface {
 	DeleteConnectorPresenceForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteDiagnosticsRequest(ctx context.Context, chargeStationID string) error
 	DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMessageParams) error
+	// The credentials of every org that expired first go first. The subquery has an alias only
+	// for sqlc, which would find the columns ambiguous without it.
+	DeleteExpiredFileCredentials(ctx context.Context, arg DeleteExpiredFileCredentialsParams) (int64, error)
 	DeleteFirmwareUpdateRequest(ctx context.Context, chargeStationID string) error
 	DeleteLocalAuthListEntry(ctx context.Context, arg DeleteLocalAuthListEntryParams) error
 	DeleteLocation(ctx context.Context, id string) error
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
 	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	// The hostnames of a purged tenant go, unless a charge station that has the org key of
+	// the tenant in its station key is in another org now: it was transferred, and still
+	// connects through a hostname of this tenant.
+	DeletePurgedTenantHostnames(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteRemoteStartTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteRemoteStopTransactionRequest(ctx context.Context, chargeStationID string) error
 	DeleteResetRequest(ctx context.Context, chargeStationID string) error
@@ -127,6 +141,9 @@ type Querier interface {
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
 	ExpireReservations(ctx context.Context) (int64, error)
+	// The running jobs that no runner works on any more and that have no attempt left end
+	// failed.
+	FailStaleTenantDataJobs(ctx context.Context, arg FailStaleTenantDataJobsParams) ([]TenantDataJob, error)
 	FindActiveTransaction(ctx context.Context, chargeStationID string) (Transaction, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
@@ -135,8 +152,15 @@ type Querier interface {
 	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
 	// the order of their bytes on every server.
 	FindPrefixTokenGroup(ctx context.Context, arg FindPrefixTokenGroupParams) (TokenGroup, error)
+	// The end of a job is written only while it is running in the attempt of the caller: a
+	// runner whose job was claimed again writes nothing.
+	FinishTenantDataJob(ctx context.Context, arg FinishTenantDataJobParams) (int64, error)
+	// What is left of a purged tenant: the org id, the place in the tree, the slug and the
+	// org key.
+	FinishTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	GetActivePlatformIssuingCA(ctx context.Context) (PlatformIssuingCa, error)
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
+	GetActiveTenantDataJob(ctx context.Context, arg GetActiveTenantDataJobParams) (TenantDataJob, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
 	GetAssetConnectorByOcpp(ctx context.Context, arg GetAssetConnectorByOcppParams) (AssetConnector, error)
@@ -176,6 +200,9 @@ type Querier interface {
 	GetDiagnosticsRequest(ctx context.Context, chargeStationID string) (DiagnosticsRequest, error)
 	GetDiagnosticsStatus(ctx context.Context, chargeStationID string) (DiagnosticsStatus, error)
 	GetDisplayMessage(ctx context.Context, arg GetDisplayMessageParams) (DisplayMessage, error)
+	GetFile(ctx context.Context, id pgtype.UUID) (File, error)
+	GetFileCredential(ctx context.Context, id pgtype.UUID) (FileCredential, error)
+	GetFileCredentialByUsername(ctx context.Context, username string) (FileCredential, error)
 	GetFirmwareUpdateRequest(ctx context.Context, chargeStationID string) (FirmwareUpdateRequest, error)
 	GetFirmwareUpdateStatus(ctx context.Context, chargeStationID string) (FirmwareUpdateStatus, error)
 	GetIssuedCertificate(ctx context.Context, arg GetIssuedCertificateParams) (IssuedStationCertificate, error)
@@ -215,7 +242,9 @@ type Querier interface {
 	GetTenant(ctx context.Context, orgID pgtype.UUID) (GetTenantRow, error)
 	GetTenantByHost(ctx context.Context, hostname string) (GetTenantByHostRow, error)
 	GetTenantByOrgKey(ctx context.Context, orgKey string) (GetTenantByOrgKeyRow, error)
+	GetTenantDataJob(ctx context.Context, arg GetTenantDataJobParams) (TenantDataJob, error)
 	GetTenantIdentityForUpdate(ctx context.Context, orgID pgtype.UUID) (GetTenantIdentityForUpdateRow, error)
+	GetTenantStatus(ctx context.Context, orgID pgtype.UUID) (string, error)
 	GetTokenAnyOrg(ctx context.Context, uid string) (Token, error)
 	GetTokenForOrg(ctx context.Context, arg GetTokenForOrgParams) (Token, error)
 	GetTokenGroup(ctx context.Context, id pgtype.UUID) (TokenGroup, error)
@@ -229,9 +258,19 @@ type Querier interface {
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
 	GetVariableMonitoring(ctx context.Context, arg GetVariableMonitoringParams) (VariableMonitoring, error)
 	HasSentCommand(ctx context.Context, stationKey string) (bool, error)
+	// The heartbeat finds the job only while it is running in the attempt of the caller.
+	HeartbeatTenantDataJob(ctx context.Context, arg HeartbeatTenantDataJobParams) (int64, error)
 	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
+	// The insert stores nothing, and returns no row, when the id or the object key is taken:
+	// no statement fails, so a transaction of the caller stays usable. Without a time the file
+	// gets the time of the database.
+	InsertFile(ctx context.Context, arg InsertFileParams) (File, error)
+	// The insert stores nothing, and returns no row, when there is no such file, or when the
+	// id or the user name is taken: no statement fails, so a transaction of the caller stays
+	// usable. Without a time the credential gets the time of the database.
+	InsertFileCredential(ctx context.Context, arg InsertFileCredentialParams) (FileCredential, error)
 	InsertIssuedCertificate(ctx context.Context, arg InsertIssuedCertificateParams) (IssuedStationCertificate, error)
 	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
@@ -247,10 +286,15 @@ type Querier interface {
 	InsertSessionRuleEvent(ctx context.Context, arg InsertSessionRuleEventParams) (SessionRuleEvent, error)
 	InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (InsertStatusHistoryRow, error)
 	InsertTenant(ctx context.Context, arg InsertTenantParams) error
+	// The insert stores nothing, and returns no row, when the id is taken or when the org has
+	// a queued or running job of the kind already: no statement fails, so a transaction of the
+	// caller stays usable.
+	InsertTenantDataJob(ctx context.Context, arg InsertTenantDataJobParams) (TenantDataJob, error)
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
 	InsertTrustAnchor(ctx context.Context, arg InsertTrustAnchorParams) (TenantTrustAnchor, error)
 	// The last change of one timeline before a time.
 	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
+	LatestTenantDataJob(ctx context.Context, arg LatestTenantDataJobParams) (TenantDataJob, error)
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
@@ -296,7 +340,15 @@ type Querier interface {
 	// transaction that is marked no_cdr (it had ended before CDRs were made) is left out. The
 	// ids are ordered by their bytes, which is the same on every server.
 	ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListEndedTransactionsWithoutCdrParams) ([]Transaction, error)
+	// The files of every org that are not deleted and have expired, the one that expired
+	// first first.
+	ListExpiredFiles(ctx context.Context, arg ListExpiredFilesParams) ([]File, error)
 	ListExpiredQueuedCommands(ctx context.Context, arg ListExpiredQueuedCommandsParams) ([]Command, error)
+	// A page of the files that are owned by one of org_ids, and of the files of one of
+	// inherited_kinds that are owned by one of inherited_from (the orgs above the caller), the
+	// newest first: the page after the file with after_created and after_id, or the first
+	// page. Of the orgs in inherited_from nothing but the inherited kinds is ever returned.
+	ListFiles(ctx context.Context, arg ListFilesParams) ([]File, error)
 	ListFirmwareUpdateRequests(ctx context.Context, arg ListFirmwareUpdateRequestsParams) ([]FirmwareUpdateRequest, error)
 	// The id of a connector is its subject key (store.ConnectorSubjectKey): the station key
 	// and the OCPP EVSE id, followed by the OCPP connector id when the EVSE has more than
@@ -348,6 +400,7 @@ type Querier interface {
 	ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]ConnectorStatusHistory, error)
 	// The changes of one timeline in a period, the oldest first.
 	ListStatusHistoryRange(ctx context.Context, arg ListStatusHistoryRangeParams) ([]ConnectorStatusHistory, error)
+	// A tenant that is being purged or is purged is not one that a caller can reach.
 	ListSubtreeOrgIds(ctx context.Context, arg ListSubtreeOrgIdsParams) ([]pgtype.UUID, error)
 	ListTariffVersions(ctx context.Context, tariffID pgtype.UUID) ([]TariffVersion, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it. The type is the type
@@ -393,6 +446,10 @@ type Querier interface {
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
 	MarkCommandSent(ctx context.Context, arg MarkCommandSentParams) (Command, error)
+	// A credential is taken out of use in one statement that only finds it when it still has
+	// its hash, was not used and has not expired at used_at: of two callers the second one
+	// waits for the first and updates nothing.
+	MarkFileCredentialUsed(ctx context.Context, arg MarkFileCredentialUsedParams) (int64, error)
 	MarkOutboxEventPublished(ctx context.Context, arg MarkOutboxEventPublishedParams) error
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
@@ -436,6 +493,12 @@ type Querier interface {
 	RemoveStationEvses(ctx context.Context, stationKey string) error
 	// A deleted tariff takes no new name: no row is changed.
 	RenameTariff(ctx context.Context, arg RenameTariffParams) (int64, error)
+	// Back to cancelled, as long as no purge job of the org has recorded that it deleted
+	// the CDRs: after that the purge does not go back.
+	RevertTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	// The unused credentials of a file for a purpose and exactly one command (or those without
+	// a command) lose their hash.
+	RevokeFileCredentials(ctx context.Context, arg RevokeFileCredentialsParams) (int64, error)
 	RevokeIssuedCertificate(ctx context.Context, arg RevokeIssuedCertificateParams) (int64, error)
 	RevokePlatformIssuingCA(ctx context.Context, arg RevokePlatformIssuingCAParams) (int64, error)
 	RevokeTrustAnchor(ctx context.Context, arg RevokeTrustAnchorParams) (int64, error)
@@ -473,6 +536,10 @@ type Querier interface {
 	SetSessionRuleEventCommand(ctx context.Context, arg SetSessionRuleEventCommandParams) (int64, error)
 	SetSigningIntermediate(ctx context.Context, arg SetSigningIntermediateParams) (int64, error)
 	SetStationLocation(ctx context.Context, arg SetStationLocationParams) (int64, error)
+	// One statement decides and writes: a cancelled tenant that is asked to be suspended stays
+	// cancelled, every other status is set as it is asked for. The row is matched either way,
+	// so that the caller can tell a tenant that keeps its status from one that does not exist.
+	// updated_at moves only when the status does.
 	SetTenantStatus(ctx context.Context, arg SetTenantStatusParams) (int64, error)
 	// The tokens of the org with the UID, of every party, go into the group (NULL: into no
 	// group). No row is changed when the group is not a group of the org.
@@ -507,6 +574,7 @@ type Querier interface {
 	// currency: the row with the most CDRs first. The amounts of a credit CDR are negative as
 	// they are stored; its energy, which is that of the CDR that it takes back, is taken off.
 	SummarizeCdrs(ctx context.Context, arg SummarizeCdrsParams) ([]SummarizeCdrsRow, error)
+	TenantDataJobExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	// One row for each connector of the arrays, for the UTC day of seen_at. A row that exists
 	// is widened: the earliest and the latest time that it was touched with, and the subject
 	// key of the latest. Touching again with the same values changes nothing, so several
@@ -535,6 +603,12 @@ type Querier interface {
 	UpdateAssetLocation(ctx context.Context, arg UpdateAssetLocationParams) (AssetLocation, error)
 	UpdateChargeStationCertificate(ctx context.Context, arg UpdateChargeStationCertificateParams) (ChargeStationCertificate, error)
 	UpdateChargeStationRecord(ctx context.Context, arg UpdateChargeStationRecordParams) (pgtype.Timestamptz, error)
+	// What can change of a file is written in one statement that only finds the file when its
+	// status is one of allowed_from: of two writers that move a pending file, the second one
+	// waits for the first, sees the new status and updates nothing. It returns no row then,
+	// and when there is no such file. The org, the kind, the object key, the charge station,
+	// the command and the creator of a file are never written.
+	UpdateFile(ctx context.Context, arg UpdateFileParams) (File, error)
 	UpdateHeartbeat(ctx context.Context, arg UpdateHeartbeatParams) error
 	UpdateReservationStatus(ctx context.Context, arg UpdateReservationStatusParams) error
 	// An update that names a version that is not stored returns no row: the rule does not

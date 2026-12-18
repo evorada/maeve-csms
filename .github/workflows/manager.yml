@@ -113,3 +113,9 @@ jobs:
       env:
         TEST_POSTGRES_CONN: postgres://test:test@localhost:5432/maeve_test?sslmode=disable
       run: go test -tags integration -v -count=1 ./store/postgres/...
+    # The object store of the files against a MinIO server, which the tests start in a
+    # container themselves. It runs also when the step before failed, so that one run
+    # shows both results.
+    - name: Run object store integration tests
+      if: ${{ !cancelled() }}
+      run: go test -tags integration -v -count=1 ./files/...

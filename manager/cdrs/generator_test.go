@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
 
 // The session of the worked example: 11 kWh in an hour, then 100 minutes idle, of which
@@ -1400,4 +1402,63 @@ func TestGenerateThePlaceOnlyFromRecordsOfTheOrgOfTheCdr(t *testing.T) {
 
 		requireNoPlace(t, f.generate(t, testStation, "tx-1"))
 	})
+}
+
+// purgingOrgs says which orgs are tenants that are being purged, or fails.
+type purgingOrgs struct {
+	purged map[string]bool
+	err    error
+}
+
+func (p purgingOrgs) OrgPurged(_ context.Context, orgId string) (bool, error) {
+	return p.purged[orgId], p.err
+}
+
+// purgedStations says that every charge station belongs to a tenant that is being purged.
+type purgedStations struct{}
+
+func (purgedStations) OrgIdForStation(_ context.Context, stationKey string) (string, error) {
+	return "", fmt.Errorf("charge station %s: %w", stationKey, tenancy.ErrTenantPurged)
+}
+
+// No CDR, and no event, is made for a transaction of a tenant that is being purged; a
+// tenant that is active, suspended or cancelled gets its CDRs.
+func TestGenerateNoCdrForATenantThatIsBeingPurged(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.charge(t, testStation, "tx-1", f.parking)
+	f.charge(t, bareStation, "tx-2", f.parking)
+	f.created(t)
+
+	f.generator.Purges = purgingOrgs{purged: map[string]bool{testOrg: true}}
+	_, err := f.generator.GenerateForTransaction(ctx, testStation, "tx-1")
+	require.ErrorIs(t, err, cdrs.ErrTenantPurged)
+	assert.Empty(t, f.cdrsOf(t, testStation, "tx-1"))
+	assert.Empty(t, f.created(t))
+
+	// a station of the legacy org whose org key is that of such a tenant
+	f.generator.Purges = nil
+	f.generator.Orgs = purgedStations{}
+	_, err = f.generator.GenerateForTransaction(ctx, bareStation, "tx-2")
+	require.ErrorIs(t, err, cdrs.ErrTenantPurged)
+	assert.Empty(t, f.cdrsOf(t, bareStation, "tx-2"))
+
+	// the sweep leaves them for the purge and goes on with the others
+	f.endedAt(t, "tx-3", 60)
+	f.generator.Purges = purgingOrgs{purged: map[string]bool{testOrg: true}}
+	require.NoError(t, f.sweeper().Sweep(ctx))
+	assert.Empty(t, f.cdrsOf(t, testStation, "tx-3"))
+	assert.Empty(t, f.created(t))
+
+	// the status of the tenant cannot be read: no CDR either, and the error says so
+	f.generator.Purges = purgingOrgs{err: errStore}
+	_, err = f.generator.GenerateForTransaction(ctx, testStation, "tx-1")
+	require.ErrorIs(t, err, errStore)
+	assert.Empty(t, f.cdrsOf(t, testStation, "tx-1"))
+
+	// a tenant that is not being purged gets them
+	f.generator.Purges = purgingOrgs{}
+	f.generate(t, testStation, "tx-1")
+	f.generate(t, testStation, "tx-3")
+	assert.Len(t, f.created(t), 2)
 }

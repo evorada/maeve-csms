@@ -31,14 +31,27 @@ mode requires; the health check, the metrics and the OpenAPI document never need
 authentication. It also serves the
 control plane (`/_control/v1`, specified in
 [`controlplane-spec.yaml`](../manager/controlplane/controlplane-spec.yaml)), through
-which the platform creates, updates, suspends and resumes tenants, reads the domain
+which the platform creates, updates, suspends, cancels and resumes tenants, reads the domain
 events of its orgs again (`GET /_control/v1/events`), lists what a tenant owns
 (`GET /_control/v1/tenants/{orgId}/inventory?type=station|connector|location|token`,
 which also needs the permission `cpms.station.read` and, like the events, a token that
 reaches the org), reads the usage facts of a tenant for a UTC day
 (`GET /_control/v1/tenants/{orgId}/usage?meter=cpms.active_connectors&date=YYYY-MM-DD`,
-see [the usage facts](../manager/config/README.md#the-usage-facts)) and transfers a
-charge station to
+see [the usage facts](../manager/config/README.md#the-usage-facts)), asks for an export
+of the data of a tenant (`POST /_control/v1/tenants/{orgId}:export`, answered with a job
+that `GET /_control/v1/tenants/{orgId}/jobs/{jobId}` follows to the URL of the file; an
+export with the identifiers of tokens unmasked also needs the permission
+`cpms.message_log.read_sensitive`, see
+[the export of the data of a tenant](../manager/config/README.md#the-export-of-the-data-of-a-tenant)),
+asks for the legal archive of a cancelled tenant
+(`POST /_control/v1/tenants/{orgId}:archive`, answered with a job of the same kind, see
+[the legal archive of a tenant](../manager/config/README.md#the-legal-archive-of-a-tenant)),
+asks for the purge of a cancelled tenant whose legal archive is complete
+(`DELETE /_control/v1/tenants/{orgId}?mode=purge`, answered with a job of the same kind:
+it deletes every row of the org and cannot be undone, and the charge stations of the org
+are refused from the moment it starts, see
+[the purge of a tenant](../manager/config/README.md#the-purge-of-a-tenant))
+and transfers a charge station to
 another org (`POST /_control/v1/resources/{urn}:transfer`, which also needs the
 permission `cpms.station.write`): the only part of the
 listener that needs a token, and the token must be one of a platform service (subject
@@ -269,6 +282,209 @@ at the auth method that `[vault] kubernetes_mount` names (`kubernetes` by defaul
 manager renews the token of its login for as long as Vault allows and logs in again
 before it ends, so a short `token_ttl` costs nothing. Vault records every signature in
 its audit log when an audit device is enabled.
+
+## The object store of the files
+
+With `[files] enabled = true` the manager keeps the firmware images of the operators,
+the diagnostics and log files of the charge stations and the exports of the data of the
+tenants (see
+[the export of the data of a tenant](../manager/config/README.md#the-export-of-the-data-of-a-tenant))
+in a bucket of an S3 object store (MinIO), and what it knows about them in its PostgreSQL
+storage. The settings and the
+rules (who may use a file, how long it is kept) are described with
+[the configuration](../manager/config/README.md#the-file-store). The manager only uses
+what the infrastructure provides:
+
+* **A bucket**, private (no anonymous access). The manager never creates one and does
+  not start when the object store says that the bucket of `[files.s3] bucket` is not
+  there.
+* **An access key** for that bucket and nothing else. The calls of the manager need
+  this policy (with `key_prefix = "prod/"` the second resource can be
+  `arn:aws:s3:::maeve-files/prod/*`):
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["s3:ListBucket"],
+        "Resource": ["arn:aws:s3:::maeve-files"]
+      },
+      {
+        "Effect": "Allow",
+        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+        "Resource": ["arn:aws:s3:::maeve-files/*"]
+      }
+    ]
+  }
+  ```
+
+  `s3:ListBucket` is what lets the manager ask whether the bucket is there, and what
+  makes the object store answer "not found" instead of "access denied" for an object
+  that does not exist.
+* **Two ways to the object store**: `[files.s3] endpoint` is where the manager reaches
+  it inside the deployment, `public_endpoint` where the charge stations and the
+  operators do, because the pre-signed URLs that the manager hands out name that host.
+  Both lead to the same bucket. A pre-signed URL is signed for its host: a proxy in
+  front of the object store must pass the `Host` header and the path on unchanged.
+* **Conditional writes**: the object store must honour `If-None-Match: *` on
+  `PutObject` and `CompleteMultipartUpload`, which is how a file is written once.
+  It must also keep the metadata of an object and return it on `HeadObject`, as every
+  S3 object store does: the manager marks each object that it writes with a random
+  value (`x-amz-meta-write`) and reads it back when a write ended with an error, to
+  see whether the object arrived all the same.
+* **The secrets** (the signing key of the file endpoints, the id and the secret of the
+  access key), which never are in the configuration file. They are rendered into the
+  pod as files (the defaults of `[files]` name `/vault/secrets/maeve-files-signing-key`,
+  `/vault/secrets/maeve-files-s3-access-key-id` and
+  `/vault/secrets/maeve-files-s3-secret-access-key`), given in environment variables,
+  or read from a key/value engine (version 2) of the Vault of `[vault]`. For the last
+  the policy of the manager in Vault needs, for a secret at `secret/maeve/files`:
+
+  ```hcl
+  path "secret/data/maeve/files" {
+    capabilities = ["read"]
+  }
+  ```
+
+  The manager reads the secrets when it starts and not again: a secret is rotated by
+  changing it where it is kept and restarting the manager. With a reference to Vault
+  the manager asks Vault at its start; with rendered files it does not. A Vault that
+  does not give the secret does not keep the manager from starting: it starts without
+  the file service, serves the charge stations, and tries again until the secret can
+  be read.
+
+A charge station that is told to download firmware, or to upload its diagnostics, gets a
+URL that carries its own short-lived permission (a pre-signed URL, or a token of the file
+endpoint of the manager). It never gets the access key, and the URL is for one file. The
+same holds for the service of the platform that downloads an export.
+
+An export holds the data of a tenant, with the identifiers of its tokens when it was
+asked for unmasked. It is an object below `{key_prefix}{org id}/export/` and is deleted
+after `[tenant_data] export_retention` (30 days by default). The manager needs nothing
+more of the bucket for it than the policy above. Whoever can read the bucket can read the
+exports: keep the bucket private and, where the object store can do it, encrypted at
+rest.
+
+## The object store of the legal archive
+
+With `[legal_archive] enabled = true` the manager writes what has to be kept of a
+cancelled tenant (its CDRs with their sessions and tariff versions) into a bucket with an
+object lock, when the platform asks for it. What is written, and when, is described with
+[the configuration](../manager/config/README.md#the-legal-archive-of-a-tenant). The
+manager only writes there: it cannot change or delete what it wrote, and it has no call,
+no job and no setting that does. The order is always: the platform cancels the tenant
+(`POST /_control/v1/tenants/{orgId}:cancel`), then asks for the archive
+(`POST /_control/v1/tenants/{orgId}:archive`), and only when that job has succeeded for
+the purge of the tenant (`DELETE /_control/v1/tenants/{orgId}?mode=purge`), which deletes
+the data of the tenant in the database and the file store and never touches the archive.
+Before it asks for the purge the platform checks that it has handed the tenant its export
+if it wants one, that no session of the tenant is still charging and that no other org
+refers to what the tenant owns; the manager checks the status, the archive, an export or
+archive in progress, the sessions and the references again and refuses with a code (see [the purge of a tenant](../manager/config/README.md#the-purge-of-a-tenant)).
+
+The infrastructure provides:
+
+* **A bucket of its own**, not the bucket of the files: the file store deletes what its
+  retention says, and a default retention would lock every file of it. The manager does
+  not start with a `[legal_archive.s3]` that names the bucket of `[files.s3]`. The bucket
+  needs
+
+  * an **object lock**, which a bucket only gets when it is created (it cannot be added
+    to a bucket that exists). An object lock turns on the keeping of versions;
+  * a **default retention with the mode `GOVERNANCE`**. Its length does not matter to the
+    manager, which gives every object its own date; it holds for what anybody else
+    writes into the bucket;
+  * a **default encryption** (SSE-S3 or SSE-KMS).
+
+  With MinIO, for example:
+
+  ```shell
+  mc mb --with-lock local/maeve-legal-archive
+  mc retention set --default GOVERNANCE 3650d local/maeve-legal-archive
+  mc encrypt set sse-s3 local/maeve-legal-archive
+  ```
+
+  The manager never creates the bucket and never changes these settings. It asks for
+  them each time it is about to write an archive, and once when it starts (for the log):
+  a bucket that is not set up like this fails the archive with
+  `archive_bucket_not_compliant` and nothing is written. It does not keep the manager
+  from starting.
+
+* **An access key for the manager alone** that can ask the bucket how it is set up and
+  write objects with a retention, and nothing else (a policy of the object store, named
+  `legal-archive-writer` here):
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["s3:ListBucket", "s3:GetBucketObjectLockConfiguration", "s3:GetEncryptionConfiguration"],
+        "Resource": ["arn:aws:s3:::maeve-legal-archive"]
+      },
+      {
+        "Effect": "Allow",
+        "Action": ["s3:PutObject", "s3:PutObjectRetention", "s3:GetObject", "s3:AbortMultipartUpload"],
+        "Resource": ["arn:aws:s3:::maeve-legal-archive/*"]
+      }
+    ]
+  }
+  ```
+
+  `s3:PutObjectRetention` is what lets a write carry its retention. `s3:GetObject` is
+  for the question whether a write that ended with an error has arrived after all, as
+  when its answer got lost (the manager asks for the head of that one object, never for
+  its content). `s3:AbortMultipartUpload`
+  drops the parts of an upload that failed, which never were an object.
+
+  The key **must not have** `s3:DeleteObject`, `s3:DeleteObjectVersion` or
+  `s3:BypassGovernanceRetention`, and none of the actions that change the bucket
+  (`s3:PutBucketObjectLockConfiguration`, `s3:PutEncryptionConfiguration`,
+  `s3:PutBucketVersioning`, `s3:DeleteBucket`, `s3:PutLifecycleConfiguration`). The
+  manager sends none of these requests; without the permissions it could not, whatever
+  went wrong in it. With this policy a version of an archive cannot be removed with the
+  key of the manager, with or without the header that lifts a `GOVERNANCE` retention,
+  and the bucket cannot be changed (the integration tests of the manager show it for
+  MinIO).
+
+  What the key still could do, and the manager never does: make the retention of an
+  object longer, which every object store allows to whoever has
+  `s3:PutObjectRetention`. MinIO (the version of the integration tests) also lets such
+  a key make a retention shorter when the request carries the header that lifts a
+  `GOVERNANCE` retention, although the key has no `s3:BypassGovernanceRetention`; AWS S3
+  asks for that permission. Even then the key deletes nothing. Keep it where the other
+  secrets of the manager are, give it to nothing else, and give no key that can delete
+  in this bucket to anything that runs unattended (a lifecycle rule that expires
+  versions is such a thing too).
+
+  The key is configured as the one of the file store is: `access_key_id` and
+  `secret_access_key` of `[legal_archive.s3]` are references (`file:`, `env:` or
+  `vault-kv://`), never values. A key that cannot be read when the manager starts does
+  not keep it from starting: it serves the charge stations and tries again, and an
+  archive that is asked for meanwhile waits.
+
+* **Somebody who can read the archive.** The manager hands out no URL to an archive and
+  never reads one. An auditor reads the objects from the bucket with a key of their own
+  (`s3:GetObject`, `s3:ListBucket`). The job of an archive names the key of its
+  manifest, and the manifest the files beside it with their SHA-256.
+
+**Correcting an archive** is a break-glass act of a platform administrator outside the
+manager: with the mode `GOVERNANCE` a principal that has `s3:BypassGovernanceRetention`
+and `s3:DeleteObjectVersion` (a second policy, `legal-archive-breakglass`, with
+`s3:GetObjectRetention`, `s3:PutObjectRetention` and `s3:DeleteObject` beside them) can
+remove a version before its retention ends, for example when personal data has to be
+erased by order, or when an archive was written for the wrong tenant. Give that policy
+to no key that a service holds: issue its key to a person, on request and with a reason,
+and keep the audit log of the object store for the requests that carry the header
+`x-amz-bypass-governance-retention` at least as long as the archives. The manager does
+not learn of a correction: the job of the archive still names its manifest.
+
+Objects under a prefix `.../attempt-{n}/` that no succeeded job names are what an
+attempt left behind that did not finish. They are locked like the others and hold
+nothing that the archive of the job does not hold.
 
 ## Setting up an issuing CA
 

@@ -24,6 +24,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/templates"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
 	"github.com/thoughtworks/maeve-csms/manager/usage"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -63,6 +64,10 @@ type InternalDeps struct {
 	// platform sends for it asks for certificates by default. Without it none is
 	// created for that.
 	TenantCAs controlplane.TenantCARequester
+	// TenantData asks for the exports and the legal archives of the data of the tenants
+	// through the control plane. Without it (a storage engine that keeps no jobs) a
+	// request for one is answered with 501.
+	TenantData *tenantdata.Service
 }
 
 // NewInternalHandler creates the handler of the internal listener. It serves the
@@ -111,6 +116,7 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 		Inventory:    d.Engine,
 		Usage:        d.Usage,
 		TenantCAs:    d.TenantCAs,
+		TenantData:   d.TenantData,
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode

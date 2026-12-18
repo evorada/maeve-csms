@@ -298,6 +298,105 @@ lock at a time, so that the work always finds connections in the pool. Like the 
 the message log, it needs connections that reach PostgreSQL directly or through a pooler
 in session mode: a pooler in transaction mode does not keep the locks of a session.
 
+### Files
+
+The files that the manager keeps for the orgs (firmware images, the diagnostics and logs
+of the charge stations, and the exports of the data of a tenant) are in two tables. `files` has what is known about a file:
+its org, kind, status, name, size, SHA-256, expiry, and the key under which its content
+is in the object store. The content itself is never in the database. The key starts with
+the id of the org and is unique. A row is not deleted when its content is: it gets the
+status `deleted` and stays. `file_credentials` has the logins with which a charge
+station transfers one file over FTP or FTPS: one for a file and a command, used once,
+before it expires. Only the SHA-256 of a password is stored, and nothing of it once the
+credential was used or revoked.
+
+The status of a file only changes from the status that the writer has read (a compare
+and swap in `UpdateFile`), so that of an upload, a delete and the retention one wins.
+The job `files-retention` finds the files whose time is over through the partial index
+on `expires_at`, and deletes the credentials that expired more than 7 days ago. Lookups
+and changes read from the primary also when a read replica is configured; the list of
+the files of an org reads from the replica. See
+[the configuration](../../config/README.md#the-file-store).
+
+### The jobs on the data of a tenant
+
+`tenant_data_jobs` has the jobs that the control plane asks for on the data of a tenant:
+an export, a legal archive or a purge. A job belongs to one org, and an org has one queued or running job of a kind
+at most (a partial unique index), so that a request that is sent twice gets the same job.
+
+An instance claims the oldest job with `FOR UPDATE SKIP LOCKED`, sets it running, and
+writes a heartbeat while it works. A running job whose heartbeat is old is claimed again
+and starts from the beginning; `attempts` counts the claims, and a job that was claimed
+as often as it may be ends failed. The heartbeat and the end of a job are only written
+for the attempt of the instance that writes them, so an instance whose job was claimed
+again changes nothing. The row keeps the id and the object key of the file of an export,
+its size and SHA-256 and the number of rows of each dataset; never a URL to the file,
+and in `error` never what a database or an object store said. Of a legal archive it
+keeps the key of the manifest, the size and SHA-256 of the manifest, and the number of
+rows of each of its files; `params` holds until when the archive is retained and the
+reason that the caller gave.
+
+What an export reads is said in one place, the registry of the datasets
+(`store.TenantDatasets`): for each dataset its table, how its rows belong to an org, the
+columns that are exported and the columns that are left out, with the reason. The
+statement of a dataset names exactly those columns and filters by the org of the job. A
+table without a dataset is in `store.TenantDataExcludedTables` with its reason. The
+integration test `TestEveryTableAndColumnIsExportedOrLeftOutOnPurpose` reads the schema
+and fails when a table or a column is in neither, and when a dataset names a column
+that the table does not have: **a migration that adds a table or a column also says
+whether an export has it.** A column that holds a secret is left out, never exported.
+
+Each dataset is read in a read-only transaction of its own, with the time zone UTC, from
+the read replica when one is configured. See
+[the configuration](../../config/README.md#the-export-of-the-data-of-a-tenant).
+
+What a legal archive reads is said in the same way (`store.TenantArchiveSets`): every CDR
+of the org, the rows of `transactions` that these CDRs name, and the versions of the
+tariffs of the org that they name. Each set is a subset of the columns of a dataset
+above, so a column that an export leaves out for being a secret can never be in an
+archive; the identifiers of tokens are not masked. All three sets are read in **one**
+read-only transaction with the isolation level repeatable read, on the primary and never
+on the read replica: the sessions and tariff versions are those of exactly the CDRs that
+were read. The transaction stays open while the archive is written to the object store,
+and holds back the cleanup of rows that change meanwhile. See
+[the configuration](../../config/README.md#the-legal-archive-of-a-tenant).
+
+`SetTenantStatus` is one conditional statement: a tenant that is cancelled is not
+suspended by it (the row stays as it is), every other change of the status is written,
+and `updated_at` moves only when the status changes.
+
+**The purge** deletes the rows of one org (`store/postgres/tenant_purge.go`), and nothing
+else in the store deletes the data of a tenant. Which tables it deletes from, in which
+order and by which rule is said in one place, the registry of the purge
+(`store.TenantPurgeTables`): a table that refers to another one comes before it, so that
+no foreign key deletes or changes a row on its own, and a row that a row of another org
+refers to is left (a purge is refused while there is one). The one exception: a file
+credential of another org to a file of the org goes with the file (`ON DELETE CASCADE`),
+on purpose: it opens nothing once the file is gone. The CDRs are not in it: they
+go only with `DeleteTenantCdrs`, in one transaction that compares their number with the
+legal archive and records in the purge job that they went. The tables that a purge
+deletes nothing from are in `store.TenantPurgeKept` with their reason (the row of the
+tenant stays as a tombstone). Every delete has the org as `$1`, deletes at most one batch
+(5 000 rows, picked by `ctid` and checked against the org again) in a transaction of its
+own, and deletes only while the tenant is `purging`: the statement looks at the status
+itself. Rows belong to an org as they do for an export: by `org_id`, by the charge
+station (the org that has it now, or the tenant whose org key starts the key of a station
+that is not registered any more), by the session or by the tariff.
+
+Two integration tests read the schema: `TestEveryTableIsPurgedOrKeptOnPurpose` fails for
+a table that the purge neither deletes from nor keeps with a reason, and
+`TestEveryForeignKeyIsDecidedForThePurge` for a foreign key whose `ON DELETE` rule has not
+been decided for the purge. **A migration that adds a table or a foreign key also says
+what a purge does with it.** `TestPurgeDeletesEveryRowOfTheOrgAndNoRowOfAnother` fills
+every table for two orgs, purges one through the job and compares every row of the other
+before and after, with a charge station transferred in each direction.
+
+The statuses `purging` and `purged` (migration `000063`) are set only by
+`BeginTenantPurge` (from `cancelled`), `RevertTenantPurge` (back to `cancelled`, refused
+once a purge job has recorded that the CDRs went) and `FinishTenantPurge`; `PutTenant` and
+`SetTenantStatus` change no tenant that has one of them. The down migration makes such a
+tenant `cancelled`.
+
 ## Troubleshooting
 
 ### Connection Issues

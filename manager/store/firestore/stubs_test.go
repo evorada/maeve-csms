@@ -4,6 +4,7 @@ package firestore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -445,6 +446,75 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		"ListSessionRuleEvents": func() error {
 			_, _, err := s.ListSessionRuleEvents(ctx, []string{"org001"}, store.SessionRuleEventFilter{})
 			return err
+		},
+		"CreateFile": func() error {
+			return s.CreateFile(ctx, &store.FileRecord{})
+		},
+		"GetFile": func() error {
+			_, err := s.GetFile(ctx, "0193b2c4-0000-7000-8000-000000000001")
+			return err
+		},
+		"UpdateFile": func() error {
+			return s.UpdateFile(ctx, &store.FileRecord{})
+		},
+		"ListFiles": func() error {
+			_, _, err := s.ListFiles(ctx, store.FileFilter{OrgIds: []string{"org001"}})
+			return err
+		},
+		"ListExpiredFiles": func() error {
+			_, err := s.ListExpiredFiles(ctx, time.Now(), 10)
+			return err
+		},
+		"CreateFileCredential": func() error {
+			return s.CreateFileCredential(ctx, &store.FileCredential{})
+		},
+		"GetFileCredentialByUsername": func() error {
+			_, err := s.GetFileCredentialByUsername(ctx, "u00000000001")
+			return err
+		},
+		"MarkFileCredentialUsed": func() error {
+			return s.MarkFileCredentialUsed(ctx, "0193b2c4-0000-7000-8000-000000000001", time.Now())
+		},
+		"RevokeFileCredentials": func() error {
+			_, err := s.RevokeFileCredentials(ctx, "0193b2c4-0000-7000-8000-000000000001", store.FileCredentialUpload, nil)
+			return err
+		},
+		"DeleteExpiredFileCredentials": func() error {
+			_, err := s.DeleteExpiredFileCredentials(ctx, time.Now(), 10)
+			return err
+		},
+		"CreateTenantDataJob": func() error {
+			_, _, err := s.CreateTenantDataJob(ctx, &store.TenantDataJob{})
+			return err
+		},
+		"GetTenantDataJob": func() error {
+			_, err := s.GetTenantDataJob(ctx, "0193b2c4-0000-7000-8000-000000000001", "0193b2c4-0000-7000-8000-000000000002")
+			return err
+		},
+		"LatestTenantDataJob": func() error {
+			_, err := s.LatestTenantDataJob(ctx, "0193b2c4-0000-7000-8000-000000000001", store.TenantDataJobExport, nil)
+			return err
+		},
+		"ClaimTenantDataJob": func() error {
+			_, err := s.ClaimTenantDataJob(ctx, store.TenantDataJobKinds(), time.Now(), time.Minute, 3)
+			return err
+		},
+		"HeartbeatTenantDataJob": func() error {
+			return s.HeartbeatTenantDataJob(ctx, "0193b2c4-0000-7000-8000-000000000002", 1, time.Now())
+		},
+		"FinishTenantDataJob": func() error {
+			return s.FinishTenantDataJob(ctx, &store.TenantDataJob{})
+		},
+		"FailStaleTenantDataJobs": func() error {
+			_, err := s.FailStaleTenantDataJobs(ctx, store.TenantDataJobKinds(), time.Now(), time.Minute, 3, "gone")
+			return err
+		},
+		"ExportTenantDataset": func() error {
+			_, err := s.ExportTenantDataset(ctx, "0193b2c4-0000-7000-8000-000000000001", "tenant", func(json.RawMessage) error { return nil })
+			return err
+		},
+		"ReadTenantArchive": func() error {
+			return s.ReadTenantArchive(ctx, "0193b2c4-0000-7000-8000-000000000001", func(store.TenantArchiveSnapshot) error { return nil })
 		},
 		"DeleteSessionRuleEventsBefore": func() error {
 			_, err := s.DeleteSessionRuleEventsBefore(ctx, time.Now(), 10)
