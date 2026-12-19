@@ -81,6 +81,36 @@ func TestRedactReplacesTheSecrets(t *testing.T) {
 			`{"status":"Accepted","exiResponse":"QUJDREVG"}`,
 			`{"status":"Accepted","exiResponse":"***"}`,
 		},
+		"1.6 UpdateFirmware with a download URL": {
+			v16, "UpdateFirmware", transport.MessageTypeCall,
+			`{"location":"https://files.example.com/d/s3cret","retrieveDate":"2026-12-05T10:00:00Z","retries":3}`,
+			`{"location":"***","retrieveDate":"2026-12-05T10:00:00Z","retries":3}`,
+		},
+		"1.6 SignedUpdateFirmware with an FTP URL": {
+			v16, "SignedUpdateFirmware", transport.MessageTypeCall,
+			`{"requestId":7,"firmware":{"location":"ftp://d1234:s3cret@ftp.example.com/fw.bin","retrieveDateTime":"2026-12-05T10:00:00Z","signingCertificate":"PEM","signature":"SIG"}}`,
+			`{"requestId":7,"firmware":{"location":"***","retrieveDateTime":"2026-12-05T10:00:00Z","signingCertificate":"PEM","signature":"SIG"}}`,
+		},
+		"1.6 GetDiagnostics with an upload URL": {
+			v16, "GetDiagnostics", transport.MessageTypeCall,
+			`{"location":"ftp://u1234:s3cret@ftp.example.com/","retries":1}`,
+			`{"location":"***","retries":1}`,
+		},
+		"1.6 GetLog with an upload URL": {
+			v16, "GetLog", transport.MessageTypeCall,
+			`{"logType":"DiagnosticsLog","requestId":7,"log":{"remoteLocation":"https://files.example.com/u/s3cret"}}`,
+			`{"logType":"DiagnosticsLog","requestId":7,"log":{"remoteLocation":"***"}}`,
+		},
+		"2.0.1 UpdateFirmware with a download URL": {
+			v201, "UpdateFirmware", transport.MessageTypeCall,
+			`{"requestId":7,"firmware":{"location":"https://user:s3cret@fw.example.com/fw.bin","retrieveDateTime":"2026-12-05T10:00:00Z"}}`,
+			`{"requestId":7,"firmware":{"location":"***","retrieveDateTime":"2026-12-05T10:00:00Z"}}`,
+		},
+		"2.0.1 GetLog with an upload URL": {
+			v201, "GetLog", transport.MessageTypeCall,
+			`{"logType":"DiagnosticsLog","requestId":7,"log":{"remoteLocation":"ftp://user:s3cret@logs.example.com/"}}`,
+			`{"logType":"DiagnosticsLog","requestId":7,"log":{"remoteLocation":"***"}}`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := msglog.Redact(tc.version, tc.action, tc.typ, json.RawMessage(tc.payload))
@@ -115,6 +145,10 @@ func TestRedactLeavesTheRestAsItIs(t *testing.T) {
 			v16, "DataTransfer", transport.MessageTypeCallResult, `{"status":"Accepted","data":"plain text"}`},
 		"1.6 DataTransfer call": {
 			v16, "DataTransfer", transport.MessageTypeCall, `{"vendorId":"org.openchargealliance.iso15118pnc","messageId":"Get15118EVCertificate","data":"{\"exiRequest\":\"QUJD\"}"}`},
+		"1.6 GetDiagnostics result": {
+			v16, "GetDiagnostics", transport.MessageTypeCallResult, `{"fileName":"diag.zip"}`},
+		"1.6 GetLog without a log": {
+			v16, "GetLog", transport.MessageTypeCall, `{"logType":"DiagnosticsLog","requestId":7}`},
 		"2.0.1 SetVariables of another variable": {
 			v201, "SetVariables", transport.MessageTypeCall, `{"setVariableData":[{"component":{"name":"OCPPCommCtrlr"},"variable":{"name":"HeartbeatInterval"},"attributeValue":"300"}]}`},
 		"2.0.1 SetVariables result": {

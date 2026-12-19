@@ -38,4 +38,8 @@ var (
 	// ErrInvalidLifetime is returned for a lifetime of a URL that is not above 0 and
 	// MaxURLLifetime at most.
 	ErrInvalidLifetime = errors.New("invalid lifetime of a URL")
+	// ErrInvalidReference is returned for a reference to a file in the payload of a
+	// command (cpms-file://, cpms-upload://) that is malformed, that is in a field that
+	// does not take one, or that names a file a command may not name.
+	ErrInvalidReference = errors.New("invalid file reference")
 )

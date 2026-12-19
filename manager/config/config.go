@@ -631,10 +631,27 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	c.PresenceRollover = getPresenceRollover(c.Presence, c.Storage)
 	c.PresenceRetention = getPresenceRetention(&cfg.Presence, cfg.Storage.Type, c.Storage)
 	c.Usage = getUsageService(usageCompletenessLag, &cfg.Presence, cfg.Storage.Type, c.Storage)
-	// off by default: nothing is read then, no secret either
-	c.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, c.Storage, c.PKI.Vault)
+	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
+	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
+
+	c.Commands, c.CommandDispatcher, c.CommandTracker = getCommandService(commandSettings, cfg.Storage.Type, c.Storage, c.Events, c.MsgEmitter)
+	if c.CommandDispatcher != nil && c.Connectivity != nil {
+		// a station that connects gets its queued commands
+		c.Connectivity.OnConnected = c.CommandDispatcher
+	}
+	// off by default: nothing is read then, no secret either. An upload that a command
+	// asked for completes the command
+	c.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, c.Storage, c.PKI.Vault, uploadListener(c.CommandTracker))
 	if err != nil {
 		return nil, err
+	}
+	if c.Files != nil && c.Commands != nil {
+		// the commands that move a file name it by a reference, which becomes a URL only
+		// when the command is sent; the status reports of the uploads settle their files
+		hooks := &files.CommandHooks{Files: c.Files}
+		c.Commands.Preprocessors = append(c.Commands.Preprocessors, hooks)
+		c.CommandDispatcher.Resolvers = append(c.CommandDispatcher.Resolvers, hooks)
+		c.CommandTracker.Files = hooks
 	}
 	// off by default: nothing is read then, no secret either. On, nothing about it stops
 	// the manager
@@ -646,14 +663,6 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	c.TenantData, err = getTenantDataService(tenantData, legalArchive, cfg.Storage.Type, c.Storage, c.Files, c.LegalArchive, c.Events, c.TenantResolver)
 	if err != nil {
 		return nil, err
-	}
-	sentObservers, receivedObservers := frameObservers(c.MessageLogRecorder, c.Presence)
-	c.MsgEmitter = tap.WrapEmitter(c.MsgEmitter, clock.RealClock{}, sentObservers...)
-
-	c.Commands, c.CommandDispatcher, c.CommandTracker = getCommandService(commandSettings, cfg.Storage.Type, c.Storage, c.Events, c.MsgEmitter)
-	if c.CommandDispatcher != nil && c.Connectivity != nil {
-		// a station that connects gets its queued commands
-		c.Connectivity.OnConnected = c.CommandDispatcher
 	}
 	// a transaction that ends is analysed: how long it charged and how long it was idle;
 	// while it runs, the time limits that do not count idle time ask how long it has been

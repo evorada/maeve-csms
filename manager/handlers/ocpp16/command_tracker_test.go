@@ -78,7 +78,92 @@ func (r *recordingTracker) OnConnectorStatus(ctx context.Context, stationKey str
 	}
 }
 
+func (r *recordingTracker) OnFirmwareStatus(ctx context.Context, stationKey, status string, requestId *int) {
+	r.transfer(ctx, "firmware", stationKey, status, requestId)
+}
+
+func (r *recordingTracker) OnDiagnosticsStatus(ctx context.Context, stationKey, status string) {
+	r.transfer(ctx, "diagnostics", stationKey, status, nil)
+}
+
+func (r *recordingTracker) OnLogStatus(ctx context.Context, stationKey, status string, requestId *int) {
+	r.transfer(ctx, "log", stationKey, status, requestId)
+}
+
+// transfer records a status of a transfer, and whether the status store has it.
+func (r *recordingTracker) transfer(ctx context.Context, what, stationKey, status string, requestId *int) {
+	call := fmt.Sprintf("%s %s %s", what, stationKey, status)
+	if requestId != nil {
+		call += fmt.Sprintf(" %d", *requestId)
+	}
+	r.calls = append(r.calls, call)
+	var stored string
+	switch what {
+	case "firmware":
+		if found, err := r.store.GetFirmwareUpdateStatus(ctx, stationKey); err == nil && found != nil {
+			stored = string(found.Status)
+		}
+	case "diagnostics":
+		if found, err := r.store.GetDiagnosticsStatus(ctx, stationKey); err == nil && found != nil {
+			stored = string(found.Status)
+		}
+	case "log":
+		if found, err := r.store.GetLogStatus(ctx, stationKey); err == nil && found != nil {
+			stored = string(found.Status)
+		}
+	}
+	r.stored = append(r.stored, stored == status)
+	if r.panics {
+		panic("tracker broke")
+	}
+}
+
 var _ handlers.CommandTracker = (*recordingTracker)(nil)
+
+// The four status notifications of the transfers tell the tracker, once the status is
+// stored, and answer the same when the tracker panics.
+func TestTransferStatusNotificationsTellTheTracker(t *testing.T) {
+	requestId := 7
+	for name, panics := range map[string]bool{"tracker": false, "tracker that panics": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			clk := clockAt(t, "2026-11-27T10:00:00Z")
+			engine := inmemory.NewStore(clk)
+			tracker := &recordingTracker{store: engine, panics: panics}
+
+			_, err := handlers.FirmwareStatusNotificationHandler{FirmwareStore: engine, CommandTracker: tracker}.HandleCall(ctx, "cs001",
+				&types.FirmwareStatusNotificationJson{Status: types.FirmwareStatusNotificationJsonStatusDownloading})
+			require.NoError(t, err)
+			_, err = handlers.SignedFirmwareStatusNotificationHandler{FirmwareStore: engine, CommandTracker: tracker}.HandleCall(ctx, "cs001",
+				&types.SignedFirmwareStatusNotificationJson{Status: types.SignedFirmwareStatusNotificationJsonStatusInstalled, RequestId: &requestId})
+			require.NoError(t, err)
+			_, err = handlers.DiagnosticsStatusNotificationHandler{FirmwareStore: engine, CommandTracker: tracker}.HandleCall(ctx, "cs001",
+				&types.DiagnosticsStatusNotificationJson{Status: types.DiagnosticsStatusNotificationJsonStatusUploaded})
+			require.NoError(t, err)
+			resp, err := handlers.LogStatusNotificationHandler{Clock: clk, FirmwareStore: engine, EventStore: engine, CommandTracker: tracker}.HandleCall(ctx, "cs001",
+				&types.LogStatusNotificationJson{Status: types.UploadLogStatusEnumTypeUploadFailure, RequestId: &requestId})
+			require.NoError(t, err)
+			assert.Equal(t, &types.LogStatusNotificationResponseJson{}, resp)
+
+			assert.Equal(t, []string{
+				"firmware cs001 Downloading",
+				"firmware cs001 Installed 7",
+				"diagnostics cs001 Uploaded",
+				"log cs001 UploadFailure 7",
+			}, tracker.calls)
+			assert.Equal(t, []bool{true, true, true, true}, tracker.stored, "once the status is stored")
+		})
+	}
+
+	t.Run("a SignedFirmwareStatusNotification without requestId is of no command", func(t *testing.T) {
+		engine := inmemory.NewStore(clockAt(t, "2026-11-27T10:00:00Z"))
+		tracker := &recordingTracker{store: engine}
+		_, err := handlers.SignedFirmwareStatusNotificationHandler{FirmwareStore: engine, CommandTracker: tracker}.HandleCall(context.Background(), "cs001",
+			&types.SignedFirmwareStatusNotificationJson{Status: types.SignedFirmwareStatusNotificationJsonStatusIdle})
+		require.NoError(t, err)
+		assert.Empty(t, tracker.calls)
+	})
+}
 
 func TestStartTransactionTellsTheTrackerAboutAnAcceptedTransaction(t *testing.T) {
 	handler, engine := newStartTransactionHandler(t)
@@ -215,24 +300,29 @@ func TestTheHandlersWorkWithoutATracker(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The router gives the tracker to the three handlers that tell it.
+// The router gives the tracker to the handlers that tell it.
 func TestNewRouterGivesTheTrackerToTheHandlers(t *testing.T) {
 	engine := inmemory.NewStore(clockAt(t, "2026-11-27T10:00:00Z"))
 	tracker := &recordingTracker{store: engine}
 	router := newRouterWithTracker(t, engine, tracker)
 
-	for action, handler := range map[string]any{
-		"StartTransaction":   router.CallRoutes["StartTransaction"].Handler,
-		"StopTransaction":    router.CallRoutes["StopTransaction"].Handler,
-		"StatusNotification": router.CallRoutes["StatusNotification"].Handler,
-	} {
+	for _, action := range []string{"StartTransaction", "StopTransaction", "StatusNotification", "FirmwareStatusNotification",
+		"SignedFirmwareStatusNotification", "DiagnosticsStatusNotification", "LogStatusNotification"} {
 		var got handlers.CommandTracker
-		switch h := handler.(type) {
+		switch h := router.CallRoutes[action].Handler.(type) {
 		case handlers.StartTransactionHandler:
 			got = h.CommandTracker
 		case handlers.StopTransactionHandler:
 			got = h.CommandTracker
 		case handlers.StatusNotificationHandler:
+			got = h.CommandTracker
+		case handlers.FirmwareStatusNotificationHandler:
+			got = h.CommandTracker
+		case handlers.SignedFirmwareStatusNotificationHandler:
+			got = h.CommandTracker
+		case handlers.DiagnosticsStatusNotificationHandler:
+			got = h.CommandTracker
+		case handlers.LogStatusNotificationHandler:
 			got = h.CommandTracker
 		}
 		assert.Same(t, tracker, got, action)

@@ -126,6 +126,12 @@ Configuration is defined in TOML.
 | files         | download_mode               | string | How the URL of an HTTPS download is made: "presigned" (the default; a URL that the object store signed, so the download goes to the object store) or "endpoint" (a URL of the manager with a token, so the download goes through the manager). The "memory" backend always uses the endpoint |
 | files         | operator_upload_mode        | string | How an operator uploads a firmware image: "presigned" (the default; a `PUT` to a URL that the object store signed) or "endpoint" (to the manager). The "memory" backend always uses the endpoint |
 | files         | operator_url_ttl            | string | How long the upload URL of an operator is valid, e.g. `"15m"` (the default). Positive, 168 hours at most, and not longer than `retention.pending` |
+| files         | firmware_url_ttl            | string | How long the URL (or FTP credential) of a firmware image that a command hands to a charge station works after the retrieve date of the command, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours. See [the commands that move files](#the-file-store) |
+| files         | upload_url_ttl              | string | How long the upload URL (or FTP credential) that a `GetDiagnostics` or `GetLog` hands to a charge station works, plus its retries, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours |
+| files.default_upload_protocol | GetDiagnostics | string | How a charge station uploads its diagnostics when the request names no protocol: `"https"`, `"ftp"` or `"ftps"`. Default `""`: `"ftp"` with `[files.ftp] enabled`, else `"https"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled`: the manager does not start otherwise |
+| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`). Default `"https"` |
+| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol: `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
+| files.default_download_protocol | SignedUpdateFirmware | string | The same for `SignedUpdateFirmware`. Default `"https"` |
 | files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
 | files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
 | files.retention | diagnostics               | string | How long a diagnostics file is kept after its upload, e.g. `"720h"` (the default, 30 days). `"0s"` keeps the files until they are deleted through the manager |
@@ -1544,6 +1550,33 @@ there and was checked. The manager reads the content, counts it and computes its
 SHA-256: content that is empty, larger than `max_upload_bytes`, or not what was
 announced fails the upload, and what arrived is deleted. A file takes one upload; one
 that failed takes no second, and a new upload is announced instead.
+
+**The commands that move files.** An OCPP 1.6 charge station downloads a firmware
+image of the file store (`UpdateFirmware`, `SignedUpdateFirmware`), and uploads its
+diagnostics and logs into it (`GetDiagnostics`, `GetLog`), when a command names the file
+store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
+for a firmware image, `cpms-upload://new[?protocol=…]` for an upload (see the operations
+of the [API spec](../api/api-spec.yaml): `fileId` of `updateChargeStationFirmware`, a
+request of `requestChargeStationDiagnostics` or `requestChargeStationLogs` without a
+location). When the command is queued, the firmware image must be available and usable
+by the org of the charge station (its own, or inherited from an org above it), an upload
+gets a pending file of the org of the charge station, and the stored command keeps the
+reference (`cpms-upload://{fileId}`) with the file in its progress (`progress.fileId`).
+The URL, or the FTP URL with a fresh credential, is made each time the command is sent;
+it is not stored, not in the message log (which shows `***` for the location),
+and not in the events. A firmware image that is no longer usable when the command is
+sent fails the command (`PayloadResolution`). A firmware URL works for
+`firmware_url_ttl` after the retrieve date, an upload URL for `upload_url_ttl` plus the
+retries of the command; both are cut at 168 hours. The status notifications of the
+charge station become the progress of its command (`FirmwareStatusNotification`,
+`SignedFirmwareStatusNotification`, `DiagnosticsStatusNotification`,
+`LogStatusNotification`), and the arrival of the upload makes it `Uploaded`. An upload
+that the charge station reports failed, or reports done when nothing arrived
+(`progress.fileMissing`), fails its file. The status of a tenant is never looked at: the
+charge stations of a suspended or cancelled tenant get these commands as all others; the
+files of an org that is being purged are not used. Without `[files]` a command that names
+the file store is refused (`400 files_disabled`); while the file service waits for a
+secret it is refused with `503` and nothing is queued.
 
 **Retention.** The job `files-retention` runs every hour. It deletes the content of
 the files whose `retention` is over (counted from the upload) and of the files that

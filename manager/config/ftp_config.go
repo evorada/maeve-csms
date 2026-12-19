@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"golang.org/x/exp/slog"
+	"k8s.io/utils/clock"
 
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/files/ftp"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
@@ -257,7 +259,14 @@ func ConfigureFTP(ctx context.Context, cfg *BaseConfig) (*FTP, error) {
 		return nil, err
 	}
 	result := &FTP{Storage: engine, Vault: vault, Server: settings, HealthAddr: cfg.Files.FTP.HealthAddr}
-	result.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, engine, vault)
+	// an upload that a command asked for completes the command here too: the progress
+	// and its event go to the store and its outbox, which the manager relays
+	var uploads files.UploadListener
+	if cfg.Storage.Type != "firestore" {
+		uploads = &commands.Tracker{Store: engine, Tx: engine, Clock: clock.RealClock{},
+			Events: getEventEmitter(&cfg.Events, cfg.Storage.Type, engine, nil)}
+	}
+	result.Files, err = getFilesService(ctx, &cfg.Files, tenantData.exportRetention, cfg.Storage.Type, engine, vault, uploads)
 	if err != nil {
 		result.Close()
 		return nil, err

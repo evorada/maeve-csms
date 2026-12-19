@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -89,6 +90,16 @@ type Service struct {
 	Tenants store.TenantStore
 	Clock   clock.PassiveClock
 	Config  Config
+	// Uploads, when set, is told about each file that a charge station uploaded for a
+	// command.
+	Uploads UploadListener
+}
+
+// UploadListener is told about the files that the charge stations upload for commands.
+type UploadListener interface {
+	// OnStationUpload is told that the file that the command asked for is available. It
+	// must not fail the upload: it logs its own errors.
+	OnStationUpload(ctx context.Context, commandId, fileId string)
 }
 
 // NewService returns the file service. A configuration that Config.Validate refuses is an
@@ -486,7 +497,8 @@ func (s *Service) CreateStationUpload(ctx context.Context, orgId, stationKey str
 // carries a new credential for this file and its command. An FTP credential that was
 // handed out for them before is revoked either way, so that of the FTP URLs the last one
 // is the only one that works. (A token cannot be taken back; it ends with its lifetime,
-// and a file takes one upload whichever URL brings it.)
+// and a file takes one upload whichever URL brings it.) The pending file is kept at least
+// as long as the URL is valid.
 //
 // The URL holds a secret (the token, the password): the caller gives it to the charge
 // station and does not log it. A file that does not wait for an upload of a charge
@@ -512,6 +524,11 @@ func (s *Service) StationUploadURL(ctx context.Context, f *store.FileRecord, pro
 		return "", fmt.Errorf("station upload URL for file %s: %w", current.Id, ErrUploadNotAccepted)
 	}
 	current.UploadProtocol = &protocol
+	expires := s.now().Add(ttl)
+	// the retention must not delete the file while the URL can still bring its content
+	if current.ExpiresAt == nil || current.ExpiresAt.Before(expires) {
+		current.ExpiresAt = &expires
+	}
 	if err := s.Store.UpdateFile(ctx, current); err != nil {
 		if errors.Is(err, store.ErrInvalidState) {
 			return "", fmt.Errorf("station upload URL for file %s: %w", current.Id, ErrUploadNotAccepted)
@@ -520,7 +537,6 @@ func (s *Service) StationUploadURL(ctx context.Context, f *store.FileRecord, pro
 	}
 	*f = *current
 
-	expires := s.now().Add(ttl)
 	if protocol == store.TransferProtocolHTTPS {
 		// an FTP credential that was handed out for the upload before is of no use now
 		if _, err := s.Store.RevokeFileCredentials(ctx, current.Id, store.FileCredentialUpload, current.CommandId); err != nil {
@@ -741,7 +757,25 @@ func (s *Service) ReceiveUpload(ctx context.Context, fileId string, r io.Reader,
 	if err != nil {
 		return nil, fmt.Errorf("receive upload: %w", err)
 	}
+	s.tellUpload(ctx, available)
 	return available, nil
+}
+
+// tellUpload tells Uploads about a file that a charge station uploaded for a command, also
+// when the upload itself is over: the file is there either way.
+func (s *Service) tellUpload(ctx context.Context, f *store.FileRecord) {
+	if s.Uploads == nil || f.CommandId == nil || f.StationKey == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("telling the command about an upload of a charge station panicked", "fileId", f.Id,
+				"commandId", *f.CommandId, "panic", r)
+		}
+	}()
+	s.Uploads.OnStationUpload(ctx, *f.CommandId, f.Id)
 }
 
 // ManagedFile describes a file that the manager makes itself.

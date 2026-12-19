@@ -230,6 +230,8 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/OperationResponse'
     ChargeStationTrigger:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargeStationTrigger'
+    TransferProtocol:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TransferProtocol'
     FirmwareUpdateRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/FirmwareUpdateRequest'
     FirmwareStatus:

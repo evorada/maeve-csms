@@ -255,6 +255,16 @@ func TestParseConfig(t *testing.T) {
 			OperatorUploadMode: "endpoint",
 			OperatorURLTTL:     "10m",
 			Retention:          config.FilesRetentionConfig{Diagnostics: "168h", Log: "336h", Firmware: "8760h", Pending: "24h"},
+			FirmwareURLTTL:     "48h",
+			UploadURLTTL:       "12h",
+			DefaultUploadProtocol: config.FilesUploadProtocolConfig{
+				GetDiagnostics: "ftps",
+				GetLog:         "ftp",
+			},
+			DefaultDownloadProtocol: config.FilesDownloadProtocolConfig{
+				UpdateFirmware:       "ftp",
+				SignedUpdateFirmware: "https",
+			},
 			S3: config.FilesS3Config{
 				Endpoint:        "minio.minio.svc:9000",
 				UseSSL:          false,

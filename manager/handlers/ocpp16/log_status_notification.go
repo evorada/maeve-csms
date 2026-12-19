@@ -22,6 +22,9 @@ type LogStatusNotificationHandler struct {
 	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
 	// extension: only such a charge station sends this message.
 	Stations store.ChargeStationAuthStore
+	// CommandTracker (may be nil) records the status on the GetLog command with the
+	// requestId
+	CommandTracker CommandTracker
 }
 
 // logStatusEventData is the event data of a log status event
@@ -77,5 +80,8 @@ func (h LogStatusNotificationHandler) HandleCall(ctx context.Context, chargeStat
 		return nil, fmt.Errorf("storing log status event: %w", err)
 	}
 
+	trackCommand(ctx, h.CommandTracker, chargeStationId, "LogStatusNotification", func(t CommandTracker) {
+		t.OnLogStatus(ctx, chargeStationId, string(req.Status), req.RequestId)
+	})
 	return &ocpp16.LogStatusNotificationResponseJson{}, nil
 }

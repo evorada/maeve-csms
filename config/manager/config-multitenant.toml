@@ -104,10 +104,27 @@ migrations_path = "file:///migrations"
 # public_base_url = "https://files.example.com"
 # http_addr = ":9413"
 # signing_key = "file:/vault/secrets/maeve-files-signing-key"
+# firmware_url_ttl = "24h"
+# upload_url_ttl = "24h"
 #
 # [files.retention]
 # diagnostics = "720h"
 # log = "720h"
+#
+# The commands that move a file of the file store (UpdateFirmware with a fileId,
+# GetDiagnostics and GetLog without a location) hand the charge station a URL that is
+# made when the command is sent: it works for firmware_url_ttl ([files]) after the
+# retrieve date, for upload_url_ttl ([files]) plus the retries of an upload. The protocol
+# is the one of the request, else the default of the action below ("ftp" and "ftps" need
+# [files.ftp]; without a default GetDiagnostics takes "ftp" when [files.ftp] is on).
+#
+# [files.default_upload_protocol]
+# GetDiagnostics = "https"
+# GetLog = "https"
+#
+# [files.default_download_protocol]
+# UpdateFirmware = "https"
+# SignedUpdateFirmware = "https"
 #
 # [files.s3]
 # endpoint = "minio.minio.svc:9000"

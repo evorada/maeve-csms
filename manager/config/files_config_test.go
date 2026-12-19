@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/pki/pkitest"
@@ -114,6 +115,16 @@ func TestFilesDefaults(t *testing.T) {
 		OperatorUploadMode: "presigned",
 		OperatorURLTTL:     "15m",
 		Retention:          config.FilesRetentionConfig{Diagnostics: "720h", Log: "720h", Firmware: "0s", Pending: "48h"},
+		FirmwareURLTTL:     "24h",
+		UploadURLTTL:       "24h",
+		DefaultUploadProtocol: config.FilesUploadProtocolConfig{
+			GetDiagnostics: "",
+			GetLog:         "https",
+		},
+		DefaultDownloadProtocol: config.FilesDownloadProtocolConfig{
+			UpdateFirmware:       "https",
+			SignedUpdateFirmware: "https",
+		},
 		S3: config.FilesS3Config{
 			Endpoint:        "",
 			UseSSL:          true,
@@ -203,7 +214,23 @@ func TestConfigureFilesWithTheMemoryBackend(t *testing.T) {
 		OperatorURLTTL:        15 * time.Minute,
 		Retention:             files.Retention{Diagnostics: 720 * time.Hour, Log: 720 * time.Hour, Firmware: 0, Export: 720 * time.Hour, Pending: 48 * time.Hour},
 		FTPPublicHostName:     "",
+		FirmwareURLTTL:        24 * time.Hour,
+		UploadURLTTL:          24 * time.Hour,
+		UploadProtocols:       map[string]store.TransferProtocol{"GetLog": store.TransferProtocolHTTPS},
+		DownloadProtocols: map[string]store.TransferProtocol{
+			"UpdateFirmware": store.TransferProtocolHTTPS, "SignedUpdateFirmware": store.TransferProtocolHTTPS,
+		},
 	}, service.Config)
+
+	t.Run("the commands that move a file take their references", func(t *testing.T) {
+		require.Len(t, settings.Commands.Preprocessors, 1)
+		hooks, ok := settings.Commands.Preprocessors[0].(*files.CommandHooks)
+		require.True(t, ok)
+		assert.Same(t, settings.Files, hooks.Files)
+		assert.Equal(t, []commands.PayloadResolver{hooks}, settings.CommandDispatcher.Resolvers)
+		assert.Same(t, hooks, settings.CommandTracker.Files)
+		assert.Same(t, settings.CommandTracker, service.Uploads, "an upload completes its command")
+	})
 
 	job := service.Job()
 	assert.Equal(t, "files-retention", job.Name)
@@ -246,30 +273,35 @@ func TestConfigureFilesNamesTheKeyOfWhatItRefuses(t *testing.T) {
 		lines []string
 		want  []string
 	}{
-		"a backend that is none":           {[]string{`backend = "tape"`}, []string{`files.backend must be "s3" or "memory"`, `"tape"`}},
-		"no public base URL":               {[]string{`public_base_url = ""`}, []string{"files.public_base_url is required"}},
-		"a public base URL without scheme": {[]string{`public_base_url = "files.example.com"`}, []string{"files.public_base_url must be an http or https URL"}},
-		"a public base URL with a slash":   {[]string{`public_base_url = "https://files.example.com/"`}, []string{"files.public_base_url must not end with a slash"}},
-		"a public base URL with a user":    {[]string{`public_base_url = "https://u:p@files.example.com"`}, []string{"files.public_base_url must not hold credentials"}},
-		"an address without a port":        {[]string{`http_addr = "localhost"`}, []string{"files.http_addr must be empty or a host and a port"}},
-		"a port that is no number":         {[]string{`http_addr = ":files"`}, []string{"files.http_addr must be empty or a host and a port", `"files"`}},
-		"a port above 65535":               {[]string{`http_addr = ":70000"`}, []string{"files.http_addr must be empty or a host and a port", `"70000"`}},
-		"a download mode that is none":     {[]string{`download_mode = "direct"`}, []string{`files.download_mode must be "presigned" or "endpoint"`}},
-		"an upload mode that is none":      {[]string{`operator_upload_mode = ""`}, []string{`files.operator_upload_mode must be "presigned" or "endpoint"`}},
-		"a lifetime that is no duration":   {[]string{`operator_url_ttl = "soon"`}, []string{"files.operator_url_ttl"}},
-		"no lifetime":                      {[]string{`operator_url_ttl = "0s"`}, []string{"files.operator_url_ttl must be positive"}},
-		"a lifetime of more than a week":   {[]string{`operator_url_ttl = "200h"`, `[files.retention]`, `pending = "300h"`}, []string{"files.operator_url_ttl must be 168h0m0s at most"}},
-		"a URL that outlives its file":     {[]string{`operator_url_ttl = "2h"`, `[files.retention]`, `pending = "1h"`}, []string{"files.operator_url_ttl (2h) must not be longer than files.retention.pending (1h)"}},
-		"no firmware limit":                {[]string{`[files.max_upload_bytes]`, `firmware = 0`}, []string{"files.max_upload_bytes.firmware must be between 1 and"}},
-		"a negative station limit":         {[]string{`[files.max_upload_bytes]`, `station = -5`}, []string{"files.max_upload_bytes.station must be between 1 and", "-5"}},
-		"a limit above what an object has": {[]string{`[files.max_upload_bytes]`, `firmware = 83886080001`}, []string{"files.max_upload_bytes.firmware must be between 1 and 83886080000"}},
-		"a retention that is no duration":  {[]string{`[files.retention]`, `diagnostics = "a month"`}, []string{"files.retention.diagnostics"}},
-		"a negative retention":             {[]string{`[files.retention]`, `log = "-1h"`}, []string{"files.retention.log must be positive"}},
-		"a negative firmware retention":    {[]string{`[files.retention]`, `firmware = "-1h"`}, []string{"files.retention.firmware must be positive"}},
-		"pending files kept for ever":      {[]string{`[files.retention]`, `pending = "0s"`}, []string{"files.retention.pending must be positive"}},
-		"a key prefix without a slash":     {[]string{`[files.s3]`, `key_prefix = "prod"`}, []string{"files.s3.key_prefix must be empty or path segments", `"prod"`}},
-		"a key prefix that climbs":         {[]string{`[files.s3]`, `key_prefix = "../other/"`}, []string{"files.s3.key_prefix"}},
-		"a key prefix from the root":       {[]string{`[files.s3]`, `key_prefix = "/prod/"`}, []string{"files.s3.key_prefix"}},
+		"a backend that is none":            {[]string{`backend = "tape"`}, []string{`files.backend must be "s3" or "memory"`, `"tape"`}},
+		"no public base URL":                {[]string{`public_base_url = ""`}, []string{"files.public_base_url is required"}},
+		"a public base URL without scheme":  {[]string{`public_base_url = "files.example.com"`}, []string{"files.public_base_url must be an http or https URL"}},
+		"a public base URL with a slash":    {[]string{`public_base_url = "https://files.example.com/"`}, []string{"files.public_base_url must not end with a slash"}},
+		"a public base URL with a user":     {[]string{`public_base_url = "https://u:p@files.example.com"`}, []string{"files.public_base_url must not hold credentials"}},
+		"an address without a port":         {[]string{`http_addr = "localhost"`}, []string{"files.http_addr must be empty or a host and a port"}},
+		"a port that is no number":          {[]string{`http_addr = ":files"`}, []string{"files.http_addr must be empty or a host and a port", `"files"`}},
+		"a port above 65535":                {[]string{`http_addr = ":70000"`}, []string{"files.http_addr must be empty or a host and a port", `"70000"`}},
+		"a download mode that is none":      {[]string{`download_mode = "direct"`}, []string{`files.download_mode must be "presigned" or "endpoint"`}},
+		"an upload mode that is none":       {[]string{`operator_upload_mode = ""`}, []string{`files.operator_upload_mode must be "presigned" or "endpoint"`}},
+		"a lifetime that is no duration":    {[]string{`operator_url_ttl = "soon"`}, []string{"files.operator_url_ttl"}},
+		"no lifetime":                       {[]string{`operator_url_ttl = "0s"`}, []string{"files.operator_url_ttl must be positive"}},
+		"a lifetime of more than a week":    {[]string{`operator_url_ttl = "200h"`, `[files.retention]`, `pending = "300h"`}, []string{"files.operator_url_ttl must be 168h0m0s at most"}},
+		"a URL that outlives its file":      {[]string{`operator_url_ttl = "2h"`, `[files.retention]`, `pending = "1h"`}, []string{"files.operator_url_ttl (2h) must not be longer than files.retention.pending (1h)"}},
+		"no firmware limit":                 {[]string{`[files.max_upload_bytes]`, `firmware = 0`}, []string{"files.max_upload_bytes.firmware must be between 1 and"}},
+		"a negative station limit":          {[]string{`[files.max_upload_bytes]`, `station = -5`}, []string{"files.max_upload_bytes.station must be between 1 and", "-5"}},
+		"a limit above what an object has":  {[]string{`[files.max_upload_bytes]`, `firmware = 83886080001`}, []string{"files.max_upload_bytes.firmware must be between 1 and 83886080000"}},
+		"a retention that is no duration":   {[]string{`[files.retention]`, `diagnostics = "a month"`}, []string{"files.retention.diagnostics"}},
+		"a negative retention":              {[]string{`[files.retention]`, `log = "-1h"`}, []string{"files.retention.log must be positive"}},
+		"a negative firmware retention":     {[]string{`[files.retention]`, `firmware = "-1h"`}, []string{"files.retention.firmware must be positive"}},
+		"pending files kept for ever":       {[]string{`[files.retention]`, `pending = "0s"`}, []string{"files.retention.pending must be positive"}},
+		"a key prefix without a slash":      {[]string{`[files.s3]`, `key_prefix = "prod"`}, []string{"files.s3.key_prefix must be empty or path segments", `"prod"`}},
+		"a key prefix that climbs":          {[]string{`[files.s3]`, `key_prefix = "../other/"`}, []string{"files.s3.key_prefix"}},
+		"a key prefix from the root":        {[]string{`[files.s3]`, `key_prefix = "/prod/"`}, []string{"files.s3.key_prefix"}},
+		"no firmware URL lifetime":          {[]string{`firmware_url_ttl = "0s"`}, []string{"files.firmware_url_ttl must be positive"}},
+		"an upload URL of more than a week": {[]string{`upload_url_ttl = "169h"`}, []string{"files.upload_url_ttl must be 168h0m0s at most"}},
+		"an upload protocol that is none":   {[]string{`[files.default_upload_protocol]`, `GetLog = "scp"`}, []string{`files.default_upload_protocol.GetLog must be "https", "ftp" or "ftps"`, `"scp"`}},
+		"FTP downloads without FTP":         {[]string{`[files.default_download_protocol]`, `UpdateFirmware = "ftp"`}, []string{"files.default_download_protocol.UpdateFirmware", "files.ftp.enabled"}},
+		"FTPS uploads without FTP":          {[]string{`[files.default_upload_protocol]`, `GetDiagnostics = "ftps"`}, []string{"files.default_upload_protocol.GetDiagnostics", "files.ftp.enabled"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			settings, err := config.Configure(context.TODO(), newFilesConfig(t, memoryFiles(t, tc.lines...)))

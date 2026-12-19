@@ -250,6 +250,14 @@ var DefaultConfig = BaseConfig{
 			Firmware:    "0s",
 			Pending:     "48h",
 		},
+		FirmwareURLTTL: "24h",
+		UploadURLTTL:   "24h",
+		// GetDiagnostics: ftp when the FTP ingress is on, https otherwise
+		DefaultUploadProtocol: FilesUploadProtocolConfig{GetLog: string(store.TransferProtocolHTTPS)},
+		DefaultDownloadProtocol: FilesDownloadProtocolConfig{
+			UpdateFirmware:       string(store.TransferProtocolHTTPS),
+			SignedUpdateFirmware: string(store.TransferProtocolHTTPS),
+		},
 		S3: FilesS3Config{ // #nosec G101 -- the names of files, not credentials
 			UseSSL:          true,
 			PublicUseSSL:    true,

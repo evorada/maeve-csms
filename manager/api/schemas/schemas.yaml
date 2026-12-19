@@ -158,17 +158,42 @@ components:
           description: Optional connector ID. Required for some message types (StatusNotification,
             MeterValues)
           minimum: 0
+    TransferProtocol:
+      type: string
+      enum:
+      - https
+      - ftp
+      - ftps
+      description: |
+        How a charge station reaches a file of the file store: `https` (the file endpoints
+        of the manager, or a URL of the object store), `ftp` or `ftps` (the FTP ingress,
+        which `[files.ftp]` must turn on).
     FirmwareUpdateRequest:
       type: object
-      description: Request to update charge station firmware
-      required:
-      - location
+      description: |
+        Request to update charge station firmware: from a URL (`location`) or from a
+        firmware image of the file store (`fileId`), exactly one of the two.
+        `downloadProtocol`, only with `fileId`, says how the charge station downloads the
+        image; without it the manager takes its default for the action
+        (`[files.default_download_protocol]`, `https` unless configured otherwise).
       properties:
         location:
           type: string
           format: uri
           description: URI where the firmware can be downloaded (HTTP/HTTPS/FTP)
           maxLength: 512
+        fileId:
+          type: string
+          format: uuid
+          x-go-type: string
+          description: |
+            A firmware image of the file store, available, of the org of the charge
+            station or of an org above it. The charge station gets a URL of its own for it
+            when the command is sent (OCPP 1.6 charge stations only). Its metadata
+            `signature` and `signingCertificate`, when it has them, are taken for the fields
+            of the same name that the request leaves out.
+        downloadProtocol:
+          $ref: '#/components/schemas/TransferProtocol'
         retrieveDate:
           type: string
           format: date-time
@@ -231,15 +256,22 @@ components:
           description: Version being downloaded/installed (if update in progress)
     DiagnosticsRequest:
       type: object
-      description: Request to upload diagnostics from charge station
-      required:
-      - location
+      description: |
+        Request to upload diagnostics from charge station: to a URL (`location`), or,
+        without one, into the file store (OCPP 1.6 charge stations only), where the file
+        that the command creates (`progress.fileId` of the command) can be downloaded once
+        it arrived. `uploadProtocol`, only without `location`, says how the charge station
+        uploads; without it the manager takes its default for GetDiagnostics
+        (`[files.default_upload_protocol]`: `ftp` when the FTP ingress is on, `https`
+        otherwise, unless configured otherwise).
       properties:
         location:
           type: string
           format: uri
           description: URI where diagnostics should be uploaded
           maxLength: 512
+        uploadProtocol:
+          $ref: '#/components/schemas/TransferProtocol'
         startTime:
           type: string
           format: date-time
@@ -280,10 +312,16 @@ components:
           description: Name of the diagnostics file being uploaded
     LogRequest:
       type: object
-      description: Request to upload logs from charge station (GetLog of the OCPP 1.6 security extension and of OCPP 2.0.1)
+      description: |
+        Request to upload logs from charge station (GetLog of the OCPP 1.6 security
+        extension and of OCPP 2.0.1): to a URL (`log.remoteLocation`), or, without one,
+        into the file store (OCPP 1.6 charge stations only), where the file that the
+        command creates (`progress.fileId` of the command) can be downloaded once it
+        arrived. `uploadProtocol`, only without `log.remoteLocation`, says how the charge
+        station uploads; without it the manager takes its default for GetLog
+        (`[files.default_upload_protocol]`, `https` unless configured otherwise).
       required:
       - logType
-      - requestId
       - log
       properties:
         logType:
@@ -294,16 +332,16 @@ components:
           description: Type of log to retrieve
         requestId:
           type: integer
-          description: Unique request ID to track this log request
+          description: Unique request ID to track this log request; a random one when not given
+        uploadProtocol:
+          $ref: '#/components/schemas/TransferProtocol'
         log:
           type: object
-          required:
-          - remoteLocation
           properties:
             remoteLocation:
               type: string
               format: uri
-              description: URI where logs should be uploaded
+              description: URI where logs should be uploaded; left out for an upload into the file store
               maxLength: 512
             oldestTimestamp:
               type: string

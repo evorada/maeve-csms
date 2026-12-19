@@ -18,6 +18,10 @@ const (
 	ProgressAwaitingStatus      ProgressState = "awaiting_status" // ChangeAvailability Accepted
 	ProgressApplied             ProgressState = "applied"
 	ProgressNotApplied          ProgressState = "not_applied"
+	// ProgressQueued is the state of a command that moves a stored file until its
+	// station reports on the transfer; the states after it are the statuses that the
+	// station reports (FirmwareStatusNotification and the like), as OCPP names them.
+	ProgressQueued ProgressState = "queued"
 )
 
 // Progress is what the station did after it accepted a command, as stored in the
@@ -31,4 +35,11 @@ type Progress struct {
 	ConnectorId       *int       `json:"connectorId,omitempty"`
 	ConnectorStatus   string     `json:"connectorStatus,omitempty"`
 	StopReason        string     `json:"stopReason,omitempty"`
+	// FileId is the stored file that the command moves, and Protocol how it travels.
+	FileId   string `json:"fileId,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	// FileMissing says that the station reported an upload that did not arrive.
+	FileMissing bool `json:"fileMissing,omitempty"`
+	// Source is "upload" when the arrival of the upload, not the station, set the state.
+	Source string `json:"source,omitempty"`
 }

@@ -36,11 +36,31 @@ type redactionKey struct {
 // in the decoded payload and reports whether it found one.
 //
 // Only secrets are replaced: the passwords of the charge stations (AuthorizationKey,
-// BasicAuthPassword), the passwords and keys of their network profiles, and the answer of
-// an ISO 15118 certificate installation, which carries the private key of the contract
-// certificate. Token identifiers are not secrets here: they are stored as they are and
-// masked when they are read.
+// BasicAuthPassword), the passwords and keys of their network profiles, the answer of an
+// ISO 15118 certificate installation, which carries the private key of the contract
+// certificate, and the URLs from which a station downloads its firmware and to which it
+// uploads its diagnostics and logs, which carry a token, a signature or an FTP password.
+// Token identifiers are not secrets here: they are stored as they are and masked when
+// they are read.
 var redactions = map[redactionKey]func(doc map[string]any) bool{
+	{transport.OcppVersion16, "UpdateFirmware", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "location")
+	},
+	{transport.OcppVersion16, "SignedUpdateFirmware", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "firmware", "location")
+	},
+	{transport.OcppVersion16, "GetDiagnostics", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "location")
+	},
+	{transport.OcppVersion16, "GetLog", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "log", "remoteLocation")
+	},
+	{transport.OcppVersion201, "UpdateFirmware", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "firmware", "location")
+	},
+	{transport.OcppVersion201, "GetLog", transport.MessageTypeCall}: func(doc map[string]any) bool {
+		return redactPath(doc, "log", "remoteLocation")
+	},
 	{transport.OcppVersion16, "ChangeConfiguration", transport.MessageTypeCall}: func(doc map[string]any) bool {
 		return isName(doc["key"], ocpp16AuthorizationKey) && redactField(doc, "value")
 	},
@@ -220,6 +240,15 @@ func redactField(object map[string]any, field string) bool {
 	}
 	object[field] = RedactedValue
 	return true
+}
+
+// redactPath replaces the value at the path of nested objects and reports whether there
+// is one.
+func redactPath(doc map[string]any, path ...string) bool {
+	for _, name := range path[:len(path)-1] {
+		doc, _ = doc[name].(map[string]any)
+	}
+	return doc != nil && redactField(doc, path[len(path)-1])
 }
 
 // isName reports whether a value is the name, in any case.

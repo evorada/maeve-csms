@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
@@ -45,6 +46,12 @@ const (
 	errorStationVersionUnknown = "station_version_unknown"
 	errorStationNotActive      = "station_not_active"
 	errorSessionRuleBlocked    = "session_rule_blocked"
+	// a command that moves a file of the file store
+	errorFilesDisabled             = "files_disabled"
+	errorFileNotUsable             = "file_not_usable"
+	errorProtocolUnavailable       = "protocol_unavailable"
+	errorInvalidFileReference      = "invalid_file_reference"
+	errorStationVersionUnsupported = "station_version_unsupported"
 )
 
 // errCommandsNotAvailable answers a command operation of a manager whose storage engine
@@ -109,6 +116,10 @@ func (s *Server) EnqueueCommand(w http.ResponseWriter, r *http.Request, csId str
 	req := new(CommandRequest)
 	if err := render.Bind(r, req); err != nil {
 		_ = render.Render(w, r, ErrInvalidRequest(err))
+		return
+	}
+	if s.files == nil && files.HasReference(req.Payload) {
+		renderFilesDisabled(w, r)
 		return
 	}
 
@@ -214,6 +225,17 @@ func renderEnqueueError(w http.ResponseWriter, r *http.Request, err error) {
 		_ = render.Render(w, r, ErrConflict(coded(errorStationVersionUnknown).Error()))
 	case errors.Is(err, commands.ErrStationNotActive):
 		_ = render.Render(w, r, ErrConflict(coded(errorStationNotActive).Error()))
+	case errors.Is(err, files.ErrNotReady):
+		slog.Warn("queueing a command while the file service is not ready", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", FileServiceRetryAfter)
+		_ = render.Render(w, r, errFileServiceNotReady)
+	case errors.Is(err, files.ErrFileNotUsable):
+		// which of the reasons it is, is not said
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New(errorFileNotUsable+": the file is not available, or not for this charge station")))
+	case errors.Is(err, files.ErrProtocolNotAvailable):
+		_ = render.Render(w, r, ErrInvalidRequest(coded(errorProtocolUnavailable)))
+	case errors.Is(err, files.ErrInvalidReference):
+		_ = render.Render(w, r, ErrInvalidRequest(coded(errorInvalidFileReference)))
 	default:
 		renderCommandStoreError(w, r, "queueing a command", err)
 	}

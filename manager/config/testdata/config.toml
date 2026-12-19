@@ -130,6 +130,16 @@ signing_key = "vault-kv://secret/manager/files#signing_key"
 download_mode = "endpoint"
 operator_upload_mode = "endpoint"
 operator_url_ttl = "10m"
+firmware_url_ttl = "48h"
+upload_url_ttl = "12h"
+
+[files.default_upload_protocol]
+GetDiagnostics = "ftps"
+GetLog = "ftp"
+
+[files.default_download_protocol]
+UpdateFirmware = "ftp"
+SignedUpdateFirmware = "https"
 
 [files.max_upload_bytes]
 firmware = 268435456
