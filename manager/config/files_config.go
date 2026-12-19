@@ -62,6 +62,9 @@ type FilesConfig struct {
 	Retention FilesRetentionConfig `mapstructure:"retention" toml:"retention"`
 	// S3 is the object store of the backend "s3".
 	S3 FilesS3Config `mapstructure:"s3" toml:"s3"`
+	// FTP is the FTP ingress (manager ftp), through which the charge stations that cannot
+	// use HTTPS upload and download files.
+	FTP FilesFTPConfig `mapstructure:"ftp" toml:"ftp"`
 }
 
 // FilesMaxUploadBytesConfig are the size limits of the files, in bytes.
@@ -194,6 +197,15 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 		return parsed, fmt.Errorf(`files.s3.key_prefix must be empty or path segments of letters, digits, ".", "_" and "-" that each end with a slash, e.g. "maeve/": %q`, cfg.S3.KeyPrefix)
 	}
 	parsed.KeyPrefix = cfg.S3.KeyPrefix
+
+	// the manager hands out FTP URLs only when there is an FTP ingress; off, nothing of
+	// [files.ftp] is read
+	if cfg.FTP.Enabled {
+		if _, err = parseFilesFTPConfig(&cfg.FTP); err != nil {
+			return parsed, err
+		}
+		parsed.FTPPublicHostName = cfg.FTP.PublicHostName
+	}
 	return parsed, nil
 }
 

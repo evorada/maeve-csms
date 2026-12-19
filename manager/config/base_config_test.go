@@ -267,6 +267,23 @@ func TestParseConfig(t *testing.T) {
 				AccessKeyID:     "env:FILES_S3_ACCESS_KEY_ID",
 				SecretAccessKey: "file:/run/secrets/files-s3-secret-access-key",
 			},
+			FTP: config.FilesFTPConfig{
+				Enabled:                  true,
+				ListenAddr:               ":2121",
+				PublicHostName:           "ftp.example.com",
+				PublicIP:                 "203.0.113.10",
+				PassivePortStart:         31000,
+				PassivePortEnd:           31019,
+				TLSMode:                  "required",
+				TLSCertFile:              "/etc/ftp-tls/tls.crt",
+				TLSKeyFile:               "/etc/ftp-tls/tls.key",
+				ImplicitTLSAddr:          ":990",
+				MaxClients:               50,
+				IdleTimeout:              "30s",
+				MaxSession:               "10m",
+				MaxFailedLoginsPerMinute: 5,
+				HealthAddr:               ":9500",
+			},
 		},
 		// the default stays and is not used with the MQTT transport
 		Nats: &config.NatsConfig{

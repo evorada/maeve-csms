@@ -116,6 +116,24 @@ migrations_path = "file:///migrations"
 # access_key_id = "file:/vault/secrets/maeve-files-s3-access-key-id"
 # secret_access_key = "file:/vault/secrets/maeve-files-s3-secret-access-key"
 #
+# Charge stations that can only use FTP or FTPS go to the FTP ingress, a process of its
+# own (manager ftp --config-file <this file>, one replica, the postgres storage) behind
+# a load balancer with port 21 and the passive ports. With [files.ftp] on, the manager
+# hands out ftp:// and ftps:// URLs that name public_host_name. See "The FTP ingress" in
+# docs/manager.md.
+#
+# [files.ftp]
+# enabled = true
+# public_host_name = "ftp.example.com"
+# public_ip = "203.0.113.10"
+# listen_addr = ":2121"
+# passive_port_start = 30000
+# passive_port_end = 30049
+# tls_mode = "optional"
+# tls_cert_file = "/tls/tls.crt"
+# tls_key_file = "/tls/tls.key"
+# health_addr = ":9414"
+#
 # Without an object store, for development only (the files are lost when the manager
 # stops):
 #

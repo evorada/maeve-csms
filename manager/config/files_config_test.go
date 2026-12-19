@@ -126,6 +126,23 @@ func TestFilesDefaults(t *testing.T) {
 			AccessKeyID:     "file:/vault/secrets/maeve-files-s3-access-key-id",
 			SecretAccessKey: "file:/vault/secrets/maeve-files-s3-secret-access-key",
 		},
+		FTP: config.FilesFTPConfig{
+			Enabled:                  false,
+			ListenAddr:               ":21",
+			PublicHostName:           "",
+			PublicIP:                 "",
+			PassivePortStart:         30000,
+			PassivePortEnd:           30049,
+			TLSMode:                  "optional",
+			TLSCertFile:              "/tls/tls.crt",
+			TLSKeyFile:               "/tls/tls.key",
+			ImplicitTLSAddr:          "",
+			MaxClients:               200,
+			IdleTimeout:              "60s",
+			MaxSession:               "15m",
+			MaxFailedLoginsPerMinute: 10,
+			HealthAddr:               ":9414",
+		},
 	}, cfg.Files)
 
 	t.Run("the file service is off: an existing deployment is as it was", func(t *testing.T) {

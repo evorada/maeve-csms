@@ -66,7 +66,8 @@ listener, for local development only. The local `docker-compose.yml` publishes t
 internal listener on `127.0.0.1:9412`, so with `enable_admin_ui = true` the admin pages
 are at `http://localhost:9412/adminui`. OCPI has its own listener (`[ocpi] addr`), and
 so have the file endpoints of the charge stations (`[files] http_addr`, port 9413 by
-default, see [the file endpoints](#the-file-endpoints)).
+default, see [the file endpoints](#the-file-endpoints)). The FTP server of the files is a
+process of its own (`manager ftp`, see [the FTP ingress](#the-ftp-ingress)).
 
 The structure of the manager source code is:
 ```
@@ -404,6 +405,62 @@ plain HTTP; the deployment puts an ingress in front of it that must:
 The listener is not authenticated and must not be the API listener or the internal
 listener: it serves nothing but these two routes. It answers `503` with `Retry-After`
 while the file service waits for a secret from Vault.
+
+### The FTP ingress
+
+Charge stations that can only use FTP or FTPS upload their diagnostics and logs, and
+download firmware, through `manager ftp`: an FTP server in the same image, started with
+other arguments. It is configured by `[files.ftp]` of the configuration file of the
+manager, and what it accepts is described with
+[the configuration](../manager/config/README.md#the-ftp-ingress). It is a workload of its
+own, not a listener of the manager pods, because a passive data connection must reach the
+process that holds its control connection: a Service that spreads connections over the
+manager replicas breaks FTP, and HTTP ingresses do not carry it. The deployment needs:
+
+* **One replica**, `strategy: Recreate`, the image of the manager, the arguments
+  `ftp --config-file /config/config.toml`, and the same configuration file. The same
+  secrets as the manager: the password of the database, the access key of the object
+  store and the signing key of the file endpoints (the file service is made with all of
+  `[files]`). `storage.type` must be `postgres`; `manager ftp` never runs migrations, so
+  the manager must have run them. Give the pod a `terminationGracePeriodSeconds` of 30 or
+  more: on `SIGTERM` it takes no new connection and waits 20 seconds for the transfers
+  that run.
+* **A LoadBalancer Service** with `externalTrafficPolicy: Local`, TCP port 21 to
+  `listen_addr` and every port of the passive range (`passive_port_start` to
+  `passive_port_end`, 30000 to 30049 by default, each to the same port on the pod: the
+  replies announce the port the pod listens on), and port 990 to `implicit_tls_addr`
+  when it is set. `Local` keeps the address of the charge station: the passive data
+  connections must come from the address of the control connection, and the failed
+  logins are counted per address. The image runs as a user that cannot open a port
+  below 1024: either set `listen_addr = ":2121"` (and `implicit_tls_addr = ":9990"`) and
+  map the ports 21 and 990 of the Service to them, or allow the pod those ports with the
+  sysctl `net.ipv4.ip_unprivileged_port_start`.
+* **The public name and address.** `public_host_name` (e.g. `ftp.example.com`) is the
+  DNS name of the address of the load balancer, and `public_ip` that address, which the
+  `PASV` replies announce (`EPSV` replies name only the port). Without `public_ip`,
+  `manager ftp` looks the name up when it starts and does not start when it has no IPv4
+  address.
+* **A certificate** for `public_host_name` (e.g. from cert-manager), whose secret is
+  mounted at `/tls` (`tls.crt` and `tls.key`, the defaults of `tls_cert_file` and
+  `tls_key_file`). A renewed certificate is picked up within a minute, without a
+  restart. Not needed with `tls_mode = "disabled"`.
+* **A network policy**: from anywhere to port 21, the passive range (and 990); to
+  `health_addr` (`:9414` by default) only from the kubelet and the monitoring; from the
+  pod to PostgreSQL, to the object store (`[files.s3] endpoint`), to Vault when a secret
+  or the login is there, and to DNS. Nothing else of the cluster needs to reach it.
+* **Probes**: a readiness probe on `GET /health` at `health_addr`, which answers `503`
+  while the file service is not ready (a secret of Vault is missing) or the database or
+  the bucket does not answer. A liveness probe should not use `/health`: the process
+  answers new connections with `421` while the file service is not ready and recovers by
+  itself. `/metrics` has the metrics `maeve_ftp_*` for Prometheus.
+
+Plain FTP is accepted with `tls_mode = "optional"` (the default): the credential and the
+file then travel in the clear, which the one-time credential limits to one transfer of
+one file. `ftps://` URLs are explicit FTPS on the port of the URL (21 by default); a
+charge station that takes `ftps://` as implicit FTPS on port 990 needs
+`implicit_tls_addr = ":990"`. Charge stations behind one NAT address share the count of
+failed logins (`max_failed_logins_per_minute`). More than one replica needs one public
+address and one host name per replica; that is not built.
 
 ## The object store of the legal archive
 

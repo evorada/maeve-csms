@@ -142,6 +142,21 @@ Configuration is defined in TOML.
 | files.s3      | key_prefix                  | string | What every object key starts with, e.g. `"prod/"`, for a bucket that is shared: path segments of letters, digits, `.`, `_` and `-`, each ended by a slash. Default `""`: none |
 | files.s3      | access_key_id               | string | A [secret reference](#the-file-store) to the id of the access key of the object store. Default `"file:/vault/secrets/maeve-files-s3-access-key-id"` |
 | files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
+| files.ftp     | enabled                     | bool   | Whether there is an FTP ingress (`manager ftp`), through which the charge stations that cannot use HTTPS upload and download files. Default `false`: the manager hands out no FTP URL and nothing else of the section is read. See [the FTP ingress](#the-ftp-ingress). The settings below are read by the manager (`public_host_name`) and by `manager ftp` (all) |
+| files.ftp     | listen_addr                 | string | The address of the control port: plain FTP and explicit FTPS (`AUTH TLS`). Default `":21"` |
+| files.ftp     | public_host_name            | string | The host that the FTP URLs name, with a port when it is not 21, e.g. `"ftp.example.com"`. No default: required with `enabled = true` |
+| files.ftp     | public_ip                   | string | The IPv4 address that a `PASV` reply announces: the address of the load balancer, e.g. `"203.0.113.10"`. Default `""`: `manager ftp` looks `public_host_name` up when it starts and does not start when it has no IPv4 address |
+| files.ftp     | passive_port_start          | int    | The first port of the passive data connections. Default `30000`. 1024 to 65535 |
+| files.ftp     | passive_port_end            | int    | The last port of the passive data connections. Default `30049`. 1024 to 65535, not below `passive_port_start` |
+| files.ftp     | tls_mode                    | string | "optional" (the default: plain FTP and explicit FTPS), "required" (explicit FTPS only: a plain login is answered with `421`) or "disabled" (plain FTP only) |
+| files.ftp     | tls_cert_file               | string | The PEM file of the certificate (chain) of FTPS. Default `"/tls/tls.crt"`. Read again when it changes, at most once a minute. Required unless `tls_mode = "disabled"` |
+| files.ftp     | tls_key_file                | string | The PEM file of its key. Default `"/tls/tls.key"` |
+| files.ftp     | implicit_tls_addr           | string | The address of a control port of implicit FTPS, e.g. `":990"`. Default `""`: none. Not with `tls_mode = "disabled"` |
+| files.ftp     | max_clients                 | int    | The most control connections at the same time. Default `200`; one more is answered with `421` |
+| files.ftp     | idle_timeout                | string | How long a control connection may wait without a command, e.g. `"60s"` (the default). 1s at least |
+| files.ftp     | max_session                 | string | How long a control connection may be open, e.g. `"15m"` (the default). Positive |
+| files.ftp     | max_failed_logins_per_minute | int   | How many logins from one IP address may fail in a minute; after them every login from that address is refused until the minute is over. Default `10` |
+| files.ftp     | health_addr                 | string | The address of the HTTP listener of `manager ftp` with `/health` and `/metrics`. Default `":9414"`. Empty starts none |
 | tenant_data   | export_url_ttl              | string | How long the URL to an export of the data of a tenant works, e.g. `"24h"` (the default). Positive, `"168h"` (7 days) at most. See [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) |
 | tenant_data   | export_retention            | string | How long the file of an export is kept after it was written, e.g. `"720h"` (the default, 30 days). Positive: an export is never kept for ever |
 | legal_archive | enabled                     | bool   | Whether the manager has a legal archive: a bucket with an object lock into which it writes what has to be kept of a cancelled tenant when the platform asks for it. Default `false`: the section is checked for its form, no secret is read and nothing connects. See [the legal archive of a tenant](#the-legal-archive-of-a-tenant). With Firestore storage the manager starts without it (a warning in the log) |
@@ -1540,6 +1555,77 @@ store does not answer) is logged with the failed run and tried again by the next
 An object that is written with a pre-signed upload URL after its file was deleted, which
 the URL allows until its lifetime ends, is not found by the job: keep `operator_url_ttl`
 short.
+
+#### The FTP ingress
+
+Charge stations that cannot use HTTPS upload their diagnostics and logs, and download
+firmware, over FTP or FTPS. `manager ftp` is that FTP server: a process of its own, from
+the same binary and the same configuration file as the manager, which works on the same
+PostgreSQL storage and the same object store. It needs `storage.type = "postgres"`,
+`[files] enabled = true` and `[files.ftp] enabled = true`, and does not start without
+them. It never runs database migrations. With `[files.ftp] enabled = true` the manager
+hands out `ftp://` and `ftps://` URLs that name `public_host_name`; the protocol of a URL
+is chosen where a command asks for one.
+
+```toml
+[files.ftp]
+enabled = true
+public_host_name = "ftp.example.com"
+# the address of the load balancer, which the PASV replies announce
+public_ip = "203.0.113.10"
+```
+
+**Credentials.** An FTP URL carries a user name and a password that work for one file,
+one transfer and a short time: `ftp://{user}:{password}@{public_host_name}/` for an
+upload, `ftp://{user}:{password}@{public_host_name}/{file name}` for a firmware download.
+The storage keeps the SHA-256 of the password, never the password. A login is taken only
+when all of this holds:
+
+* the user name is a credential that is not used, not revoked and not expired, and the
+  password is its password;
+* a credential of an `ftps://` URL logs in over a control connection with TLS
+  (`AUTH TLS` first, or the port of implicit FTPS), and the data connections of that
+  login must use TLS too (`PROT P`);
+* its file is still what the credential was made for: for an upload a `pending` file of a
+  charge station; for a download an `available` firmware file that the org of the
+  credential may use (its owner or an org below it, looked at again at the login, so
+  that a file that was deleted or a tenant that moved in the tree ends the access). An
+  export is never served;
+* the org of the file and the org of the credential are not being purged or purged.
+
+Every login that is refused, whatever the reason, gets the same answer (`530
+Authentication error: login incorrect`), so that nobody learns which user names exist.
+The status of a tenant is not looked at otherwise: the charge stations of a suspended or
+cancelled tenant keep uploading and downloading. After `max_failed_logins_per_minute`
+failed logins from one IP address in a minute every login from it is refused until the
+minute is over; charge stations behind one NAT address share that count.
+
+**Transfers.** An upload login sees an empty directory, may create and enter directories
+as charge stations often do, and takes one `STOR` of any name, from the start of the file
+(no `APPE`, no `REST`). The credential is used up when the first data arrives; the content
+goes through the file store into the object store, below `{key_prefix}{org id}/{kind}/`,
+with the name that the charge station sent, and the file is `available` when it was
+stored. More than `[files.max_upload_bytes] station` is answered with `552`, an empty
+upload with `550`; both fail the file and leave nothing in the object store. A download
+login sees the one firmware file in the root and takes `RETR` of it, also from a `REST`
+offset; the credential is used up when the last byte was sent, so a download that broke
+off can be resumed with the same URL until it expires. Everything else (deleting,
+renaming, `SIZE`, `MDTM`, `SITE`, active mode) is refused. The connection is closed two
+seconds after the transfer of the login. Passive data connections must come from the IP
+address of the control connection. Transfers are binary; `TYPE A` is not converted.
+
+**While the file service is not ready** (it waits for a secret of Vault, see above), every
+new connection is answered with `421` and closed; the listener keeps running and the next
+connection after the service is ready works.
+
+**Logs and metrics.** The log names the user name of a login, never its password or an
+FTP URL. `manager ftp` serves `/health` (`200 {"status":"OK"}` when the file service is
+ready and the database and the bucket answer, `503` otherwise) and `/metrics` at
+`health_addr`, with `maeve_ftp_sessions`, `maeve_ftp_refused_connections_total`,
+`maeve_ftp_failed_logins_total`, `maeve_ftp_uploads_total`,
+`maeve_ftp_failed_uploads_total`, `maeve_ftp_downloads_total`,
+`maeve_ftp_received_bytes_total` and `maeve_ftp_sent_bytes_total`. How it is deployed is
+described in [the manager overview](../../docs/manager.md#the-ftp-ingress).
 
 #### The export of the data of a tenant
 

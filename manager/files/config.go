@@ -135,6 +135,13 @@ func ValidPublicBaseURL(raw string) error {
 	return nil
 }
 
+// ValidFTPPublicHostName reports whether a name can be the public host name of the FTP
+// ingress, which the FTP URLs carry: a host, with a port or without, and nothing else.
+func ValidFTPPublicHostName(host string) bool {
+	u, err := url.Parse("ftp://" + host + "/")
+	return err == nil && u.Host == host && u.Hostname() != "" && u.User == nil
+}
+
 // Validate checks the configuration. An error names the field; it never holds the
 // signing key.
 func (c Config) Validate() error {
@@ -167,10 +174,8 @@ func (c Config) Validate() error {
 	case c.Retention.Diagnostics < 0 || c.Retention.Log < 0 || c.Retention.Firmware < 0 || c.Retention.Export < 0:
 		return errors.New("files: a retention must not be negative")
 	}
-	if c.FTPPublicHostName != "" {
-		if u, err := url.Parse("ftp://" + c.FTPPublicHostName + "/"); err != nil || u.Host != c.FTPPublicHostName || u.Hostname() == "" || u.User != nil {
-			return errors.New("files: the public host name of the FTP ingress must be a host, with a port or without")
-		}
+	if c.FTPPublicHostName != "" && !ValidFTPPublicHostName(c.FTPPublicHostName) {
+		return errors.New("files: the public host name of the FTP ingress must be a host, with a port or without")
 	}
 	// every kind that a store keeps has its rules
 	for _, kind := range store.FileKinds() {

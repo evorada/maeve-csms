@@ -258,6 +258,22 @@ var DefaultConfig = BaseConfig{
 			AccessKeyID:     "file:/vault/secrets/maeve-files-s3-access-key-id",
 			SecretAccessKey: "file:/vault/secrets/maeve-files-s3-secret-access-key",
 		},
+		// off: the manager hands out no FTP URL. On, public_host_name has no default
+		FTP: FilesFTPConfig{
+			Enabled:                  false,
+			ListenAddr:               ":21",
+			PassivePortStart:         30000,
+			PassivePortEnd:           30049,
+			TLSMode:                  "optional",
+			TLSCertFile:              "/tls/tls.crt",
+			TLSKeyFile:               "/tls/tls.key",
+			MaxClients:               200,
+			IdleTimeout:              "60s",
+			MaxSession:               "15m",
+			MaxFailedLoginsPerMinute: 10,
+			// :9413 is files.http_addr
+			HealthAddr: ":9414",
+		},
 	},
 	// no export is made until the control plane asks for one, and none without [files]
 	TenantData: TenantDataConfig{
