@@ -3,17 +3,22 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
-// SendDataTransfer sends vendor data to the charge station. For an OCPP 1.6 charge
-// station it queues a DataTransfer command and answers its id without a status: the
-// status is what the charge station answers, the result of the command. Other charge
-// stations get a data transfer in the store, and the answer is Accepted.
+// SendDataTransfer sends vendor data to the charge station. For an OCPP 1.6 or 2.0.1
+// charge station it queues a DataTransfer command and answers its id without a status:
+// the status is what the charge station answers, the result of the command. An OCPP
+// 2.0.1 charge station gets the data as a JSON string. Other charge stations get a data
+// transfer in the store, and the answer is Accepted.
 func (s *Server) SendDataTransfer(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(DataTransferRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -21,19 +26,21 @@ func (s *Server) SendDataTransfer(w http.ResponseWriter, r *http.Request, csId s
 		return
 	}
 
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return
-	}
-	if queue {
-		cmd := s.enqueueFor(w, r, csId, "DataTransfer", &ocpp16.DataTransferJson{
-			VendorId:  req.VendorId,
-			MessageId: req.MessageId,
-			Data:      req.Data,
-		})
-		if cmd == nil {
-			return
+	cmd, answered := s.enqueueForVersion(w, r, csId, tenancy.PermConnectorCommand, func(version transport.OcppVersion) (string, any, error) {
+		if version != transport.OcppVersion201 {
+			return "DataTransfer", &ocpp16.DataTransferJson{VendorId: req.VendorId, MessageId: req.MessageId, Data: req.Data}, nil
 		}
+		payload := &ocpp201.DataTransferRequestJson{VendorId: req.VendorId, MessageId: req.MessageId}
+		if req.Data != nil {
+			data, err := json.Marshal(*req.Data)
+			if err != nil {
+				return "", nil, err
+			}
+			payload.Data = data
+		}
+		return "DataTransfer", payload, nil
+	})
+	if cmd != nil {
 		id, ok := commandUUID(w, r, cmd)
 		if !ok {
 			return
@@ -41,6 +48,8 @@ func (s *Server) SendDataTransfer(w http.ResponseWriter, r *http.Request, csId s
 		setCommandLocation(w, cmd)
 		render.Status(r, http.StatusAccepted)
 		render.JSON(w, r, &DataTransferResponse{CommandId: &id})
+	}
+	if answered {
 		return
 	}
 
@@ -70,10 +79,15 @@ func (s *Server) SendDataTransfer(w http.ResponseWriter, r *http.Request, csId s
 }
 
 // ClearAuthorizationCache asks the charge station to clear its authorization cache. For
-// an OCPP 1.6 charge station it queues a ClearCache command and answers it; other charge
-// stations get a clear cache request in the store.
+// an OCPP 1.6 or 2.0.1 charge station it queues a ClearCache command and answers it;
+// other charge stations get a clear cache request in the store.
 func (s *Server) ClearAuthorizationCache(w http.ResponseWriter, r *http.Request, csId string) {
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "ClearCache", &ocpp16.ClearCacheJson{}) {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+		if version != transport.OcppVersion201 {
+			return "ClearCache", &ocpp16.ClearCacheJson{}, nil
+		}
+		return "ClearCache", &ocpp201.ClearCacheRequestJson{}, nil
+	}) {
 		return
 	}
 

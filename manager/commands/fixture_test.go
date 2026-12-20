@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
@@ -26,6 +27,8 @@ import (
 const (
 	testOrgId   = "0193b2c4-0000-7000-8000-0000000000a1"
 	testStation = "k7f2.CP001"
+	// testStation201 is a connected OCPP 2.0.1 station of the org.
+	testStation201 = "k7f2.CP201"
 	// waitFor bounds every wait for something that happens in the background.
 	waitFor = 5 * time.Second
 	tick    = 5 * time.Millisecond
@@ -108,7 +111,7 @@ func newFixture(t *testing.T) *fixture {
 	engine := inmemory.NewStore(clk)
 	evs := eventstest.New(engine, testOrgId, clk)
 	emitter := &recordingEmitter{}
-	conn := &fakeConnectivity{connected: map[string]bool{testStation: true}}
+	conn := &fakeConnectivity{connected: map[string]bool{testStation: true, testStation201: true}}
 	config := commands.Config{
 		ResponseTimeout:      30 * time.Second,
 		ConnectDispatchDelay: 5 * time.Second,
@@ -132,7 +135,8 @@ func newFixture(t *testing.T) *fixture {
 		Tx:     evs.Tx,
 		Events: evs.Events,
 		Senders: map[transport.OcppVersion]handlers.RawCallMaker{
-			transport.OcppVersion16: ocpp16.NewCallMaker(emitter),
+			transport.OcppVersion16:  ocpp16.NewCallMaker(emitter),
+			transport.OcppVersion201: ocpp201.NewCallMaker(emitter),
 		},
 		Connectivity: conn,
 		SchemaFS:     schemas.OcppSchemas,
@@ -150,9 +154,12 @@ func newFixture(t *testing.T) *fixture {
 		SchemaFS:       schemas.OcppSchemas,
 		Clock:          clk,
 		Config:         config,
+		Preprocessors:  []commands.Preprocessor{commands.RequestIds{}},
 	}
 	require.NoError(t, engine.SetChargeStationRuntimeDetails(context.Background(), testStation,
 		&store.ChargeStationRuntimeDetails{OcppVersion: "1.6"}))
+	require.NoError(t, engine.SetChargeStationRuntimeDetails(context.Background(), testStation201,
+		&store.ChargeStationRuntimeDetails{OcppVersion: "2.0.1"}))
 	return &fixture{t: t, clock: clk, store: engine, events: evs, emitter: emitter, conn: conn,
 		dispatcher: dispatcher, service: service, tracker: tracker}
 }
@@ -160,9 +167,15 @@ func newFixture(t *testing.T) *fixture {
 // enqueue enqueues a command for the test station.
 func (f *fixture) enqueue(action, payload string) *store.Command {
 	f.t.Helper()
+	return f.enqueueFor(testStation, action, payload)
+}
+
+// enqueueFor enqueues a command for a station.
+func (f *fixture) enqueueFor(stationKey, action, payload string) *store.Command {
+	f.t.Helper()
 	cmd, err := f.service.Enqueue(context.Background(), &store.Command{
 		OrgId:      testOrgId,
-		StationKey: testStation,
+		StationKey: stationKey,
 		Action:     action,
 		Payload:    json.RawMessage(payload),
 		Actor:      ptr("user:alice"),

@@ -163,7 +163,7 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 		if cmd == nil {
 			return
 		}
-		queued, err := s.apiCommand(cmd)
+		queued, err := s.apiCommand(r.Context(), cmd)
 		if err != nil {
 			renderCommandStoreError(w, r, "answering with a command", err)
 			return

@@ -193,6 +193,170 @@ func TestCommandOperationsQueueACommandForAnOcpp16ChargeStation(t *testing.T) {
 	}
 }
 
+// ocpp201Command is what an operation of wrapperCases sends to an OCPP 2.0.1 charge
+// station. body, when not empty, replaces the body of the case. An action of "" is a
+// request that is refused with code.
+type ocpp201Command struct {
+	body    string
+	code    int
+	action  string
+	payload string
+}
+
+// idToken201 is the idToken of a token that the org of the charge station does not
+// have, as an OCPP 2.0.1 charge station gets it.
+func idToken201(uid string) string {
+	return `{"idToken":"` + uid + `","type":"ISO14443"}`
+}
+
+// ocpp201Commands are the commands of the operations of wrapperCases that an OCPP 2.0.1
+// charge station gets through the queue, by the name of the case. The operations that
+// are not here keep their stores for an OCPP 2.0.1 charge station.
+var ocpp201Commands = map[string]ocpp201Command{
+	"reset": {action: "Reset", payload: `{"type":"Immediate"}`},
+	"unlock connector": {body: `{"connectorId":2,"evseId":1}`, action: "UnlockConnector",
+		payload: `{"evseId":1,"connectorId":2}`},
+	"change availability of a connector": {action: "ChangeAvailability",
+		payload: `{"operationalStatus":"Inoperative","evse":{"id":7,"connectorId":1}}`},
+	"change availability of the charge station": {action: "ChangeAvailability", payload: `{"operationalStatus":"Operative"}`},
+	"clear cache": {action: "ClearCache", payload: `{}`},
+	"data transfer": {action: "DataTransfer",
+		payload: `{"vendorId":"com.example","messageId":"hello","data":"world"}`},
+	"data transfer with the vendor only": {action: "DataTransfer", payload: `{"vendorId":"com.example"}`},
+	// remoteStartId is the random request id of the command
+	"remote start": {action: "RequestStartTransaction",
+		payload: `{"idToken":` + idToken201("DEADBEEF") + `,"evseId":1}`},
+	"remote start with a charging profile": {code: http.StatusConflict},
+	"remote stop":                          {action: "RequestStopTransaction", payload: `{"transactionId":"123"}`},
+	"trigger": {action: "TriggerMessage",
+		payload: `{"requestedMessage":"StatusNotification","evse":{"id":1}}`},
+	"reserve now": {action: "ReserveNow",
+		payload: `{"id":7,"expiryDateTime":"2026-01-02T05:00:00+01:00","idToken":` + idToken201("DEADBEEF") +
+			`,"evseId":1,"groupIdToken":{"idToken":"GROUP","type":"Central"}}`},
+	"reserve now without parent": {action: "ReserveNow",
+		payload: `{"id":7,"expiryDateTime":"2026-01-02T05:00:00Z","idToken":` + idToken201("DEADBEEF") + `}`},
+	"cancel reservation": {action: "CancelReservation", payload: `{"reservationId":8}`},
+	"send local list": {action: "SendLocalList",
+		payload: `{"versionNumber":3,"updateType":"Full","localAuthorizationList":[` +
+			`{"idToken":` + idToken201("DEADBEEF") + `,"idTokenInfo":{"status":"Accepted","cacheExpiryDateTime":"2026-12-31T23:59:59Z",` +
+			`"groupIdToken":{"idToken":"GROUP","type":"Central"}}},` +
+			`{"idToken":` + idToken201("CAFEBABE") + `,"idTokenInfo":{"status":"Blocked"}}]}`},
+	"send an empty differential local list": {action: "SendLocalList", payload: `{"versionNumber":4,"updateType":"Differential"}`},
+}
+
+func TestCommandOperationsQueueACommandForAnOcpp201ChargeStation(t *testing.T) {
+	for _, tc := range allWrapperCases() {
+		want, ok := ocpp201Commands[tc.name]
+		if !ok {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWrappersFixture(t)
+			if tc.prepare != nil {
+				tc.prepare(t, f.engine, stationOfA201)
+			}
+			body := tc.body
+			if want.body != "" {
+				body = want.body
+			}
+
+			rr := f.call(commandCaller(), tc.method, fmt.Sprintf(tc.path, stationOfA201), body)
+			if want.action == "" {
+				require.Equal(t, want.code, rr.Code, rr.Body.String())
+				assert.Contains(t, rr.Body.String(), "station_version_unsupported")
+				assert.Zero(t, f.storedCommands(t))
+				assert.Nil(t, tc.written(t, f.engine, stationOfA201))
+				return
+			}
+			require.Equal(t, tc.code, rr.Code, rr.Body.String())
+
+			calls := f.sentCalls()
+			require.Len(t, calls, 1)
+			sent := calls[0]
+			assert.Equal(t, want.action, sent.Action)
+			assert.Equal(t, "/api/v0/commands/"+sent.MessageId, rr.Header().Get("Location"))
+			stored := f.stored(t, sent.MessageId)
+			assert.Equal(t, "ocpp2.0.1", stored.OcppVersion)
+			assert.Equal(t, stationOfA201, stored.StationKey)
+			assert.Equal(t, orgA, stored.OrgId)
+
+			payload := map[string]any{}
+			require.NoError(t, json.Unmarshal(sent.RequestPayload, &payload))
+			if want.action == "RequestStartTransaction" {
+				remoteStartId, ok := payload["remoteStartId"].(float64)
+				require.True(t, ok, string(sent.RequestPayload))
+				require.NotNil(t, stored.RequestId, "the remoteStartId is the request id of the command")
+				assert.Equal(t, *stored.RequestId, int(remoteStartId))
+				delete(payload, "remoteStartId")
+			}
+			wantPayload := map[string]any{}
+			require.NoError(t, json.Unmarshal([]byte(want.payload), &wantPayload))
+			assert.Equal(t, wantPayload, payload)
+
+			assert.Equal(t, 1, f.storedCommands(t))
+			assert.Nil(t, tc.written(t, f.engine, stationOfA201), "the store of the operation is not written")
+		})
+	}
+}
+
+func TestAnOcpp201ConnectorWithoutEvseIsLookedUpInTheAssetModel(t *testing.T) {
+	ctx := context.Background()
+	f := newWrappersFixture(t)
+	// EVSE 1 has connectors 1 and 2, EVSE 2 has connector 1
+	assets := f.assetsOf(t, orgA, stationOfA201)
+	require.NoError(t, f.engine.CreateAssetEvse(ctx, &store.AssetEvse{OrgId: orgA, LocationId: assets.location.Id,
+		StationKey: stationOfA201, OcppEvseId: 2, Connectors: []*store.AssetConnector{{OcppConnectorId: 1,
+			Standard: "IEC_62196_T2", Format: "SOCKET", PowerType: "AC_3_PHASE", MaxVoltage: 400, MaxAmperage: 32}}}))
+
+	rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/unlock-connector", `{"connectorId":2}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.JSONEq(t, `{"evseId":1,"connectorId":2}`, string(decodeCommand(t, rr).Payload), "the only EVSE with connector 2")
+	f.dispatcher.ObserveCallResult(ctx, stationOfA201, answer(f.stored(t, f.sentCalls()[0].MessageId), `{"status":"Unlocked"}`))
+
+	rr = f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/availability", `{"connectorId":2,"type":"Inoperative"}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.JSONEq(t, `{"operationalStatus":"Inoperative","evse":{"id":1,"connectorId":2}}`, string(decodeCommand(t, rr).Payload))
+	before := f.storedCommands(t)
+
+	for name, body := range map[string]string{
+		"a connector of two EVSEs": `{"connectorId":1}`,
+		"a connector of no EVSE":   `{"connectorId":3}`,
+	} {
+		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/unlock-connector", body)
+		require.Equal(t, http.StatusBadRequest, rr.Code, name+": "+rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "evseId is required", name)
+	}
+	assert.Equal(t, before, f.storedCommands(t), "nothing queued without the EVSE")
+	request, err := f.engine.GetUnlockConnectorRequest(ctx, stationOfA201)
+	require.NoError(t, err)
+	assert.Nil(t, request)
+}
+
+func TestAnOcpp201ChargeStationGetsACentralTokenOfTheCsms(t *testing.T) {
+	ctx := context.Background()
+	f := newWrappersFixture(t)
+	for uid, tokenType := range map[string]string{"APP0001": "APP_USER", "ADHOC001": "AD_HOC_USER", "RFID0001": "RFID"} {
+		require.NoError(t, f.engine.SetToken(ctx, &store.Token{OrgId: orgA, CountryCode: "GB", PartyId: "TWK", Type: tokenType,
+			Uid: uid, ContractId: "GBTWK" + uid, Issuer: "Test", Valid: true, CacheMode: "ALWAYS"}))
+	}
+
+	for uid, want := range map[string]string{"APP0001": "Central", "ADHOC001": "Central", "RFID0001": "ISO14443", "UNKNOWN1": "ISO14443"} {
+		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/start-transaction", `{"idTag":"`+uid+`"}`)
+		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+		got := decodeCommand(t, rr)
+		assert.Equal(t, "RequestStartTransaction", got.Action)
+		var payload struct {
+			IdToken struct{ IdToken, Type string } `json:"idToken"`
+			EvseId  *int                           `json:"evseId"`
+		}
+		require.NoError(t, json.Unmarshal(got.Payload, &payload))
+		assert.Equal(t, uid, payload.IdToken.IdToken)
+		assert.Equal(t, want, payload.IdToken.Type, uid)
+		assert.Nil(t, payload.EvseId, "no connector, no EVSE")
+		require.NotNil(t, got.RequestId)
+	}
+}
+
 func TestCommandOperationsKeepTheirStoresForOtherChargeStations(t *testing.T) {
 	for _, tc := range allWrapperCases() {
 		for _, run := range []struct {
@@ -204,6 +368,9 @@ func TestCommandOperationsKeepTheirStoresForOtherChargeStations(t *testing.T) {
 			{name: "charge station that never booted", csId: stationOfAWithoutBoot},
 			{name: "manager without a command queue (Firestore)", csId: stationOfA, noQueue: true},
 		} {
+			if _, queued := ocpp201Commands[tc.name]; queued && run.csId == stationOfA201 {
+				continue // see TestCommandOperationsQueueACommandForAnOcpp201ChargeStation
+			}
 			t.Run(tc.name+"/"+run.name, func(t *testing.T) {
 				f := newWrappersFixture(t)
 				router := f.router
@@ -972,7 +1139,8 @@ func TestStoresHoldWhatTheChargeStationAccepted(t *testing.T) {
 			return rr.Body.String()
 		}
 
-		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/local-list", body)
+		// what a charge station that never booted gets stored at once
+		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfAWithoutBoot+"/local-list", body)
 		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 
 		mismatch := f.queue(t, http.MethodPost, "/cs/"+stationOfA+"/local-list", body)
@@ -984,7 +1152,7 @@ func TestStoresHoldWhatTheChargeStationAccepted(t *testing.T) {
 		router.Handle(ctx, stationOfA, answer(accepted, `{"status":"Accepted"}`))
 		assert.Equal(t, store.CommandStatusAccepted, f.stored(t, accepted.Id).Status)
 		// the same list, and version, as the one stored for the other charge station
-		assert.JSONEq(t, list(stationOfA201), list(stationOfA))
+		assert.JSONEq(t, list(stationOfAWithoutBoot), list(stationOfA))
 		assert.Contains(t, list(stationOfA), `"listVersion":3`)
 	})
 
@@ -1063,13 +1231,23 @@ func TestRefreshLocalListVersionAsksAnOcpp16ChargeStation(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	})
 
+	t.Run("an OCPP 2.0.1 charge station is asked too", func(t *testing.T) {
+		before := f.storedCommands(t)
+		rr := f.call(commandCaller(), http.MethodGet, "/cs/"+stationOfA201+"/local-list/version?refresh=true", "")
+		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+		got := decodeCommand(t, rr)
+		assert.Equal(t, "GetLocalListVersion", got.Action)
+		assert.Equal(t, "ocpp2.0.1", string(got.OcppVersion))
+		assert.Equal(t, before+1, f.storedCommands(t))
+	})
+
 	t.Run("other charge stations answer what the manager knows", func(t *testing.T) {
 		for _, run := range []struct {
 			name    string
 			csId    string
 			noQueue bool
 		}{
-			{name: "OCPP 2.0.1 charge station", csId: stationOfA201},
+			{name: "charge station that never booted", csId: stationOfAWithoutBoot},
 			{name: "manager without a command queue (Firestore)", csId: stationOfA, noQueue: true},
 		} {
 			router := f.router

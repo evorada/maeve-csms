@@ -10,6 +10,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // pncVendorId is the vendor of the DataTransfer messages that carry the OCPP 2.0.1
@@ -21,8 +22,9 @@ const pncVendorId = "org.openchargealliance.iso15118pnc"
 // of OCPP 1.6, otherwise the OCPP 2.0.1 TriggerMessage in a Plug & Charge DataTransfer,
 // as the trigger sync sends them. An OCPP 1.6 charge station that speaks the security
 // extension (see nativeCertificateMessages) is asked for the request of its own
-// certificate with an ExtendedTriggerMessage instead. Other charge stations get a trigger
-// message in the store.
+// certificate with an ExtendedTriggerMessage instead. An OCPP 2.0.1 charge station gets
+// its own TriggerMessage (trigger201). Other charge stations get a trigger message in the
+// store.
 func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(ChargeStationTrigger)
 	if err := render.Bind(r, req); err != nil {
@@ -30,13 +32,21 @@ func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, cs
 		return
 	}
 
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
 		return
 	}
-	if queue {
+	if version == transport.OcppVersion201 {
+		if cmd := s.enqueueFor(w, r, csId, "TriggerMessage", trigger201(req)); cmd != nil {
+			s.renderQueued(w, r, http.StatusCreated, cmd)
+		}
+		return
+	}
+	if version == transport.OcppVersion16 {
 		native := false
 		if req.Trigger == SignChargingStationCertificate {
+			var ok bool
 			if native, ok = s.nativeCertificateMessages(w, r, csId); !ok {
 				return
 			}
@@ -52,7 +62,7 @@ func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, cs
 		return
 	}
 
-	err := s.store.SetChargeStationTriggerMessage(r.Context(), csId, &store.ChargeStationTriggerMessage{
+	err = s.store.SetChargeStationTriggerMessage(r.Context(), csId, &store.ChargeStationTriggerMessage{
 		TriggerMessage: store.TriggerMessage(req.Trigger),
 		ConnectorId:    req.ConnectorId,
 		TriggerStatus:  store.TriggerStatusPending,
@@ -63,6 +73,21 @@ func (s *Server) TriggerChargeStation(w http.ResponseWriter, r *http.Request, cs
 	}
 
 	w.WriteHeader(http.StatusCreated)
+}
+
+// trigger201 is the TriggerMessage of an OCPP 2.0.1 charge station for the trigger: the
+// connector of the request is the EVSE, and DiagnosticsStatusNotification, a message of
+// OCPP 1.6, is LogStatusNotification. A trigger that OCPP 2.0.1 does not have is refused
+// by the schema of TriggerMessage.
+func trigger201(req *ChargeStationTrigger) *ocpp201.TriggerMessageRequestJson {
+	trigger := &ocpp201.TriggerMessageRequestJson{RequestedMessage: ocpp201.MessageTriggerEnumType(req.Trigger)}
+	if req.Trigger == DiagnosticsStatusNotification {
+		trigger.RequestedMessage = ocpp201.MessageTriggerEnumTypeLogStatusNotification
+	}
+	if req.ConnectorId != nil && *req.ConnectorId > 0 {
+		trigger.Evse = &ocpp201.EVSEType{Id: *req.ConnectorId}
+	}
+	return trigger
 }
 
 // triggerCommand returns the OCPP 1.6 action and payload that ask a charge station for

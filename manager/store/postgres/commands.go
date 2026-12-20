@@ -46,6 +46,14 @@ func (s *Store) CreateCommand(ctx context.Context, cmd *store.Command) error {
 	if err != nil {
 		return fmt.Errorf("create command %s: invalid org id %q: %w", cmd.Id, cmd.OrgId, err)
 	}
+	var requestId pgtype.Int4
+	if cmd.RequestId != nil {
+		id, err := safeIntToInt32(*cmd.RequestId)
+		if err != nil {
+			return fmt.Errorf("create command %s: request id: %w", cmd.Id, err)
+		}
+		requestId = pgtype.Int4{Int32: id, Valid: true}
+	}
 
 	err = s.writeQueries(ctx).InsertCommand(ctx, InsertCommandParams{
 		ID:               id,
@@ -67,6 +75,7 @@ func (s *Store) CreateCommand(ctx context.Context, cmd *store.Command) error {
 		CompletedAt:      toNullTimestamptz(cmd.CompletedAt),
 		ExpiresAt:        toPgTimestamptz(cmd.ExpiresAt),
 		RedactPaths:      redactPaths(cmd.RedactPaths),
+		RequestID:        requestId,
 	})
 	if isUniqueViolation(err, commandsPrimaryKey) {
 		return fmt.Errorf("create command %s: %w", cmd.Id, store.ErrAlreadyExists)
@@ -91,6 +100,28 @@ func (s *Store) GetCommand(ctx context.Context, id string) (*store.Command, erro
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get command %s: %w", id, err)
+	}
+	return commandFromRow(row), nil
+}
+
+// FindCommandByRequestId reads from the primary, as GetCommand: a station can report on
+// a command as soon as it has it.
+func (s *Store) FindCommandByRequestId(ctx context.Context, stationKey, action string, requestId int) (*store.Command, error) {
+	id, err := safeIntToInt32(requestId)
+	if err != nil {
+		// no command has a request id that a column of int4 cannot hold
+		return nil, nil
+	}
+	row, err := s.writeQueries(ctx).FindCommandByRequestId(ctx, FindCommandByRequestIdParams{
+		StationKey: stationKey,
+		Action:     action,
+		RequestID:  pgtype.Int4{Int32: id, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find command %s/%s with request id %d: %w", stationKey, action, requestId, err)
 	}
 	return commandFromRow(row), nil
 }
@@ -470,5 +501,6 @@ func commandFromRow(row Command) *store.Command {
 		SentAt:           fromNullTimestamptz(row.SentAt),
 		CompletedAt:      fromNullTimestamptz(row.CompletedAt),
 		ExpiresAt:        fromPgTimestamptz(row.ExpiresAt),
+		RequestId:        fromNullInt32(row.RequestID),
 	}
 }

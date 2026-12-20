@@ -756,7 +756,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.StatusRecorder,
 			c.Events,
 			c.SessionRules,
-			getCostUpdates(costUpdateSettings, c.Commands))
+			getCostUpdates(costUpdateSettings, c.Commands),
+			commandTracker201(c.CommandTracker),
+			nil, // no vendor routes of DataTransfer
+			nil)
 		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 

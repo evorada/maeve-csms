@@ -652,7 +652,8 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 					"action": c.Action, "payload": c.Payload, "status": c.Status, "result": c.Result,
 					"error_code": c.ErrorCode, "error_description": c.ErrorDescription, "progress": c.Progress,
 					"progress_at": c.ProgressAt, "actor": c.Actor, "created_at": c.CreatedAt, "sent_at": c.SentAt,
-					"completed_at": c.CompletedAt, "expires_at": c.ExpiresAt, "redact_paths": c.RedactPaths})
+					"completed_at": c.CompletedAt, "expires_at": c.ExpiresAt, "redact_paths": c.RedactPaths,
+					"request_id": c.RequestId})
 			}
 		}
 	},

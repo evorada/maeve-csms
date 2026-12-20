@@ -23,6 +23,12 @@ const (
 	actionChangeAvailability = "ChangeAvailability"
 )
 
+// The OCPP 2.0.1 actions whose effect the Tracker follows.
+const (
+	actionRequestStart = "RequestStartTransaction"
+	actionRequestStop  = "RequestStopTransaction"
+)
+
 const (
 	// trackedPageSize is the number of commands that one lookup of the tracker reads.
 	trackedPageSize = 50
@@ -34,11 +40,12 @@ const (
 
 var _ ResultHook = (*Tracker)(nil)
 
-// Tracker follows the OCPP 1.6 commands that their stations accepted to their effect:
-// the transaction that a RemoteStartTransaction began (or that none began in time), the
-// end of the transaction that a RemoteStopTransaction asked for, the connector status
-// that a ChangeAvailability led to. Each step is stored as the progress of the command
-// with its command.progress event, in one store transaction.
+// Tracker follows the commands that their stations accepted to their effect: the
+// transaction that a remote start (OCPP 1.6 RemoteStartTransaction, OCPP 2.0.1
+// RequestStartTransaction) began, or that none began in time; the end of the transaction
+// that a remote stop (RemoteStopTransaction, RequestStopTransaction) asked for; the
+// connector status that an OCPP 1.6 ChangeAvailability led to. Each step is stored as the
+// progress of the command with its command.progress event, in one store transaction.
 //
 // It also records what the stations report on the transfers of files that commands asked
 // for (firmware updates, uploads of diagnostics and logs) as the progress of those
@@ -62,21 +69,23 @@ type Tracker struct {
 }
 
 // AfterResult starts to follow a command that its station accepted: a remote start
-// waits for its transaction, a remote stop for the end of the transaction, a change of
-// availability for the connector status (or, when the station scheduled it, for the end
-// of the running transaction).
+// waits for its transaction, a remote stop for the end of the transaction, an OCPP 1.6
+// change of availability for the connector status (or, when the station scheduled it,
+// for the end of the running transaction).
 func (t *Tracker) AfterResult(ctx context.Context, cmd *store.Command) {
-	if cmd.Status != store.CommandStatusAccepted || cmd.OcppVersion != string(transport.OcppVersion16) {
+	if cmd.Status != store.CommandStatusAccepted {
 		return
 	}
+	v16 := cmd.OcppVersion == string(transport.OcppVersion16)
+	v201 := cmd.OcppVersion == string(transport.OcppVersion201)
 	now := t.Clock.Now()
 	var progress Progress
-	switch cmd.Action {
-	case actionRemoteStart:
+	switch {
+	case v16 && cmd.Action == actionRemoteStart, v201 && cmd.Action == actionRequestStart:
 		progress = Progress{State: ProgressAwaitingTransaction, Deadline: deadline(now, t.Config.remoteStartWindow())}
-	case actionRemoteStop:
+	case v16 && cmd.Action == actionRemoteStop, v201 && cmd.Action == actionRequestStop:
 		progress = Progress{State: ProgressAwaitingStop, Deadline: deadline(now, t.Config.remoteStopWindow())}
-	case actionChangeAvailability:
+	case v16 && cmd.Action == actionChangeAvailability:
 		switch resultStatus(cmd.Result) {
 		case "Scheduled":
 			// applies when the running transaction ends, however long that takes
@@ -160,34 +169,12 @@ func (t *Tracker) OnTransactionStarted(ctx context.Context, stationKey string, c
 // OnTransactionStopped records the end of the transaction on the newest remote stop of
 // the station that waits for it.
 func (t *Tracker) OnTransactionStopped(ctx context.Context, stationKey string, ocppTransactionId int, reason string) {
-	payloadFilter, err := json.Marshal(map[string]int{"transactionId": ocppTransactionId})
-	if err != nil {
-		slog.Error("following the remote stops of a stopped transaction", "stationKey", stationKey, "err", err)
-		return
-	}
-
-	now := t.Clock.Now()
-	var linked string
-	err = t.Tx.RunInTx(ctx, func(ctx context.Context) error {
-		linked = ""
-		waiting, _, err := t.Store.ListCommands(ctx, store.CommandFilter{
-			StationKey:       stationKey,
-			Actions:          []string{actionRemoteStop},
-			Statuses:         []store.CommandStatus{store.CommandStatusAccepted},
-			PayloadContains:  payloadFilter,
-			ProgressContains: stateFilter(ProgressAwaitingStop),
-			Limit:            1,
-		})
-		if err != nil || len(waiting) == 0 {
-			return err
-		}
-		linked = waiting[0].Id
-		return t.setProgress(ctx, linked, Progress{
+	linked, err := t.advanceNewest(ctx, stationKey, actionRemoteStop, map[string]int{"transactionId": ocppTransactionId},
+		ProgressAwaitingStop, Progress{
 			State:             ProgressTransactionStopped,
 			OcppTransactionId: &ocppTransactionId,
 			StopReason:        reason,
-		}, now)
-	})
+		})
 	if err != nil {
 		slog.Error("recording a stopped transaction on its remote stop", "stationKey", stationKey,
 			"ocppTransactionId", ocppTransactionId, "err", err)
@@ -197,6 +184,81 @@ func (t *Tracker) OnTransactionStopped(ctx context.Context, stationKey string, o
 		slog.Info("remote stop ended its transaction", "commandId", linked, "stationKey", stationKey,
 			"ocppTransactionId", ocppTransactionId, "reason", reason)
 	}
+}
+
+// OnRemoteStartId links the newest OCPP 2.0.1 remote start (RequestStartTransaction) of
+// the station that waits for a transaction and has the remoteStartId to the transaction
+// that the station reported with that remoteStartId. transactionId is the id of the
+// transaction that the station chose, which is also the id it is stored with.
+func (t *Tracker) OnRemoteStartId(ctx context.Context, stationKey string, remoteStartId int, transactionId string) {
+	linked, err := t.advanceNewest(ctx, stationKey, actionRequestStart, map[string]int{"remoteStartId": remoteStartId},
+		ProgressAwaitingTransaction, Progress{
+			State:         ProgressTransactionStarted,
+			TransactionId: transactionId,
+		})
+	if err != nil {
+		slog.Error("linking a started transaction to its remote start", "stationKey", stationKey,
+			"remoteStartId", remoteStartId, "transactionId", transactionId, "err", err)
+		return
+	}
+	if linked != "" {
+		slog.Info("remote start began its transaction", "commandId", linked, "stationKey", stationKey,
+			"remoteStartId", remoteStartId, "transactionId", transactionId)
+	}
+}
+
+// OnTransactionEnded records the end of an OCPP 2.0.1 transaction on the newest remote
+// stop (RequestStopTransaction) of the station that waits for it. reason is the
+// stoppedReason that the station gave, if any.
+func (t *Tracker) OnTransactionEnded(ctx context.Context, stationKey, transactionId, reason string) {
+	linked, err := t.advanceNewest(ctx, stationKey, actionRequestStop, map[string]string{"transactionId": transactionId},
+		ProgressAwaitingStop, Progress{
+			State:         ProgressTransactionStopped,
+			TransactionId: transactionId,
+			StopReason:    reason,
+		})
+	if err != nil {
+		slog.Error("recording an ended transaction on its remote stop", "stationKey", stationKey,
+			"transactionId", transactionId, "err", err)
+		return
+	}
+	if linked != "" {
+		slog.Info("remote stop ended its transaction", "commandId", linked, "stationKey", stationKey,
+			"transactionId", transactionId, "reason", reason)
+	}
+}
+
+// advanceNewest moves the newest accepted command of the station and the action whose
+// payload contains payloadFilter and whose progress is in the state waiting to progress,
+// in one transaction. It returns the id of the command, "" when none waits.
+func (t *Tracker) advanceNewest(ctx context.Context, stationKey, action string, payloadFilter any, waiting ProgressState,
+	progress Progress) (string, error) {
+	filter, err := json.Marshal(payloadFilter)
+	if err != nil {
+		return "", err
+	}
+	now := t.Clock.Now()
+	var linked string
+	err = t.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		linked = ""
+		found, _, err := t.Store.ListCommands(ctx, store.CommandFilter{
+			StationKey:       stationKey,
+			Actions:          []string{action},
+			Statuses:         []store.CommandStatus{store.CommandStatusAccepted},
+			PayloadContains:  filter,
+			ProgressContains: stateFilter(waiting),
+			Limit:            1,
+		})
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		linked = found[0].Id
+		return t.setProgress(ctx, linked, progress, now)
+	})
+	if err != nil {
+		return "", err
+	}
+	return linked, nil
 }
 
 // OnConnectorStatus marks as applied the changes of availability of the station that
@@ -278,7 +340,9 @@ type sweepStep struct {
 
 var sweepSteps = []sweepStep{
 	{actionRemoteStart, ProgressAwaitingTransaction, ProgressNoTransaction},
+	{actionRequestStart, ProgressAwaitingTransaction, ProgressNoTransaction},
 	{actionRemoteStop, ProgressAwaitingStop, ProgressStopNotConfirmed},
+	{actionRequestStop, ProgressAwaitingStop, ProgressStopNotConfirmed},
 	{actionChangeAvailability, ProgressAwaitingStatus, ProgressNotApplied},
 }
 

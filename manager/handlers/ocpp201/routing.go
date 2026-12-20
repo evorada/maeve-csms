@@ -31,8 +31,13 @@ import (
 // their history; it is the recorder of the OCPP 1.6 router too. Without one the statuses
 // are stored, and no history is kept and no event emitted. domainEvents (may be nil)
 // emits the session events of the transactions. sessionRules (may be nil) applies the
-// session rules to the tokens that the stations present. costUpdates (may be nil) sends
-// the cost so far of the transactions to their stations.
+// session rules to the tokens that the stations present and to the energy of the
+// transactions that run. costUpdates (may be nil) sends the cost so far of the
+// transactions to their stations. commandTracker (may be nil) follows the remote starts
+// and stops of the transactions. dataTransferCallRoutes and dataTransferResultRoutes
+// (may be nil) are the routes of the DataTransfer messages and results by vendor id and
+// message id: a station's DataTransfer of a vendor without a route is answered
+// UnknownVendorId, the result of one is left alone.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -50,7 +55,10 @@ func NewRouter(emitter transport.Emitter,
 	statusRecorder *status.Recorder,
 	domainEvents events.Emitter,
 	sessionRules *sessionrules.Evaluator,
-	costUpdates *CostUpdates) transport.MessageHandler {
+	costUpdates *CostUpdates,
+	commandTracker CommandTracker,
+	dataTransferCallRoutes map[string]map[string]handlers.CallRoute,
+	dataTransferResultRoutes map[string]map[string]handlers.CallResultRoute) transport.MessageHandler {
 
 	if statusRecorder == nil {
 		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
@@ -60,8 +68,9 @@ func NewRouter(emitter transport.Emitter,
 	}
 	// a nil evaluator is no checker at all, not a checker that is nil
 	var ruleChecker services.SessionRuleChecker
+	var energyChecker SessionEnergyChecker
 	if sessionRules != nil {
-		ruleChecker = sessionRules
+		ruleChecker, energyChecker = sessionRules, sessionRules
 	}
 	// the tokens of Authorize and of the transactions are authorised alike: an unknown
 	// token is accepted where the station accepts any token, and the session rules apply
@@ -217,7 +226,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/DataTransferRequest.json",
 				ResponseSchema: "ocpp201/DataTransferResponse.json",
 				Handler: DataTransferHandler{
-					CallRoutes: nil, // Extensible, vendor-specific routes can be added here
+					CallRoutes: dataTransferCallRoutes,
 					SchemaFS:   schemaFS,
 				},
 			},
@@ -267,6 +276,8 @@ func NewRouter(emitter transport.Emitter,
 					Analyzer:         analyzer,
 					Events:           domainEvents,
 					CostUpdates:      costUpdates,
+					SessionRules:     energyChecker,
+					CommandTracker:   commandTracker,
 				},
 			},
 		},
@@ -298,6 +309,15 @@ func NewRouter(emitter transport.Emitter,
 					Store: engine,
 				},
 			},
+			"CancelReservation": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.CancelReservationRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.CancelReservationResponseJson) },
+				RequestSchema:  "ocpp201/CancelReservationRequest.json",
+				ResponseSchema: "ocpp201/CancelReservationResponse.json",
+				Handler: CancelReservationResultHandler{
+					ReservationStore: engine,
+				},
+			},
 			"ChangeAvailability": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.ChangeAvailabilityRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.ChangeAvailabilityResponseJson) },
@@ -325,6 +345,16 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/ClearVariableMonitoringRequest.json",
 				ResponseSchema: "ocpp201/ClearVariableMonitoringResponse.json",
 				Handler:        ClearVariableMonitoringResultHandler{},
+			},
+			"DataTransfer": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.DataTransferRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.DataTransferResponseJson) },
+				RequestSchema:  "ocpp201/DataTransferRequest.json",
+				ResponseSchema: "ocpp201/DataTransferResponse.json",
+				Handler: DataTransferResultHandler{
+					SchemaFS:         schemaFS,
+					CallResultRoutes: dataTransferResultRoutes,
+				},
 			},
 			"DeleteCertificate": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.DeleteCertificateRequestJson) },
@@ -387,7 +417,9 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetLocalListVersionResponseJson) },
 				RequestSchema:  "ocpp201/GetLocalListVersionRequest.json",
 				ResponseSchema: "ocpp201/GetLocalListVersionResponse.json",
-				Handler:        GetLocalListVersionResultHandler{},
+				Handler: GetLocalListVersionResultHandler{
+					Store: engine,
+				},
 			},
 			"GetReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetReportRequestJson) },
@@ -432,6 +464,15 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/RequestStopTransactionRequest.json",
 				ResponseSchema: "ocpp201/RequestStopTransactionResponse.json",
 				Handler:        RequestStopTransactionResultHandler{},
+			},
+			"ReserveNow": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.ReserveNowRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.ReserveNowResponseJson) },
+				RequestSchema:  "ocpp201/ReserveNowRequest.json",
+				ResponseSchema: "ocpp201/ReserveNowResponse.json",
+				Handler: ReserveNowResultHandler{
+					ReservationStore: engine,
+				},
 			},
 			"Reset": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.ResetRequestJson) },
@@ -544,6 +585,7 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp201.InstallCertificateRequestJson{}):         "InstallCertificate",
 			reflect.TypeOf(&ocpp201.RequestStartTransactionRequestJson{}):    "RequestStartTransaction",
 			reflect.TypeOf(&ocpp201.RequestStopTransactionRequestJson{}):     "RequestStopTransaction",
+			reflect.TypeOf(&ocpp201.ReserveNowRequestJson{}):                 "ReserveNow",
 			reflect.TypeOf(&ocpp201.ResetRequestJson{}):                      "Reset",
 			reflect.TypeOf(&ocpp201.SendLocalListRequestJson{}):              "SendLocalList",
 			reflect.TypeOf(&ocpp201.SetChargingProfileRequestJson{}):         "SetChargingProfile",

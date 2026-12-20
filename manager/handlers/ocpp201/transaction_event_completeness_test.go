@@ -647,7 +647,7 @@ func TestNewRouterAuthorisesTheTokensAndSendsTheCostSoFar(t *testing.T) {
 	newRouter := func(rules *sessionrules.Evaluator) *msghandlers.Router {
 		router, ok := handlers.NewRouter(&fakeEmitter{}, clk, engine, &tenancy.Resolver{Stations: engine, DefaultOrgId: tariffOrgA}, nil,
 			&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{}, 5*time.Minute, schemas.OcppSchemas,
-			nil, nil, nil, nil, nil, domainEvents, rules, costs).(*msghandlers.Router)
+			nil, nil, nil, nil, nil, domainEvents, rules, costs, nil, nil, nil).(*msghandlers.Router)
 		require.True(t, ok)
 		return router
 	}
@@ -673,10 +673,13 @@ func TestNewRouterAuthorisesTheTokensAndSendsTheCostSoFar(t *testing.T) {
 	for _, service := range tokenAuthOf(router) {
 		assert.Same(t, rules, service.SessionRules)
 	}
+	assert.Same(t, rules, transactionEvents.SessionRules, "the energy of the transactions goes to the rules")
 	// without an evaluator no rule applies (and there is no checker that is nil)
 	for _, service := range tokenAuthOf(newRouter(nil)) {
 		assert.True(t, service.SessionRules == nil)
 	}
+	withoutRules := newRouter(nil).CallRoutes["TransactionEvent"].Handler.(handlers.TransactionEventHandler)
+	assert.True(t, withoutRules.SessionRules == nil)
 
 	authorize := func(stationKey string) types.AuthorizationStatusEnumType {
 		t.Helper()

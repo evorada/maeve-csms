@@ -110,9 +110,13 @@ paths:
         Changes the operational status of a charge station or specific connector.
         Used to take equipment out of service for maintenance or make it available again.
         Supports both OCPP 1.6 and OCPP 2.0.1. For an OCPP 1.6 charge station `evseId` is
-        not used and a missing `connectorId` is 0 (the whole charge station).
+        not used and a missing `connectorId` is 0 (the whole charge station). An OCPP 2.0.1
+        charge station gets the EVSE, with the connector when one is given; a connector
+        without `evseId` is looked up in the asset model of the charge station (400 when
+        no EVSE or more than one has a connector with the id); neither is the whole charge
+        station.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
       operationId: changeAvailability
@@ -134,12 +138,12 @@ paths:
         '202':
           description: |
             Accepted - availability change request submitted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -148,7 +152,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -193,9 +197,11 @@ paths:
       x-permission: cpms.connector.command
       summary: Request a charge station reset
       description: |
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
+        An OCPP 2.0.1 charge station gets `OnIdle` for `Soft` and `Immediate` for `Hard`,
+        for the EVSE when `evseId` is given.
       parameters:
       - name: csId
         in: path
@@ -212,12 +218,12 @@ paths:
         '202':
           description: |
             Reset request accepted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -226,7 +232,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -267,9 +273,12 @@ paths:
       x-permission: cpms.connector.command
       summary: Request to unlock a connector on a charge station
       description: |
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
+        An OCPP 2.0.1 charge station gets the EVSE of the connector: `evseId`, or else the
+        EVSE of the asset model that has a connector with the id (400 when no EVSE or more
+        than one has it).
       parameters:
       - name: csId
         in: path
@@ -286,12 +295,12 @@ paths:
         '202':
           description: |
             Unlock request accepted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -300,7 +309,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:

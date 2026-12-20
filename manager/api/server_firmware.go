@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/render"
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -151,7 +152,7 @@ func (s *Server) firmwareCommand(req *FirmwareUpdateRequest) (action string, pay
 		return "", nil, errors.New("a signed firmware update needs both signature and signingCertificate")
 	}
 
-	requestId := randomRequestId()
+	requestId := commands.RandomRequestId()
 	if req.RequestId != nil {
 		requestId = *req.RequestId
 	}

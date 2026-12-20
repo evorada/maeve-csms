@@ -75,8 +75,49 @@ func (q *Queries) DeleteCompletedCommandsBefore(ctx context.Context, arg DeleteC
 	return result.RowsAffected(), nil
 }
 
+const FindCommandByRequestId = `-- name: FindCommandByRequestId :one
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands
+WHERE station_key = $1 AND action = $2 AND request_id = $3
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type FindCommandByRequestIdParams struct {
+	StationKey string      `db:"station_key" json:"station_key"`
+	Action     string      `db:"action" json:"action"`
+	RequestID  pgtype.Int4 `db:"request_id" json:"request_id"`
+}
+
+func (q *Queries) FindCommandByRequestId(ctx context.Context, arg FindCommandByRequestIdParams) (Command, error) {
+	row := q.db.QueryRow(ctx, FindCommandByRequestId, arg.StationKey, arg.Action, arg.RequestID)
+	var i Command
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.StationKey,
+		&i.OcppVersion,
+		&i.Action,
+		&i.Payload,
+		&i.Status,
+		&i.Result,
+		&i.ErrorCode,
+		&i.ErrorDescription,
+		&i.Progress,
+		&i.ProgressAt,
+		&i.Actor,
+		&i.Jti,
+		&i.CreatedAt,
+		&i.SentAt,
+		&i.CompletedAt,
+		&i.ExpiresAt,
+		&i.RedactPaths,
+		&i.RequestID,
+	)
+	return i, err
+}
+
 const GetCommand = `-- name: GetCommand :one
-SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths FROM commands WHERE id = $1
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands WHERE id = $1
 `
 
 func (q *Queries) GetCommand(ctx context.Context, id pgtype.UUID) (Command, error) {
@@ -102,6 +143,7 @@ func (q *Queries) GetCommand(ctx context.Context, id pgtype.UUID) (Command, erro
 		&i.CompletedAt,
 		&i.ExpiresAt,
 		&i.RedactPaths,
+		&i.RequestID,
 	)
 	return i, err
 }
@@ -121,9 +163,9 @@ const InsertCommand = `-- name: InsertCommand :exec
 INSERT INTO commands (
     id, org_id, station_key, ocpp_version, action, payload, status, result,
     error_code, error_description, progress, progress_at, actor, jti,
-    created_at, sent_at, completed_at, expires_at, redact_paths
+    created_at, sent_at, completed_at, expires_at, redact_paths, request_id
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 `
 
 type InsertCommandParams struct {
@@ -146,6 +188,7 @@ type InsertCommandParams struct {
 	CompletedAt      pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
 	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	RedactPaths      []string           `db:"redact_paths" json:"redact_paths"`
+	RequestID        pgtype.Int4        `db:"request_id" json:"request_id"`
 }
 
 func (q *Queries) InsertCommand(ctx context.Context, arg InsertCommandParams) error {
@@ -169,12 +212,13 @@ func (q *Queries) InsertCommand(ctx context.Context, arg InsertCommandParams) er
 		arg.CompletedAt,
 		arg.ExpiresAt,
 		arg.RedactPaths,
+		arg.RequestID,
 	)
 	return err
 }
 
 const ListCommands = `-- name: ListCommands :many
-SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths FROM commands
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands
 WHERE ($1::uuid IS NULL OR org_id = $1::uuid)
   AND ($2::text IS NULL OR station_key = $2::text)
   AND (cardinality($3::text[]) = 0 OR action = ANY($3::text[]))
@@ -240,6 +284,7 @@ func (q *Queries) ListCommands(ctx context.Context, arg ListCommandsParams) ([]C
 			&i.CompletedAt,
 			&i.ExpiresAt,
 			&i.RedactPaths,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -252,7 +297,7 @@ func (q *Queries) ListCommands(ctx context.Context, arg ListCommandsParams) ([]C
 }
 
 const ListExpiredQueuedCommands = `-- name: ListExpiredQueuedCommands :many
-SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths FROM commands
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands
 WHERE status = 'queued' AND expires_at <= $1
 ORDER BY expires_at, id
 LIMIT $2
@@ -292,6 +337,7 @@ func (q *Queries) ListExpiredQueuedCommands(ctx context.Context, arg ListExpired
 			&i.CompletedAt,
 			&i.ExpiresAt,
 			&i.RedactPaths,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -304,7 +350,7 @@ func (q *Queries) ListExpiredQueuedCommands(ctx context.Context, arg ListExpired
 }
 
 const ListOverdueSentCommands = `-- name: ListOverdueSentCommands :many
-SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths FROM commands
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands
 WHERE status = 'sent' AND sent_at <= $1
 ORDER BY sent_at, id
 LIMIT $2
@@ -344,6 +390,7 @@ func (q *Queries) ListOverdueSentCommands(ctx context.Context, arg ListOverdueSe
 			&i.CompletedAt,
 			&i.ExpiresAt,
 			&i.RedactPaths,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -409,7 +456,7 @@ func (q *Queries) LockStationCommands(ctx context.Context, arg LockStationComman
 const MarkCommandSent = `-- name: MarkCommandSent :one
 UPDATE commands SET status = 'sent', sent_at = $1
 WHERE id = $2 AND status = 'queued'
-RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths
+RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id
 `
 
 type MarkCommandSentParams struct {
@@ -440,12 +487,13 @@ func (q *Queries) MarkCommandSent(ctx context.Context, arg MarkCommandSentParams
 		&i.CompletedAt,
 		&i.ExpiresAt,
 		&i.RedactPaths,
+		&i.RequestID,
 	)
 	return i, err
 }
 
 const NextQueuedCommandForUpdate = `-- name: NextQueuedCommandForUpdate :one
-SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths FROM commands
+SELECT id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id FROM commands
 WHERE station_key = $1 AND status = 'queued' AND expires_at > $2
 ORDER BY created_at, id
 LIMIT 1
@@ -480,6 +528,7 @@ func (q *Queries) NextQueuedCommandForUpdate(ctx context.Context, arg NextQueued
 		&i.CompletedAt,
 		&i.ExpiresAt,
 		&i.RedactPaths,
+		&i.RequestID,
 	)
 	return i, err
 }
@@ -502,7 +551,7 @@ func (q *Queries) RedactCommandPayload(ctx context.Context, arg RedactCommandPay
 const SetCommandProgress = `-- name: SetCommandProgress :one
 UPDATE commands SET progress = $1, progress_at = $2
 WHERE id = $3
-RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths
+RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id
 `
 
 type SetCommandProgressParams struct {
@@ -534,6 +583,7 @@ func (q *Queries) SetCommandProgress(ctx context.Context, arg SetCommandProgress
 		&i.CompletedAt,
 		&i.ExpiresAt,
 		&i.RedactPaths,
+		&i.RequestID,
 	)
 	return i, err
 }
@@ -547,7 +597,7 @@ SET status            = $1,
     sent_at           = $5,
     completed_at      = $6
 WHERE id = $7 AND status = ANY($8::text[])
-RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths
+RETURNING id, org_id, station_key, ocpp_version, action, payload, status, result, error_code, error_description, progress, progress_at, actor, jti, created_at, sent_at, completed_at, expires_at, redact_paths, request_id
 `
 
 type TransitionCommandParams struct {
@@ -593,6 +643,7 @@ func (q *Queries) TransitionCommand(ctx context.Context, arg TransitionCommandPa
 		&i.CompletedAt,
 		&i.ExpiresAt,
 		&i.RedactPaths,
+		&i.RequestID,
 	)
 	return i, err
 }

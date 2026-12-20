@@ -317,6 +317,7 @@ type Command struct {
 	CompletedAt      pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
 	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	RedactPaths      []string           `db:"redact_paths" json:"redact_paths"`
+	RequestID        pgtype.Int4        `db:"request_id" json:"request_id"`
 }
 
 type ConnectorPresenceDay struct {

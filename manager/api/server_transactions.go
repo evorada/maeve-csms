@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"github.com/go-chi/render"
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // sessionOrgIds returns the orgs whose sessions (transactions and meter values) the
@@ -326,8 +329,13 @@ type remoteStartPayload struct {
 // RemoteStartTransaction asks the charge station to start a transaction. For an OCPP 1.6
 // charge station it queues a RemoteStartTransaction command and answers it: a charge
 // station that is not connected gets it when it connects, while the command has not
-// expired. Other charge stations get a remote start request in the store. A token that a
-// session rule of the org of the charge station refuses is refused first.
+// expired. For an OCPP 2.0.1 charge station it queues a RequestStartTransaction command
+// in the same way: the connector of the request is the EVSE, the token is an ISO14443
+// token or, for a token of an app or ad hoc user, a Central one (tokenType201), and the
+// remoteStartId is a new random request id; a charging profile is not mapped for OCPP
+// 2.0.1 yet (409 station_version_unsupported). Other charge stations get a remote start
+// request in the store. A token that a session rule of the org of the charge station
+// refuses is refused first.
 func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(RemoteStartTransactionRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -348,10 +356,26 @@ func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, 
 	if s.refusedBySessionRules(w, r, csId, req.IdTag, req.ConnectorId) {
 		return
 	}
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "RemoteStartTransaction", &remoteStartPayload{
-		ConnectorId:     req.ConnectorId,
-		IdTag:           req.IdTag,
-		ChargingProfile: chargingProfileJSON,
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+		if version != transport.OcppVersion201 {
+			return "RemoteStartTransaction", &remoteStartPayload{
+				ConnectorId:     req.ConnectorId,
+				IdTag:           req.IdTag,
+				ChargingProfile: chargingProfileJSON,
+			}, nil
+		}
+		if chargingProfileJSON != nil {
+			return "", nil, unsupportedRequest("a charging profile of a remote start is not sent to an OCPP 2.0.1 charge station yet")
+		}
+		idToken, err := s.idToken201(r.Context(), req.IdTag)
+		if err != nil {
+			return "", nil, err
+		}
+		payload := &ocpp201.RequestStartTransactionRequestJson{IdToken: idToken, RemoteStartId: commands.RandomRequestId()}
+		if req.ConnectorId != nil && *req.ConnectorId > 0 {
+			payload.EvseId = req.ConnectorId
+		}
+		return "RequestStartTransaction", payload, nil
 	}) {
 		return
 	}
@@ -418,7 +442,10 @@ func (s *Server) refusedBySessionRules(w http.ResponseWriter, r *http.Request, c
 // RemoteStopTransaction asks the charge station to stop a transaction. For an OCPP 1.6
 // charge station it queues a RemoteStopTransaction command and answers it; the
 // transaction is named by its OCPP transaction id or by its id in the manager (see
-// ocpp16TransactionId). Other charge stations get a remote stop request in the store.
+// ocpp16TransactionId). For an OCPP 2.0.1 charge station it queues a
+// RequestStopTransaction command for the transaction id as given: the manager keeps the
+// id that the charge station gave the transaction. Other charge stations get a remote
+// stop request in the store.
 func (s *Server) RemoteStopTransaction(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(RemoteStopTransactionRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -426,21 +453,17 @@ func (s *Server) RemoteStopTransaction(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return
-	}
-	if queue {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+		if version == transport.OcppVersion201 {
+			return "RequestStopTransaction", &ocpp201.RequestStopTransactionRequestJson{TransactionId: req.TransactionId}, nil
+		}
 		transactionId, ok := ocpp16TransactionId(req.TransactionId)
 		if !ok {
-			_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf(
-				"transactionId %q is neither an OCPP 1.6 transaction id nor the id of one in the manager", req.TransactionId)))
-			return
+			return "", nil, invalidRequest(
+				"transactionId %q is neither an OCPP 1.6 transaction id nor the id of one in the manager", req.TransactionId)
 		}
-		if cmd := s.enqueueFor(w, r, csId, "RemoteStopTransaction",
-			&ocpp16.RemoteStopTransactionJson{TransactionId: transactionId}); cmd != nil {
-			s.renderQueued(w, r, http.StatusAccepted, cmd)
-		}
+		return "RemoteStopTransaction", &ocpp16.RemoteStopTransactionJson{TransactionId: transactionId}, nil
+	}) {
 		return
 	}
 

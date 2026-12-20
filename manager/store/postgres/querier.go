@@ -153,6 +153,7 @@ type Querier interface {
 	// The transaction that runs on an EVSE of a charge station: the one that started last of
 	// those with the EVSE that have not stopped (one without a start time last, then by id).
 	FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error)
+	FindCommandByRequestId(ctx context.Context, arg FindCommandByRequestIdParams) (Command, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
 	// The group with prefix_match that has the token with the longest UID that the presented

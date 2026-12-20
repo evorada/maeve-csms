@@ -16,10 +16,9 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
-// The charge stations of A that may not charge: an OCPP 1.6 station that is pending
-// (connected, so its commands go through the queue), a pending OCPP 2.0.1 station (its
-// remote start and reservation are written to the store) and a decommissioned OCPP 1.6
-// station.
+// The charge stations of A that may not charge: an OCPP 1.6 station and an OCPP 2.0.1
+// station that are pending (connected, so their commands go through the queue) and a
+// decommissioned OCPP 1.6 station.
 const (
 	pendingStationOfA      = "aaaa.NEW16"
 	pending201StationOfA   = "aaaa.NEW201"
@@ -64,11 +63,6 @@ func TestChargingCommandsAreRefusedForAStationThatMayNotCharge(t *testing.T) {
 			t.Run(name+"/"+station, func(t *testing.T) {
 				f := newChargingGateFixture(t)
 				rr := f.call(commandCaller(), req.method, fmt.Sprintf(req.path, station), req.body)
-				if name == "remote start as a 2.0.1 one" {
-					// OCPP 2.0.1 has no command catalogue yet: refused whatever the state
-					require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-					return
-				}
 				require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 				var answer api.ErrResponse
 				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &answer))
@@ -110,12 +104,19 @@ func TestChargingCommandsOfAnActiveStationAreSentAsBefore(t *testing.T) {
 		})
 	}
 
-	t.Run("an OCPP 2.0.1 station that is active", func(t *testing.T) {
-		f := newChargingGateFixture(t)
-		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/start-transaction", `{"idTag":"DEADBEEF","connectorId":1}`)
-		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-		remoteStart, err := f.engine.GetRemoteStartTransactionRequest(context.Background(), stationOfA201)
-		require.NoError(t, err)
-		assert.NotNil(t, remoteStart)
-	})
+	for name, req := range map[string]struct{ path, body string }{
+		"remote start":              {"/cs/%s/start-transaction", `{"idTag":"DEADBEEF","connectorId":1}`},
+		"reservation":               {"/cs/%s/reservation", `{"reservationId":7,"connectorId":1,"idTag":"DEADBEEF","expiryDate":"2026-01-02T05:00:00Z"}`},
+		"remote start as a command": {"/cs/%s/commands", `{"action":"RequestStartTransaction","payload":{"idToken":{"idToken":"DEADBEEF","type":"ISO14443"},"remoteStartId":1}}`},
+	} {
+		t.Run(name+" of an OCPP 2.0.1 station", func(t *testing.T) {
+			f := newChargingGateFixture(t)
+			rr := f.call(commandCaller(), http.MethodPost, fmt.Sprintf(req.path, stationOfA201), req.body)
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			assert.Equal(t, 1, f.storedCommands(t))
+			remoteStart, err := f.engine.GetRemoteStartTransactionRequest(context.Background(), stationOfA201)
+			require.NoError(t, err)
+			assert.Nil(t, remoteStart, "nothing in the store of the operation")
+		})
+	}
 }

@@ -971,6 +971,11 @@ paths:
         `SignChargingStationCertificate` with an `ExtendedTriggerMessage` for
         `SignChargePointCertificate` instead: it then asks for its certificate with a
         `SignCertificate` call and gets it in a `CertificateSigned` command.
+
+        An OCPP 2.0.1 charge station gets its own `TriggerMessage`: `connectorId` is the
+        EVSE (`evse.id`, none for 0), and `DiagnosticsStatusNotification` is asked for as
+        `LogStatusNotification`. A message that OCPP 2.0.1 cannot trigger (`NotifyReport`,
+        `NotifyMonitoringReport`) is refused with 400 `invalid_payload`.
       operationId: triggerChargeStation
       x-permission: cpms.connector.command
       parameters:
@@ -990,12 +995,12 @@ paths:
         '201':
           description: |
             The message is requested.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -1004,7 +1009,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -1509,11 +1514,14 @@ paths:
         Creates a reservation for a specific connector on the charge station. A reservation
         id that a reservation of another charge station has is refused (409).
 
-        For an OCPP 1.6 charge station the request becomes a `ReserveNow` command of the
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `ReserveNow` command of the
         command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, the answer of the charge station is the result of the command, and the
-        reservation is stored (and listed) only when the charge station accepts it. Other
-        charge stations get the reservation stored at once.
+        reservation is stored (and listed) only when the charge station accepts it. An OCPP
+        2.0.1 charge station gets `connectorId` as its EVSE (`evseId`, none for 0), the
+        idTag as an `ISO14443` idToken (`Central` for a token of an app user or an ad hoc
+        user of the org) and `parentIdTag` as a `Central` `groupIdToken`. Other charge
+        stations get the reservation stored at once.
       operationId: createReservation
       x-permission: cpms.connector.command
       parameters:
@@ -1534,12 +1542,12 @@ paths:
         '202':
           description: |
             Accepted - reservation request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -1548,7 +1556,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -1595,7 +1603,7 @@ paths:
       description: |
         Cancels a reservation of the charge station.
 
-        For an OCPP 1.6 charge station the request becomes a `CancelReservation` command of
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `CancelReservation` command of
         the command queue (`GET /commands/{commandId}`): it is sent when the charge station
         is connected, the answer of the charge station is the result of the command, and the
         reservation is cancelled in the manager only when the charge station accepts. Other
@@ -1621,12 +1629,12 @@ paths:
         '202':
           description: |
             Accepted - cancellation request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -2211,7 +2219,8 @@ paths:
       description: |
         Remotely starts a charging transaction on the specified charge station.
         This is an async operation that returns immediately with 202 Accepted.
-        For an OCPP 1.6 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command.
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command.
+        An OCPP 2.0.1 charge station gets a `RequestStartTransaction`: `connectorId` is its EVSE (`evseId`), the token is an `ISO14443` idToken, or a `Central` one for a token of an app user or an ad hoc user of the org, and `remoteStartId` is a new random id (the `requestId` of the command). A charging profile is not sent to an OCPP 2.0.1 charge station yet (409 `station_version_unsupported`).
         A token that has reached an energy limit of a session rule of the org that owns the charge station is refused before anything is queued (409 `session_rule_blocked`).
       operationId: remoteStartTransaction
       x-permission: cpms.connector.command
@@ -2232,12 +2241,12 @@ paths:
         '202':
           description: |
             Accepted - remote start initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -2246,7 +2255,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -2276,9 +2285,10 @@ paths:
             The OCPP version of the charge station could not be found when the command
             was queued (error `station_version_unknown`), the charge station may not
             charge because it is pending or decommissioned (error `station_not_active`),
-            or a session rule refuses the token because it has reached its energy limit
+            a session rule refuses the token because it has reached its energy limit
             for the period (error `session_rule_blocked`, followed by the energy used and
-            the limit)
+            the limit), or a charging profile is given for an OCPP 2.0.1 charge station
+            (error `station_version_unsupported`)
           content:
             application/json:
               schema:
@@ -2295,7 +2305,7 @@ paths:
       description: |
         Remotely stops an active charging transaction on the specified charge station.
         This is an async operation that returns immediately with 202 Accepted.
-        For an OCPP 1.6 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command. `transactionId` is then the OCPP transaction id or the id of the transaction in the manager (the id that the transaction list shows); any other value is refused with 400.
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command. For an OCPP 1.6 charge station `transactionId` is the OCPP transaction id or the id of the transaction in the manager (the id that the transaction list shows); any other value is refused with 400. An OCPP 2.0.1 charge station gets a `RequestStopTransaction` for `transactionId` as given (the id that the charge station gave the transaction, which the transaction list shows).
       operationId: remoteStopTransaction
       x-permission: cpms.connector.command
       parameters:
@@ -2315,12 +2325,12 @@ paths:
         '202':
           description: |
             Accepted - remote stop initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -2329,7 +2339,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -2806,11 +2816,12 @@ paths:
         Sends vendor-specific data to a charge station. The data format and semantics are
         defined by the vendor. Supports both OCPP 1.6 and OCPP 2.0.1.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
         The answer then has the id of the command (`commandId`) and no `status`: the status
-        is known when the charge station answers.
+        is known when the charge station answers. An OCPP 2.0.1 charge station gets `data`
+        as a JSON string.
       operationId: sendDataTransfer
       x-permission: cpms.connector.command
       parameters:
@@ -2831,7 +2842,7 @@ paths:
           description: Accepted - data transfer request submitted
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -2840,7 +2851,7 @@ paths:
                 $ref: '#/components/schemas/DataTransferResponse'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -2887,7 +2898,7 @@ paths:
         The next authorization request will query the CSMS. Supports both OCPP 1.6 and
         OCPP 2.0.1.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
       operationId: clearAuthorizationCache
@@ -2903,12 +2914,12 @@ paths:
         '202':
           description: |
             Accepted - cache clear request submitted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -3058,9 +3069,13 @@ paths:
         Changes the operational status of a charge station or specific connector.
         Used to take equipment out of service for maintenance or make it available again.
         Supports both OCPP 1.6 and OCPP 2.0.1. For an OCPP 1.6 charge station `evseId` is
-        not used and a missing `connectorId` is 0 (the whole charge station).
+        not used and a missing `connectorId` is 0 (the whole charge station). An OCPP 2.0.1
+        charge station gets the EVSE, with the connector when one is given; a connector
+        without `evseId` is looked up in the asset model of the charge station (400 when
+        no EVSE or more than one has a connector with the id); neither is the whole charge
+        station.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
       operationId: changeAvailability
@@ -3082,12 +3097,12 @@ paths:
         '202':
           description: |
             Accepted - availability change request submitted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -3096,7 +3111,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -3233,7 +3248,7 @@ paths:
         Returns the current version number of the local authorization list
         stored on the charge station, as the manager knows it.
 
-        With `refresh=true` an OCPP 1.6 charge station is asked for the version instead:
+        With `refresh=true` an OCPP 1.6 or 2.0.1 charge station is asked for the version instead:
         the request queues a `GetLocalListVersion` command and answers 202 with the command;
         the version is the result of the command. Refreshing needs the permission
         `cpms.connector.command` as well. Other charge stations, and a manager whose storage
@@ -3249,7 +3264,7 @@ paths:
             maxLength: 80
         - name: refresh
           in: query
-          description: Ask an OCPP 1.6 charge station for the version of its list
+          description: Ask an OCPP 1.6 or 2.0.1 charge station for the version of its list
           required: false
           schema:
             type: boolean
@@ -3263,11 +3278,11 @@ paths:
                 $ref: '#/components/schemas/LocalListVersionResponse'
         '202':
           description: |
-            With `refresh=true`, for an OCPP 1.6 charge station: the `GetLocalListVersion`
+            With `refresh=true`, for an OCPP 1.6 or 2.0.1 charge station: the `GetLocalListVersion`
             command that asks the charge station
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -3359,11 +3374,14 @@ paths:
         Updates the local authorization list on the specified charge station.
         Supports both full replacement and differential updates.
 
-        For an OCPP 1.6 charge station the request becomes a `SendLocalList` command of the
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `SendLocalList` command of the
         command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, the answer of the charge station is the result of the command, and the
         list and its version change in the manager only when the charge station accepts the
-        update. Other charge stations get the list changed at once.
+        update. An OCPP 2.0.1 charge station gets each idTag as an `ISO14443` idToken
+        (`Central` for a token of an app user or an ad hoc user of the org), `expiryDate` as
+        `cacheExpiryDateTime` and `parentIdTag` as a `Central` `groupIdToken`. Other charge
+        stations get the list changed at once.
       operationId: updateLocalAuthorizationList
       x-permission: cpms.token.write
       parameters:
@@ -3383,12 +3401,12 @@ paths:
         '202':
           description: |
             Accepted - operation queued.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -3397,7 +3415,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -4245,9 +4263,11 @@ paths:
       x-permission: cpms.connector.command
       summary: Request a charge station reset
       description: |
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
+        An OCPP 2.0.1 charge station gets `OnIdle` for `Soft` and `Immediate` for `Hard`,
+        for the EVSE when `evseId` is given.
       parameters:
         - name: csId
           in: path
@@ -4264,12 +4284,12 @@ paths:
         '202':
           description: |
             Reset request accepted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -4278,7 +4298,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -4319,9 +4339,12 @@ paths:
       x-permission: cpms.connector.command
       summary: Request to unlock a connector on a charge station
       description: |
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
+        An OCPP 2.0.1 charge station gets the EVSE of the connector: `evseId`, or else the
+        EVSE of the asset model that has a connector with the id (400 when no EVSE or more
+        than one has it).
       parameters:
         - name: csId
           in: path
@@ -4338,12 +4361,12 @@ paths:
         '202':
           description: |
             Unlock request accepted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -4352,7 +4375,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -4799,6 +4822,31 @@ paths:
         `waitSeconds` the request waits at most that long for the command to reach a final
         status: 200 when it did, otherwise 202 with the command as it is then.
 
+        The OCPP 1.6 actions are those that a central system sends: CancelReservation,
+        CertificateSigned, ChangeAvailability, ChangeConfiguration, ClearCache,
+        ClearChargingProfile, DataTransfer, DeleteCertificate, ExtendedTriggerMessage,
+        GetCompositeSchedule, GetConfiguration, GetDiagnostics, GetInstalledCertificateIds,
+        GetLocalListVersion, GetLog, InstallCertificate, RemoteStartTransaction,
+        RemoteStopTransaction, ReserveNow, Reset, SendLocalList, SetChargingProfile,
+        SignedUpdateFirmware, TriggerMessage, UnlockConnector and UpdateFirmware.
+
+        The OCPP 2.0.1 actions are CancelReservation, ChangeAvailability, ClearCache,
+        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, DataTransfer,
+        DeleteCertificate, GetBaseReport, GetChargingProfiles, GetCompositeSchedule,
+        GetDisplayMessages, GetInstalledCertificateIds, GetLocalListVersion, GetLog,
+        GetMonitoringReport, GetReport, GetTransactionStatus, GetVariables,
+        InstallCertificate, RequestStartTransaction, RequestStopTransaction, ReserveNow,
+        Reset, SendLocalList, SetChargingProfile, SetDisplayMessage, SetMonitoringBase,
+        SetMonitoringLevel, SetNetworkProfile, SetVariables, TriggerMessage and
+        UnlockConnector. CostUpdated and CertificateSigned of OCPP 2.0.1 are sent only by
+        the manager and are refused. A missing or 0 `requestId` of an OCPP 2.0.1 action
+        that has one, and a missing or 0 `remoteStartId` of RequestStartTransaction, are
+        given a value by the manager; the command shows it as `requestId`, as it does the
+        `id` of a ReserveNow.
+
+        The identifiers of tokens in the command that is answered are masked unless the
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+
         The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
         `GetDiagnostics` or `GetLog` may name the file store instead of a URL:
         `cpms-file://{fileId}[?protocol=https|ftp|ftps]` for a firmware image that the
@@ -4858,7 +4906,8 @@ paths:
         '400':
           description: |
             The request is not valid. The error starts with `unknown_action` for an action
-            that the OCPP version of the charge station does not have, with
+            that the OCPP version of the charge station does not have, `internal_action`
+            for an action that only the manager sends, with
             `invalid_payload` (followed by the schema error) for a payload that does not
             match the OCPP schema of the action, and with `invalid_expiry` for an expiry
             that is not in the future or too far away. A payload that names the file store
@@ -4928,7 +4977,8 @@ paths:
       summary: List the commands of a charge station
       description: |
         Lists the commands of the charge station, newest first, with the total number of
-        commands that match the filters.
+        commands that match the filters. The identifiers of tokens are masked unless the
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
       operationId: listChargeStationCommands
       x-permission: cpms.station.read
       parameters:
@@ -5036,6 +5086,10 @@ paths:
   /commands/{commandId}:
     get:
       summary: Read a command
+      description: |
+        The identifiers of tokens in the payload, the result and the progress of the
+        command are masked unless the caller has the permission
+        `cpms.message_log.read_sensitive` (`masked`).
       operationId: getCommand
       x-permission: cpms.station.read
       parameters:
@@ -10162,7 +10216,7 @@ components:
             - LogStatusNotification
         connectorId:
           type: integer
-          description: Optional connector ID. Required for some message types (StatusNotification, MeterValues)
+          description: Optional connector ID. Required for some message types (StatusNotification, MeterValues). For an OCPP 2.0.1 charge station it is the EVSE id (none for 0).
           minimum: 0
     TransferProtocol:
       type: string
@@ -10484,7 +10538,7 @@ components:
         connectorId:
           type: integer
           minimum: 1
-          description: Optional connector ID to start charging on
+          description: Optional connector ID to start charging on. For an OCPP 2.0.1 charge station it is the EVSE id (evseId of RequestStartTransaction).
         chargingProfile:
           $ref: '#/components/schemas/ChargingProfile'
     RemoteStopTransactionRequest:
@@ -10700,7 +10754,7 @@ components:
         connectorId:
           type: integer
           format: int32
-          description: The connector ID to reserve
+          description: The connector ID to reserve. For an OCPP 2.0.1 charge station it is the EVSE id (evseId of ReserveNow; none for 0).
         expiryDate:
           type: string
           format: date-time
@@ -11527,7 +11581,15 @@ components:
           enum:
             - Soft
             - Hard
-          description: Type of reset to perform
+          description: |
+            Type of reset to perform. An OCPP 2.0.1 charge station gets `OnIdle` for
+            `Soft` (it resets once its transactions end) and `Immediate` for `Hard`.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE to reset instead of the whole charge station. Not
+            used for an OCPP 1.6 charge station.
     UnlockConnectorRequest:
       type: object
       required:
@@ -11535,7 +11597,17 @@ components:
       properties:
         connectorId:
           type: integer
-          description: ID of the connector to unlock
+          description: |
+            ID of the connector to unlock. For an OCPP 2.0.1 charge station the id of the
+            connector within its EVSE.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE of the connector. When it is left out, the EVSE of
+            the asset model of the charge station that has the connector is used; when
+            no single EVSE has it the request is refused (400). Not used for an OCPP 1.6
+            charge station.
     SetChargingProfileRequest:
       type: object
       required:
@@ -12144,11 +12216,17 @@ components:
       properties:
         action:
           type: string
-          description: OCPP action name, e.g. Reset
+          description: |
+            OCPP action name of the OCPP version of the charge station, e.g. Reset. The
+            actions that only the manager sends (OCPP 2.0.1 CostUpdated and
+            CertificateSigned) are refused with `internal_action`.
         payload:
           type: object
           additionalProperties: true
-          description: OCPP request payload
+          description: |
+            OCPP request payload. For an OCPP 2.0.1 action with a request id
+            (`requestId`, or `remoteStartId` of RequestStartTransaction) a missing or 0 id
+            is given one by the manager; the command answers with it as `requestId`.
           x-go-type: json.RawMessage
         expiresAt:
           type: string
@@ -12170,6 +12248,7 @@ components:
         - status
         - createdAt
         - expiresAt
+        - masked
       properties:
         id:
           type: string
@@ -12235,6 +12314,19 @@ components:
           type: string
           format: date-time
           description: The command is not sent after this time
+        requestId:
+          type: integer
+          nullable: true
+          description: |
+            OCPP 2.0.1: the id by which the charge station names the command in what it
+            reports later (the `requestId` of the payload, the `remoteStartId` of a
+            RequestStartTransaction, the `id` of a ReserveNow)
+        masked:
+          type: boolean
+          description: |
+            The identifiers of the tokens in the payload, the result and the progress are
+            masked to their last 4 characters, because the caller does not have the
+            permission `cpms.message_log.read_sensitive`
     CommandList:
       type: object
       description: A page of commands

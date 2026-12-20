@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/render"
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -69,7 +70,7 @@ func (s *Server) RequestChargeStationLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	requestId := randomRequestId()
+	requestId := commands.RandomRequestId()
 	if req.RequestId != nil {
 		requestId = *req.RequestId
 	}

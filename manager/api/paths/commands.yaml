@@ -13,6 +13,31 @@ paths:
         `waitSeconds` the request waits at most that long for the command to reach a final
         status: 200 when it did, otherwise 202 with the command as it is then.
 
+        The OCPP 1.6 actions are those that a central system sends: CancelReservation,
+        CertificateSigned, ChangeAvailability, ChangeConfiguration, ClearCache,
+        ClearChargingProfile, DataTransfer, DeleteCertificate, ExtendedTriggerMessage,
+        GetCompositeSchedule, GetConfiguration, GetDiagnostics, GetInstalledCertificateIds,
+        GetLocalListVersion, GetLog, InstallCertificate, RemoteStartTransaction,
+        RemoteStopTransaction, ReserveNow, Reset, SendLocalList, SetChargingProfile,
+        SignedUpdateFirmware, TriggerMessage, UnlockConnector and UpdateFirmware.
+
+        The OCPP 2.0.1 actions are CancelReservation, ChangeAvailability, ClearCache,
+        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, DataTransfer,
+        DeleteCertificate, GetBaseReport, GetChargingProfiles, GetCompositeSchedule,
+        GetDisplayMessages, GetInstalledCertificateIds, GetLocalListVersion, GetLog,
+        GetMonitoringReport, GetReport, GetTransactionStatus, GetVariables,
+        InstallCertificate, RequestStartTransaction, RequestStopTransaction, ReserveNow,
+        Reset, SendLocalList, SetChargingProfile, SetDisplayMessage, SetMonitoringBase,
+        SetMonitoringLevel, SetNetworkProfile, SetVariables, TriggerMessage and
+        UnlockConnector. CostUpdated and CertificateSigned of OCPP 2.0.1 are sent only by
+        the manager and are refused. A missing or 0 `requestId` of an OCPP 2.0.1 action
+        that has one, and a missing or 0 `remoteStartId` of RequestStartTransaction, are
+        given a value by the manager; the command shows it as `requestId`, as it does the
+        `id` of a ReserveNow.
+
+        The identifiers of tokens in the command that is answered are masked unless the
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+
         The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
         `GetDiagnostics` or `GetLog` may name the file store instead of a URL:
         `cpms-file://{fileId}[?protocol=https|ftp|ftps]` for a firmware image that the
@@ -72,7 +97,8 @@ paths:
         '400':
           description: |
             The request is not valid. The error starts with `unknown_action` for an action
-            that the OCPP version of the charge station does not have, with
+            that the OCPP version of the charge station does not have, `internal_action`
+            for an action that only the manager sends, with
             `invalid_payload` (followed by the schema error) for a payload that does not
             match the OCPP schema of the action, and with `invalid_expiry` for an expiry
             that is not in the future or too far away. A payload that names the file store
@@ -142,7 +168,8 @@ paths:
       summary: List the commands of a charge station
       description: |
         Lists the commands of the charge station, newest first, with the total number of
-        commands that match the filters.
+        commands that match the filters. The identifiers of tokens are masked unless the
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
       operationId: listChargeStationCommands
       x-permission: cpms.station.read
       parameters:
@@ -250,6 +277,10 @@ paths:
   /commands/{commandId}:
     get:
       summary: Read a command
+      description: |
+        The identifiers of tokens in the payload, the result and the progress of the
+        command are masked unless the caller has the permission
+        `cpms.message_log.read_sensitive` (`masked`).
       operationId: getCommand
       x-permission: cpms.station.read
       parameters:

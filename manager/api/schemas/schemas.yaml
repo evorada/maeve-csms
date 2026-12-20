@@ -156,7 +156,7 @@ components:
         connectorId:
           type: integer
           description: Optional connector ID. Required for some message types (StatusNotification,
-            MeterValues)
+            MeterValues). For an OCPP 2.0.1 charge station it is the EVSE id (none for 0).
           minimum: 0
     TransferProtocol:
       type: string
@@ -484,7 +484,8 @@ components:
         connectorId:
           type: integer
           minimum: 1
-          description: Optional connector ID to start charging on
+          description: Optional connector ID to start charging on. For an OCPP 2.0.1
+            charge station it is the EVSE id (evseId of RequestStartTransaction).
         chargingProfile:
           $ref: '#/components/schemas/ChargingProfile'
     RemoteStopTransactionRequest:
@@ -703,7 +704,8 @@ components:
         connectorId:
           type: integer
           format: int32
-          description: The connector ID to reserve
+          description: The connector ID to reserve. For an OCPP 2.0.1 charge station it
+            is the EVSE id (evseId of ReserveNow; none for 0).
         expiryDate:
           type: string
           format: date-time
@@ -1547,7 +1549,15 @@ components:
           enum:
           - Soft
           - Hard
-          description: Type of reset to perform
+          description: |
+            Type of reset to perform. An OCPP 2.0.1 charge station gets `OnIdle` for
+            `Soft` (it resets once its transactions end) and `Immediate` for `Hard`.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE to reset instead of the whole charge station. Not
+            used for an OCPP 1.6 charge station.
     UnlockConnectorRequest:
       type: object
       required:
@@ -1555,7 +1565,17 @@ components:
       properties:
         connectorId:
           type: integer
-          description: ID of the connector to unlock
+          description: |
+            ID of the connector to unlock. For an OCPP 2.0.1 charge station the id of the
+            connector within its EVSE.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE of the connector. When it is left out, the EVSE of
+            the asset model of the charge station that has the connector is used; when
+            no single EVSE has it the request is refused (400). Not used for an OCPP 1.6
+            charge station.
     SetChargingProfileRequest:
       type: object
       required:
@@ -2202,11 +2222,17 @@ components:
       properties:
         action:
           type: string
-          description: OCPP action name, e.g. Reset
+          description: |
+            OCPP action name of the OCPP version of the charge station, e.g. Reset. The
+            actions that only the manager sends (OCPP 2.0.1 CostUpdated and
+            CertificateSigned) are refused with `internal_action`.
         payload:
           type: object
           additionalProperties: true
-          description: OCPP request payload
+          description: |
+            OCPP request payload. For an OCPP 2.0.1 action with a request id
+            (`requestId`, or `remoteStartId` of RequestStartTransaction) a missing or 0 id
+            is given one by the manager; the command answers with it as `requestId`.
           x-go-type: json.RawMessage
         expiresAt:
           type: string
@@ -2228,6 +2254,7 @@ components:
       - status
       - createdAt
       - expiresAt
+      - masked
       properties:
         id:
           type: string
@@ -2293,6 +2320,19 @@ components:
           type: string
           format: date-time
           description: The command is not sent after this time
+        requestId:
+          type: integer
+          nullable: true
+          description: |
+            OCPP 2.0.1: the id by which the charge station names the command in what it
+            reports later (the `requestId` of the payload, the `remoteStartId` of a
+            RequestStartTransaction, the `id` of a ReserveNow)
+        masked:
+          type: boolean
+          description: |
+            The identifiers of the tokens in the payload, the result and the progress are
+            masked to their last 4 characters, because the caller does not have the
+            permission `cpms.message_log.read_sensitive`
     CommandList:
       type: object
       description: A page of commands

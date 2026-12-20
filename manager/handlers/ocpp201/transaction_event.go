@@ -99,6 +99,19 @@ type TransactionEventHandler struct {
 	Events events.Emitter
 	// CostUpdates sends the cost so far to the station. Nil: none is sent.
 	CostUpdates *CostUpdates
+	// SessionRules checks a transaction that runs against the energy limits of the
+	// session rules with the energy that each Updated event gives. Nil: no check.
+	SessionRules SessionEnergyChecker
+	// CommandTracker follows the remote starts and stops of the transactions. Nil: they
+	// are not followed.
+	CommandTracker CommandTracker
+}
+
+// SessionEnergyChecker checks a transaction that runs against the energy limits of the
+// session rules (*sessionrules.Evaluator).
+type SessionEnergyChecker interface {
+	// OnSessionEnergy checks a session that runs with the energy that it has delivered.
+	OnSessionEnergy(ctx context.Context, s sessionrules.SessionRef, sessionEnergyWh int64) error
 }
 
 // errResent ends the database transaction of an event that turns out to have been applied
@@ -354,6 +367,11 @@ type recorded struct {
 	tokenSet bool
 	// reservationId is the reservation that the event gave the transaction
 	reservationId *int
+	// remoteStartId is the remoteStartId that the event gave the transaction
+	remoteStartId *int
+	// energyWh is the energy that the transaction has delivered by the newest reading of
+	// an Updated event, as in its session.updated event
+	energyWh *int64
 	// stop is the end that the Ended event wrote
 	stop *store.TransactionDetails
 	// resentTo is the transaction to which the event turned out to have been applied
@@ -502,6 +520,7 @@ func (t TransactionEventHandler) details(chargeStationId string, e *transactionE
 	if req.TransactionInfo.RemoteStartId != nil && stored.RemoteStartId == nil {
 		remoteStartId := *req.TransactionInfo.RemoteStartId
 		details.RemoteStartId = &remoteStartId
+		rec.remoteStartId = &remoteStartId
 	}
 	if req.ReservationId != nil && stored.ReservationId == nil {
 		reservationId := *req.ReservationId
@@ -639,6 +658,7 @@ func (t TransactionEventHandler) emit(ctx context.Context, chargeStationId strin
 			energy := *readings.MeterWh - *transaction.MeterStartWh
 			energyWh = &energy
 		}
+		rec.energyWh = energyWh
 		return emitter.Emit(ctx, sessions.UpdatedEvent(sessions.Updated{
 			StationKey:        chargeStationId,
 			OcppTransactionId: e.transactionId,
@@ -664,15 +684,66 @@ func (t TransactionEventHandler) afterRecord(ctx context.Context, chargeStationI
 	if rec.tokenSet {
 		t.recordTokenGroup(ctx, chargeStationId, rec.transaction, e.idToken)
 	}
+	if rec.remoteStartId != nil {
+		trackCommand(ctx, t.CommandTracker, chargeStationId, "TransactionEvent", func(tracker CommandTracker) {
+			tracker.OnRemoteStartId(ctx, chargeStationId, *rec.remoteStartId, e.transactionId)
+		})
+	}
 
 	switch {
 	case e.ends():
 		t.CostUpdates.Forget(chargeStationId, e.transactionId)
 		t.analyse(ctx, chargeStationId, e.transactionId)
 		response.TotalCost = t.finalCost(ctx, chargeStationId, e.transactionId)
+		var reason string
+		if rec.stop != nil && rec.stop.StopReason != nil {
+			reason = *rec.stop.StopReason
+		}
+		trackCommand(ctx, t.CommandTracker, chargeStationId, "TransactionEvent", func(tracker CommandTracker) {
+			tracker.OnTransactionEnded(ctx, chargeStationId, e.transactionId, reason)
+		})
 	case e.req.EventType == types.TransactionEventEnumTypeUpdated && !rec.created:
 		t.storeCost(ctx, chargeStationId, e.transactionId, cost)
 		t.sendCost(ctx, chargeStationId, rec.transaction, cost)
+		t.checkSessionEnergy(ctx, chargeStationId, rec.transaction, rec.energyWh)
+	}
+}
+
+// checkSessionEnergy gives the session rules the energy that a transaction that runs has
+// delivered so far (as in its session.updated event): a rule whose energy limit it
+// crossed has the station stop it. The rules of the org of the transaction apply, also
+// when the charge station has moved to another org since it started; a transaction of
+// the legacy org belongs to the org of its charge station. Nothing here fails the event.
+func (t TransactionEventHandler) checkSessionEnergy(ctx context.Context, chargeStationId string, transaction *store.Transaction,
+	energyWh *int64) {
+	if t.SessionRules == nil || transaction == nil || energyWh == nil || hasEnded(transaction) {
+		return
+	}
+	logAttrs := []any{slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transaction.TransactionId)}
+	orgId, err := t.orgOf(ctx, chargeStationId, transaction)
+	if err != nil {
+		slog.Error("failed to find the org of a transaction, its session rules are not checked", append(logAttrs, "err", err)...)
+		trace.SpanFromContext(ctx).RecordError(err)
+		return
+	}
+	s := sessionrules.SessionRef{
+		OrgId:             orgId,
+		StationKey:        chargeStationId,
+		OcppVersion:       transport.OcppVersion201,
+		TransactionId:     transaction.TransactionId,
+		OcppTransactionId: transaction.TransactionId,
+		TokenUid:          transaction.IdToken,
+		ConnectorId:       transaction.ConnectorId,
+	}
+	if transaction.TokenGroupId != nil {
+		s.TokenGroupId = *transaction.TokenGroupId
+	}
+	if transaction.StartedAt != nil {
+		s.StartedAt = *transaction.StartedAt
+	}
+	if err := t.SessionRules.OnSessionEnergy(ctx, s, *energyWh); err != nil {
+		slog.Error("failed to check a running transaction against its session rules", append(logAttrs, "err", err)...)
+		trace.SpanFromContext(ctx).RecordError(err)
 	}
 }
 

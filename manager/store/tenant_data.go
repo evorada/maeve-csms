@@ -658,7 +658,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 
 	commands := masked(plain("id", "org_id", "station_key", "ocpp_version", "action", "payload", "status", "result",
 		"error_code", "error_description", "progress", "progress_at", "actor", "created_at", "sent_at",
-		"completed_at", "expires_at", "redact_paths"), TenantDataMaskOcpp, "payload", "result", "progress")
+		"completed_at", "expires_at", "redact_paths", "request_id"), TenantDataMaskOcpp, "payload", "result", "progress")
 	payload := column(commands, "payload")
 	payload.Filter = TenantDataFilterRedact
 	payload.PathsFrom = "redact_paths"

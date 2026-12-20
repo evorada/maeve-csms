@@ -179,6 +179,9 @@ func getCommandService(settings commands.Config, storageType string, engine stor
 		SchemaFS:       schemas.OcppSchemas,
 		Clock:          clock.RealClock{},
 		Config:         settings,
+		// the request ids come first: the preprocessors that are added later (the
+		// locations of the files) see the payload with its request id
+		Preprocessors: []commands.Preprocessor{commands.RequestIds{}},
 	}
 	dispatcher.AfterCompletion = []commands.CompletionHook{
 		&onboarding.Approvals{Store: engine, Tx: engine, Events: domainEvents, Commands: service},
@@ -209,6 +212,15 @@ func commandObserver(dispatcher *commands.Dispatcher) handlers.CallOutcomeObserv
 // transactions and connector statuses, or a nil interface (not a nil pointer) when there
 // is no command queue.
 func commandTracker(tracker *commands.Tracker) ocpp16.CommandTracker {
+	if tracker == nil {
+		return nil
+	}
+	return tracker
+}
+
+// commandTracker201 returns the tracker as what the OCPP 2.0.1 handlers tell about the
+// transactions, or a nil interface (not a nil pointer) when there is no command queue.
+func commandTracker201(tracker *commands.Tracker) ocpp201.CommandTracker {
 	if tracker == nil {
 		return nil
 	}
