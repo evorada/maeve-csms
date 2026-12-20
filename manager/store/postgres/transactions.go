@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -289,6 +290,10 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 		IDTokenGroup:    textFromString(details.IdTokenGroup),
 		ReservationID:   toNullInt32(details.ReservationId),
 		TokenGroupID:    tokenGroupId,
+		TokenUid:        textFromString(details.IdToken),
+		TokenType:       textFromString(details.TokenType),
+		RemoteStartID:   toNullInt32(details.RemoteStartId),
+		ChargingState:   textFromString(details.ChargingState),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update transaction details for %s/%s: %w", chargeStationId, transactionId, err)
@@ -298,6 +303,34 @@ func (s *Store) UpdateTransactionDetails(ctx context.Context, chargeStationId, t
 	}
 
 	return nil
+}
+
+// AdvanceTransactionSeqNo stores the seqNo of an event as the last seqNo of the
+// transaction when it is above the one stored. When no row is changed, the transaction
+// has that seqNo or a higher one, or does not exist: which, a second read tells.
+func (s *Store) AdvanceTransactionSeqNo(ctx context.Context, chargeStationId, transactionId string, seqNo int) (bool, error) {
+	if seqNo < 0 || seqNo > math.MaxInt32 {
+		return false, fmt.Errorf("advance the seqNo of transaction %s/%s: %d is not a seqNo", chargeStationId, transactionId, seqNo)
+	}
+	rows, err := s.writeQueries(ctx).AdvanceTransactionSeqNo(ctx, AdvanceTransactionSeqNoParams{
+		ChargeStationID: chargeStationId,
+		ID:              transactionId,
+		SeqNo:           int32(seqNo),
+	})
+	if err != nil {
+		return false, fmt.Errorf("advance the seqNo of transaction %s/%s: %w", chargeStationId, transactionId, err)
+	}
+	if rows > 0 {
+		return true, nil
+	}
+	exists, err := s.writeQueries(ctx).TransactionExists(ctx, TransactionExistsParams{ChargeStationID: chargeStationId, ID: transactionId})
+	if err != nil {
+		return false, fmt.Errorf("advance the seqNo of transaction %s/%s: %w", chargeStationId, transactionId, err)
+	}
+	if !exists {
+		return false, fmt.Errorf("transaction %s/%s: %w", chargeStationId, transactionId, store.ErrNotFound)
+	}
+	return false, nil
 }
 
 // SetTransactionTariff stores the tariff version and the tariff source of a transaction
@@ -679,6 +712,9 @@ func transactionSummary(txn *Transaction) *store.Transaction {
 		StopReason:        stringFromText(txn.StoppedReason),
 		IdTokenGroup:      stringFromText(txn.IDTokenGroup),
 		ReservationId:     fromNullInt32(txn.ReservationID),
+		RemoteStartId:     fromNullInt32(txn.RemoteStartID),
+		ChargingState:     stringFromText(txn.ChargingState),
+		LastSeqNo:         fromNullInt32(txn.LastSeqNo),
 		TokenGroupId:      optionalUUIDString(txn.TokenGroupID),
 		OrgId:             uuidString(txn.OrgID),
 		TariffId:          optionalUUIDString(txn.TariffID),

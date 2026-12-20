@@ -56,9 +56,11 @@ var catalogue = map[transport.OcppVersion]map[string]ActionSpec{
 		ocpp16Action("UnlockConnector", 5*time.Minute, "Unlocked"),
 		ocpp16Action("UpdateFirmware", 24*time.Hour),
 	),
-	// OCPP 2.0.1: only what the onboarding of a station needs so far, its new password
-	// and the BootNotification that follows it
+	// OCPP 2.0.1: what the onboarding of a station needs, its new password and the
+	// BootNotification that follows it, and the cost so far of a transaction, which is of
+	// no use once it is old
 	transport.OcppVersion201: actionsOf(
+		ocpp201Action("CostUpdated", 2*time.Minute),
 		ocpp201Action("SetVariables", 0),
 		ocpp201Action("TriggerMessage", 0, "Accepted"),
 	),

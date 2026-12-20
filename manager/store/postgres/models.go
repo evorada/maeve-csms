@@ -841,6 +841,9 @@ type Transaction struct {
 	CostRatedAt     pgtype.Timestamptz `db:"cost_rated_at" json:"cost_rated_at"`
 	NoCdr           bool               `db:"no_cdr" json:"no_cdr"`
 	TokenGroupID    pgtype.UUID        `db:"token_group_id" json:"token_group_id"`
+	RemoteStartID   pgtype.Int4        `db:"remote_start_id" json:"remote_start_id"`
+	ChargingState   pgtype.Text        `db:"charging_state" json:"charging_state"`
+	LastSeqNo       pgtype.Int4        `db:"last_seq_no" json:"last_seq_no"`
 }
 
 type TransactionMeterValue struct {

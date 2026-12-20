@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/thoughtworks/maeve-csms/manager/config"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/services"
+)
+
+func TestConfigureOcpp201(t *testing.T) {
+	newConfig := func(t *testing.T, toml string) *config.BaseConfig {
+		cfg := newTestConfig(t)
+		cfg.ContractCertValidator.Ocsp.RootCertProvider.File.FileNames = []string{"testdata/root_ca.pem"}
+		require.NoError(t, cfg.Load(strings.NewReader(toml)))
+		return cfg
+	}
+	transactionEventsOf := func(t *testing.T, settings *config.Config) ocpp201.TransactionEventHandler {
+		t.Helper()
+		handler, ok := routerOf(t, settings.Ocpp201Handler).CallRoutes["TransactionEvent"].Handler.(ocpp201.TransactionEventHandler)
+		require.True(t, ok)
+		return handler
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, ""))
+		require.NoError(t, err)
+		handler := transactionEventsOf(t, settings)
+
+		// the cost so far goes to the station at most once a minute, on a change of a cent
+		require.NotNil(t, handler.CostUpdates)
+		assert.Equal(t, time.Minute, handler.CostUpdates.Interval)
+		assert.Equal(t, 0.01, handler.CostUpdates.MinDelta)
+		assert.Same(t, settings.Commands, handler.CostUpdates.Commands)
+		assert.Equal(t, settings.Events, handler.Events)
+
+		// the tokens are authorised as those of OCPP 1.6: any token where the station
+		// accepts any, and with the session rules
+		authorize, ok := routerOf(t, settings.Ocpp201Handler).CallRoutes["Authorize"].Handler.(ocpp201.AuthorizeHandler)
+		require.True(t, ok)
+		for _, auth := range []services.TokenAuthService{handler.TokenAuthService, authorize.TokenAuthService} {
+			service, ok := auth.(*services.OcppTokenAuthService)
+			require.True(t, ok)
+			assert.True(t, service.AllowAnyToken)
+			require.NotNil(t, settings.SessionRules)
+			assert.Same(t, settings.SessionRules, service.SessionRules)
+		}
+	})
+
+	t.Run("cost_updated_interval and cost_updated_min_delta", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, "[ocpp201]\ncost_updated_interval = \"0s\"\ncost_updated_min_delta = 0.0\n"))
+		require.NoError(t, err)
+		handler := transactionEventsOf(t, settings)
+		assert.Zero(t, handler.CostUpdates.Interval)
+		assert.Zero(t, handler.CostUpdates.MinDelta)
+	})
+
+	for name, tc := range map[string]struct{ toml, err string }{
+		"an interval that cannot be read": {"cost_updated_interval = \"a minute\"", "failed to parse ocpp201.cost_updated_interval"},
+		"a negative interval":             {"cost_updated_interval = \"-1m\"", "ocpp201.cost_updated_interval must be positive: -1m"},
+		"a negative smallest change":      {"cost_updated_min_delta = -0.01", "ocpp201.cost_updated_min_delta must be a number of zero or more: -0.01"},
+		"a smallest change that is nan":   {"cost_updated_min_delta = nan", "ocpp201.cost_updated_min_delta must be a number of zero or more: NaN"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings, err := config.Configure(context.TODO(), newConfig(t, "[ocpp201]\n"+tc.toml+"\n"))
+			assert.ErrorContains(t, err, tc.err)
+			assert.Nil(t, settings)
+		})
+	}
+}

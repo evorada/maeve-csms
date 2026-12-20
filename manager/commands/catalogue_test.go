@@ -26,8 +26,25 @@ var ocpp16Actions = []string{
 
 func TestCatalogueHasTheOcpp16Actions(t *testing.T) {
 	assert.Equal(t, ocpp16Actions, commands.Actions(transport.OcppVersion16))
-	// of OCPP 2.0.1 only what the onboarding of a station sends so far
-	assert.Equal(t, []string{"SetVariables", "TriggerMessage"}, commands.Actions(transport.OcppVersion201))
+	// of OCPP 2.0.1 what the onboarding of a station sends and the cost so far of a
+	// transaction
+	assert.Equal(t, []string{"CostUpdated", "SetVariables", "TriggerMessage"}, commands.Actions(transport.OcppVersion201))
+}
+
+// The cost so far of a transaction expires after 2 minutes: a station that was away
+// longer gets a newer one. Its response has no status.
+func TestCatalogueHasTheCostUpdatedOfOcpp201(t *testing.T) {
+	spec, ok := commands.Lookup(transport.OcppVersion201, "CostUpdated")
+	require.True(t, ok)
+	assert.Equal(t, transport.OcppVersion201, spec.Version)
+	assert.Equal(t, "ocpp201/CostUpdatedRequest.json", spec.RequestSchema)
+	assert.Equal(t, "ocpp201/CostUpdatedResponse.json", spec.ResponseSchema)
+	assert.Empty(t, spec.AcceptedStatuses)
+	assert.Equal(t, 2*time.Minute, spec.DefaultTTL)
+	for _, file := range []string{spec.RequestSchema, spec.ResponseSchema} {
+		_, err := schemas.Compile(schemas.OcppSchemas, file)
+		assert.NoError(t, err, file)
+	}
 }
 
 func TestCatalogueHasTheOcpp201ActionsOfTheOnboarding(t *testing.T) {

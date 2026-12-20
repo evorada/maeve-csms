@@ -13,6 +13,10 @@ import (
 type Querier interface {
 	AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error)
 	AddMeterValues(ctx context.Context, arg AddMeterValuesParams) error
+	// The last seqNo of a transaction only goes up: no row is changed when the transaction
+	// has the seqNo or a higher one already. The row that is changed stays locked until the
+	// database transaction ends.
+	AdvanceTransactionSeqNo(ctx context.Context, arg AdvanceTransactionSeqNoParams) (int64, error)
 	// The enabled rules of a kind that an org has for itself and for what a session is
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
@@ -585,6 +589,7 @@ type Querier interface {
 	// instances can write the same row in any order.
 	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
+	TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error)
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another
 	// station is at it: no row is changed otherwise. It loses its default tariff, which

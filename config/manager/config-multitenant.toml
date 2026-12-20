@@ -196,6 +196,14 @@ migrations_path = "file:///migrations"
 # [charging_profiles]
 # session_limit_stack_level = 0
 
+# An OCPP 2.0.1 charge station gets the cost so far of a transaction as a CostUpdated: at
+# most once in the interval, and only when the cost changed by the smallest change or
+# more. These are the defaults. See "The cost of a transaction" in manager/config/README.md.
+#
+# [ocpp201]
+# cost_updated_interval = "60s"
+# cost_updated_min_delta = 0.01
+
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a
 # session has no price.

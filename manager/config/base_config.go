@@ -47,6 +47,7 @@ type BaseConfig struct {
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
+	Ocpp201                   Ocpp201Config                   `mapstructure:"ocpp201" toml:"ocpp201"`
 	ChargingProfiles          ChargingProfilesConfig          `mapstructure:"charging_profiles" toml:"charging_profiles"`
 	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
 	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
@@ -199,6 +200,10 @@ var DefaultConfig = BaseConfig{
 		StopCommandTTL:    sessionrules.DefaultStopCommandTTL.String(),
 		TimeLimitInterval: sessionrules.DefaultTimeLimitInterval.String(),
 		EventRetention:    sessionrules.DefaultEventRetention.String(),
+	},
+	Ocpp201: Ocpp201Config{
+		CostUpdatedInterval: DefaultCostUpdatedInterval.String(),
+		CostUpdatedMinDelta: DefaultCostUpdatedMinDelta,
 	},
 	MessageLog: MessageLogConfig{
 		Enabled:         true,

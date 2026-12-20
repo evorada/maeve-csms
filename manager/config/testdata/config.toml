@@ -62,6 +62,10 @@ stop_command_ttl = "30m"
 time_limit_interval = "2m"
 event_retention = "720h"
 
+[ocpp201]
+cost_updated_interval = "2m"
+cost_updated_min_delta = 0.05
+
 [message_log]
 enabled = false
 max_payload_bytes = 65536

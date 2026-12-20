@@ -13,6 +13,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -28,7 +29,10 @@ import (
 // of a transaction that ends. sessionService (may be nil) works out what a transaction
 // costs. statusRecorder (may be nil) stores the statuses that the connectors report, with
 // their history; it is the recorder of the OCPP 1.6 router too. Without one the statuses
-// are stored, and no history is kept and no event emitted.
+// are stored, and no history is kept and no event emitted. domainEvents (may be nil)
+// emits the session events of the transactions. sessionRules (may be nil) applies the
+// session rules to the tokens that the stations present. costUpdates (may be nil) sends
+// the cost so far of the transactions to their stations.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -43,10 +47,33 @@ func NewRouter(emitter transport.Emitter,
 	tariffSelector *tariffs.Selector,
 	analyzer *rating.Analyzer,
 	sessionService *sessions.Service,
-	statusRecorder *status.Recorder) transport.MessageHandler {
+	statusRecorder *status.Recorder,
+	domainEvents events.Emitter,
+	sessionRules *sessionrules.Evaluator,
+	costUpdates *CostUpdates) transport.MessageHandler {
 
 	if statusRecorder == nil {
 		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
+	}
+	if domainEvents == nil {
+		domainEvents = events.NopEmitter{}
+	}
+	// a nil evaluator is no checker at all, not a checker that is nil
+	var ruleChecker services.SessionRuleChecker
+	if sessionRules != nil {
+		ruleChecker = sessionRules
+	}
+	// the tokens of Authorize and of the transactions are authorised alike: an unknown
+	// token is accepted where the station accepts any token, and the session rules apply
+	tokenAuth := func() *services.OcppTokenAuthService {
+		return &services.OcppTokenAuthService{
+			Clock:         clk,
+			TokenStore:    engine,
+			OrgResolver:   orgResolver,
+			Registry:      engine,
+			AllowAnyToken: true,
+			SessionRules:  ruleChecker,
+		}
 	}
 
 	return &handlers.Router{
@@ -60,13 +87,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/AuthorizeRequest.json",
 				ResponseSchema: "ocpp201/AuthorizeResponse.json",
 				Handler: AuthorizeHandler{
-					// PENDING: inject token auth service
-					TokenAuthService: &services.OcppTokenAuthService{
-						Clock:       clk,
-						TokenStore:  engine,
-						OrgResolver: orgResolver,
-						Registry:    engine,
-					},
+					TokenAuthService:             tokenAuth(),
 					CertificateValidationService: certValidationService,
 				},
 			},
@@ -237,18 +258,15 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/TransactionEventRequest.json",
 				ResponseSchema: "ocpp201/TransactionEventResponse.json",
 				Handler: TransactionEventHandler{
-					Store: engine,
-					TokenAuthService: &services.OcppTokenAuthService{
-						Clock:       clk,
-						TokenStore:  engine,
-						OrgResolver: orgResolver,
-						Registry:    engine,
-					},
-					Sessions:       sessionService,
-					TariffSelector: tariffSelector,
-					OrgResolver:    orgResolver,
-					Clock:          clk,
-					Analyzer:       analyzer,
+					Store:            engine,
+					TokenAuthService: tokenAuth(),
+					Sessions:         sessionService,
+					TariffSelector:   tariffSelector,
+					OrgResolver:      orgResolver,
+					Clock:            clk,
+					Analyzer:         analyzer,
+					Events:           domainEvents,
+					CostUpdates:      costUpdates,
 				},
 			},
 		},

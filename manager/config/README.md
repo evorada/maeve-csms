@@ -88,6 +88,8 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| ocpp201       | cost_updated_interval       | string | The shortest time between two `CostUpdated` messages that give an OCPP 2.0.1 charge station the cost so far of one of its transactions, e.g. "60s" (the default). 0 or more; "0s" sends every change. See [the cost of a transaction](#the-cost-of-a-transaction) |
+| ocpp201       | cost_updated_min_delta      | float  | How much the cost so far (with VAT, in the currency of the tariff) must have changed since the last `CostUpdated` of the transaction before another one is sent, e.g. `0.01` (the default). 0 or more. Write zero as `0.0`: the TOML reader of the manager fails on the integer `0` here |
 | charging_profiles | session_limit_stack_level | int  | The `stackLevel` of the TxProfile that limits a session that runs (`PUT /cs/{csId}/transaction/{transactionId}/limit`), e.g. `0` (the default). 0 or more. The profile is a TxProfile of the transaction: `chargingProfileId` and `transactionId` are the OCPP transaction id, `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the limit. A charge station refuses a level above its `ChargeProfileMaxStackLevel`. OCPP 1.6 charge stations only |
 | message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
@@ -2333,8 +2335,8 @@ While a transaction runs, its cost so far is worked out with its meter values (O
 worked out, and the answer to an OCPP 2.0.1 Ended event has it as `totalCost`, with VAT. The cost is stored with
 the transaction (`cost_currency`, `cost_excl_vat`, `cost_incl_vat`, `cost_final`, `cost_rated_at`; `last_cost`
 has the amount with VAT), and the transaction API shows it as `cost` (`currency`, `exclVat`, `inclVat`, `final`)
-beside `tariffId` and `tariffVersion`. The `session.updated` and `session.completed` events of an OCPP 1.6
-transaction carry it as `cost`, when it was worked out for them:
+beside `tariffId` and `tariffVersion`. The `session.updated` and `session.completed` events of a transaction
+(OCPP 1.6 and OCPP 2.0.1 alike) carry it as `cost`, when it was worked out for them:
 
 | Field            | Description |
 |------------------|-------------|
@@ -2344,6 +2346,22 @@ transaction carry it as `cost`, when it was worked out for them:
 | `tariff_id`, `tariff_version` | The tariff version that the session was rated with; left out for a session without a tariff |
 | `energy_wh`      | The energy that the cost is for |
 | `charging_s`, `parking_s` | The charging and the idle time in seconds that the cost is for |
+
+An OCPP 2.0.1 charge station gets the cost so far of a transaction (with VAT) as a `CostUpdated`, which goes
+through the command queue (actor `svc:running-cost`) and expires after 2 minutes, so that a station that was away
+does not get an old cost. A transaction gets one at most once in `[ocpp201] cost_updated_interval` (60 seconds by
+default), and only when its cost changed by `cost_updated_min_delta` (0.01 by default) or more since the last one
+(since 0 for the first); a transaction without a token and without a tariff gets none, and the end of a
+transaction is answered with its `totalCost` instead. What was sent last is kept in the memory of the instance
+that sent it: after a restart, or on another instance, the next cost so far is sent when it differs by the
+smallest change from 0. A `CostUpdated` that cannot be queued is logged, and the answer to the station is the
+same; there is no `CostUpdated` without a command queue (Firestore).
+
+```toml
+[ocpp201]
+cost_updated_interval = "60s"
+cost_updated_min_delta = 0.01
+```
 
 The rating never holds up or fails the answer to the charge station, and never stops a transaction: each rating
 has at most 2 seconds, and when it fails that is logged and the event, the answer or the transaction is left
@@ -2615,7 +2633,9 @@ records what it would do until it is updated with `dry_run = false`.
   charge station stops it. A remote start of such a token is refused before it is queued: `POST
   /cs/{csId}/start-transaction` answers `409` with the error `session_rule_blocked`, and an OCPI `START_SESSION`
   `REJECTED`. The rules of the org that owns the charge station apply. A token that the token store does not
-  have (one accepted through `allow_any_token`) is not refused.
+  have (one accepted through `allow_any_token`) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
+  `TransactionEvent` that starts or runs a transaction, are refused alike (`Blocked` or `Invalid`, with the current
+  time as `cacheExpiryDateTime`); the token of an Ended event is not checked.
 * **A session that runs.** With the meter values of an OCPP 1.6 session the energy of its period (the period in
   which it started) and the energy of the session so far are added up. Once they reach the limit the session is
   stopped: a `RemoteStopTransaction` is queued with the actor `svc:session-rules`, once, unless the rule says

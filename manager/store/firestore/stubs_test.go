@@ -411,6 +411,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListOpenTransactions(ctx, "", "", 10)
 			return err
 		},
+		"AdvanceTransactionSeqNo": func() error {
+			_, err := s.AdvanceTransactionSeqNo(ctx, "cs001", "tx001", 1)
+			return err
+		},
 		"CreateSessionRule": func() error {
 			return s.CreateSessionRule(ctx, &store.SessionRule{})
 		},

@@ -69,8 +69,25 @@ UPDATE transactions SET
     id_token_group  = COALESCE(sqlc.narg('id_token_group'), id_token_group),
     reservation_id  = COALESCE(sqlc.narg('reservation_id'), reservation_id),
     token_group_id  = COALESCE(sqlc.narg('token_group_id'), token_group_id),
+    token_uid       = COALESCE(sqlc.narg('token_uid'), token_uid),
+    token_type      = COALESCE(sqlc.narg('token_type'), token_type),
+    remote_start_id = COALESCE(sqlc.narg('remote_start_id'), remote_start_id),
+    charging_state  = COALESCE(sqlc.narg('charging_state'), charging_state),
     updated_at      = NOW()
 WHERE charge_station_id = sqlc.arg('charge_station_id') AND id = sqlc.arg('id');
+
+-- The last seqNo of a transaction only goes up: no row is changed when the transaction
+-- has the seqNo or a higher one already. The row that is changed stays locked until the
+-- database transaction ends.
+-- name: AdvanceTransactionSeqNo :execrows
+UPDATE transactions SET
+    last_seq_no = sqlc.arg('seq_no')::int,
+    updated_at  = NOW()
+WHERE charge_station_id = sqlc.arg('charge_station_id') AND id = sqlc.arg('id')
+  AND (last_seq_no IS NULL OR last_seq_no < sqlc.arg('seq_no')::int);
+
+-- name: TransactionExists :one
+SELECT EXISTS (SELECT 1 FROM transactions WHERE charge_station_id = $1 AND id = $2);
 
 -- The tariff of a transaction is set once: no row is changed when the transaction has a
 -- tariff source already.

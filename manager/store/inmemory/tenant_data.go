@@ -300,7 +300,8 @@ func transactionTenantDataRow(t *store.Transaction) tenantDataRow {
 		"updated_seq_no": t.UpdatedSeqNoCount, "offline": t.Offline, "last_cost": t.LastCost, "evse_id": t.EvseId,
 		"connector_id": t.ConnectorId, "energy_wh": t.EnergyWh, "reservation_id": t.ReservationId,
 		"tariff_id": t.TariffId, "tariff_version": t.TariffVersion, "tariff_source": t.TariffSource,
-		"no_cdr": t.NoCdr}
+		"no_cdr": t.NoCdr, "remote_start_id": t.RemoteStartId, "charging_state": t.ChargingState,
+		"last_seq_no": t.LastSeqNo}
 }
 
 func cdrTenantDataRow(c *store.Cdr) tenantDataRow {

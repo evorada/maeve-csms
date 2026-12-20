@@ -45,6 +45,8 @@ type tariffFixture struct {
 	engine                           *inmemory.Store
 	handler                          handlers.TransactionEventHandler
 	regular, adhoc, second, employee *store.Tariff
+	// nextSeqNo is the seqNo of the next event of a transaction (sendAt, answer)
+	nextSeqNo map[string]int
 }
 
 func tariffVersion(pricePerKwh money.Amount) *store.TariffVersion {
@@ -139,10 +141,24 @@ func transactionEvent(eventType types.TransactionEventEnumType, transactionId, i
 	return req
 }
 
+// numbered numbers the event as the station does: an event without a seqNo gets the one
+// after the seqNo of the event before it of the transaction.
+func (f *tariffFixture) numbered(stationKey string, req *types.TransactionEventRequestJson) *types.TransactionEventRequestJson {
+	if f.nextSeqNo == nil {
+		f.nextSeqNo = map[string]int{}
+	}
+	key := stationKey + "/" + req.TransactionInfo.TransactionId
+	if req.SeqNo == 0 {
+		req.SeqNo = f.nextSeqNo[key]
+	}
+	f.nextSeqNo[key] = req.SeqNo + 1
+	return req
+}
+
 // send handles the event at the station and returns the stored transaction of the event.
 func (f *tariffFixture) sendAt(t *testing.T, stationKey string, req *types.TransactionEventRequestJson) *store.Transaction {
 	t.Helper()
-	resp, err := f.handler.HandleCall(context.Background(), stationKey, req)
+	resp, err := f.handler.HandleCall(context.Background(), stationKey, f.numbered(stationKey, req))
 	require.NoError(t, err)
 	require.IsType(t, &types.TransactionEventResponseJson{}, resp)
 	transaction, err := f.engine.FindTransaction(context.Background(), stationKey, req.TransactionInfo.TransactionId)
@@ -239,7 +255,6 @@ func TestTheTariffVersionOfATransactionStays(t *testing.T) {
 		transactionEvent(types.TransactionEventEnumTypeUpdated, "tx-1", "EMP00001", 1, 2),
 		transactionEvent(types.TransactionEventEnumTypeEnded, "tx-1", "RFID0001", 1, 1),
 	} {
-		req.SeqNo = 1
 		first = f.send(t, req)
 		assertTariff(t, f.regular, 1, tariffs.SourceConnector, first, "%s", req.EventType)
 	}
@@ -263,7 +278,6 @@ func TestTheTariffIsChosenWithTheFirstEventThatNamesTheEvse(t *testing.T) {
 	// only the Ended event names the EVSE
 	f.send(t, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-2", ""))
 	ended := transactionEvent(types.TransactionEventEnumTypeEnded, "tx-2", "ADHOC001", 1, 1)
-	ended.SeqNo = 1
 	assertTariff(t, f.adhoc, 1, tariffs.SourceConnectorAdhoc, f.send(t, ended), "the token of the event that names the EVSE")
 }
 
@@ -347,7 +361,7 @@ func TestTransactionEventIsAnsweredWithoutATariffThatCannotBeChosen(t *testing.T
 		tariffStore := &downTariffStore{TariffStore: f.engine, err: errDown}
 		f.handler.TariffSelector.Tariffs = tariffStore
 
-		resp, err := f.handler.HandleCall(context.Background(), tariffStation, started)
+		resp, err := f.handler.HandleCall(context.Background(), tariffStation, f.numbered(tariffStation, started))
 
 		require.NoError(t, err)
 		assert.Equal(t, want, resp)
@@ -363,9 +377,8 @@ func TestTransactionEventIsAnsweredWithoutATariffThatCannotBeChosen(t *testing.T
 	})
 
 	for name, engine := range map[string]*faultyEngine{
-		"the tariff cannot be stored":    {setTariffErr: errDown},
-		"the backend keeps no tariff":    {setTariffErr: store.ErrNotImplemented},
-		"the transaction cannot be read": {findErr: errDown},
+		"the tariff cannot be stored": {setTariffErr: errDown},
+		"the backend keeps no tariff": {setTariffErr: store.ErrNotImplemented},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newTariffFixture(t)
@@ -380,11 +393,26 @@ func TestTransactionEventIsAnsweredWithoutATariffThatCannotBeChosen(t *testing.T
 			require.NoError(t, err)
 			require.NotNil(t, transaction, "the transaction is stored")
 			assertNoTariff(t, transaction)
-			if engine.findErr != nil {
-				assert.Zero(t, engine.setTariffCalls)
-			}
 		})
 	}
+
+	// the transaction must be read to know whether the event was applied before: an event
+	// whose transaction cannot be read fails, as an event that cannot be stored does, and
+	// the station sends it again
+	t.Run("the transaction cannot be read", func(t *testing.T) {
+		f := newTariffFixture(t)
+		engine := &faultyEngine{Engine: f.engine, findErr: errDown}
+		f.handler.Store = engine
+
+		resp, err := f.handler.HandleCall(context.Background(), tariffStation, started)
+
+		assert.ErrorIs(t, err, errDown)
+		assert.Nil(t, resp)
+		transaction, err := f.engine.FindTransaction(context.Background(), tariffStation, "tx-1")
+		require.NoError(t, err)
+		assert.Nil(t, transaction, "nothing is stored")
+		assert.Zero(t, engine.setTariffCalls)
+	})
 }
 
 // primaryReads is a store that counts the reads of a transaction for its tariff: all of
@@ -410,7 +438,9 @@ func (s *primaryReads) FindTransaction(ctx context.Context, chargeStationId, tra
 
 // The transaction of an event is read in a database transaction: that read is on the
 // primary, where the transaction is, also while a read replica is behind. It is read
-// without its meter values, which are many by the end of a long session.
+// without its meter values, which are many by the end of a long session: once before the
+// event is stored, and once more after the event created it, for the org that the store
+// gave it.
 func TestTheTransactionIsReadOnThePrimaryForItsTariff(t *testing.T) {
 	f := newTariffFixture(t)
 	fixture := eventstest.New(f.engine, tariffOrgA, f.handler.Clock)
@@ -420,19 +450,21 @@ func TestTheTransactionIsReadOnThePrimaryForItsTariff(t *testing.T) {
 	_, err := f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-1", "RFID0001", 1, 1))
 
 	require.NoError(t, err)
-	assert.Equal(t, 1, backend.finds)
-	assert.Equal(t, 1, backend.inTx)
+	assert.Equal(t, 2, backend.finds)
+	assert.Equal(t, 2, backend.inTx)
 	transaction, err := f.engine.FindTransaction(context.Background(), tariffStation, "tx-1")
 	require.NoError(t, err)
 	assertTariff(t, f.regular, 1, tariffs.SourceConnector, transaction)
 
 	// every later event that names the EVSE looks whether the transaction has its tariff
-	for i := 0; i < 3; i++ {
-		_, err = f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(types.TransactionEventEnumTypeUpdated, "tx-1", "", 1, 1))
+	for seqNo := 1; seqNo <= 3; seqNo++ {
+		updated := transactionEvent(types.TransactionEventEnumTypeUpdated, "tx-1", "", 1, 1)
+		updated.SeqNo = seqNo
+		_, err = f.handler.HandleCall(context.Background(), tariffStation, updated)
 		require.NoError(t, err)
 	}
-	assert.Equal(t, 4, backend.finds)
-	assert.Equal(t, 4, backend.inTx)
+	assert.Equal(t, 5, backend.finds)
+	assert.Equal(t, 5, backend.inTx)
 	assert.Zero(t, backend.withMeterValues, "no event of a running transaction reads its meter values")
 }
 
@@ -493,17 +525,18 @@ func TestTheTariffIsOfTheOrgOfTheTransaction(t *testing.T) {
 		assertTariff(t, f.employee, 1, tariffs.SourceTokenGroup, transaction, "the tariff of the org that the transaction started in")
 	})
 
-	t.Run("a backend that keeps no org with a transaction has no tariff for it", func(t *testing.T) {
+	t.Run("a transaction of a backend that keeps no org gets the tariff of the org of its charge station", func(t *testing.T) {
 		f := newTariffFixture(t)
 		backend := &orgless{Engine: f.engine}
 		f.handler.Store = backend
-		tariffStore := &downTariffStore{TariffStore: f.engine, err: errors.New("not asked")}
+		tariffStore := &downTariffStore{TariffStore: f.engine}
 		f.handler.TariffSelector.Tariffs = tariffStore
 
-		_, err := f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(started, "tx-1", "RFID0001", 1, 1))
+		resp, err := f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(started, "tx-1", "RFID0001", 1, 1))
 
 		require.NoError(t, err)
-		assert.Zero(t, tariffStore.calls, "nothing is selected")
-		assert.Zero(t, backend.setTariffCalls, "and nothing stored")
+		assert.Equal(t, types.AuthorizationStatusEnumTypeAccepted, resp.(*types.TransactionEventResponseJson).IdTokenInfo.Status)
+		assert.Equal(t, 1, tariffStore.calls, "the tariff of the org of the charge station is selected")
+		assert.Equal(t, 1, backend.setTariffCalls, "and given to the backend, which keeps none")
 	})
 }

@@ -433,6 +433,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	costUpdateSettings, err := parseOcpp201Config(&cfg.Ocpp201)
+	if err != nil {
+		return nil, err
+	}
+
 	recorderSettings, err := parseMessageLogConfig(&cfg.MessageLog)
 	if err != nil {
 		return nil, err
@@ -748,7 +753,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			tariffSelector,
 			analyzer,
 			c.Sessions,
-			c.StatusRecorder)
+			c.StatusRecorder,
+			c.Events,
+			c.SessionRules,
+			getCostUpdates(costUpdateSettings, c.Commands))
 		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 

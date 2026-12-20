@@ -925,7 +925,38 @@ func (s *Store) UpdateTransactionDetails(_ context.Context, chargeStationId, tra
 	if tokenGroupId != nil {
 		transaction.TokenGroupId = tokenGroupId
 	}
+	if details.IdToken != nil {
+		transaction.IdToken = *details.IdToken
+	}
+	if details.TokenType != nil {
+		transaction.TokenType = *details.TokenType
+	}
+	if details.RemoteStartId != nil {
+		transaction.RemoteStartId = copyOf(details.RemoteStartId)
+	}
+	if details.ChargingState != nil {
+		transaction.ChargingState = copyOf(details.ChargingState)
+	}
 	return nil
+}
+
+// AdvanceTransactionSeqNo stores the seqNo as the last seqNo of the transaction when it
+// is above the one stored.
+func (s *Store) AdvanceTransactionSeqNo(_ context.Context, chargeStationId, transactionId string, seqNo int) (bool, error) {
+	if seqNo < 0 {
+		return false, fmt.Errorf("advance the seqNo of transaction %s/%s: %d is not a seqNo", chargeStationId, transactionId, seqNo)
+	}
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return false, fmt.Errorf("transaction %s/%s: %w", chargeStationId, transactionId, store.ErrNotFound)
+	}
+	if transaction.LastSeqNo != nil && *transaction.LastSeqNo >= seqNo {
+		return false, nil
+	}
+	transaction.LastSeqNo = &seqNo
+	return true, nil
 }
 
 // SetTransactionTariff stores the tariff version and the tariff source of a transaction
