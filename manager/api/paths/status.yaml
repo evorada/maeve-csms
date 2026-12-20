@@ -57,6 +57,8 @@ paths:
 
         including their availability, error codes, and active transactions.
 
+        The connectors are ordered by EVSE, then by connector.
+
         '
       operationId: getConnectorStatuses
       x-permission: cpms.station.read

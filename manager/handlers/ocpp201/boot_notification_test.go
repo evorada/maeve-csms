@@ -76,6 +76,7 @@ func TestBootNotificationRecordsTheIdentityOfTheStation(t *testing.T) {
 	handler := handlers.BootNotificationHandler{
 		Clock:               clockTest.NewFakePassiveClock(now),
 		RuntimeDetailsStore: engine,
+		StatusStore:         engine,
 		HeartbeatInterval:   10,
 	}
 
@@ -109,6 +110,17 @@ func TestBootNotificationRecordsTheIdentityOfTheStation(t *testing.T) {
 	require.NotNil(t, record)
 	assert.Equal(t, want, record.Runtime)
 
+	// and with the status of the station, which is connected
+	status, err := engine.GetChargeStationStatus(ctx, "k7f2.CP001")
+	require.NoError(t, err)
+	assert.True(t, status.Connected)
+	require.NotNil(t, status.LastHeartbeat)
+	assert.Equal(t, now, *status.LastHeartbeat)
+	assert.Equal(t, makePtr("Acme"), status.Vendor)
+	assert.Equal(t, makePtr("Volt 22"), status.Model)
+	assert.Equal(t, makePtr("SN-1001"), status.SerialNumber)
+	assert.Equal(t, makePtr("1.2.3"), status.FirmwareVersion)
+
 	// a modem without a SIM card, and a station without a modem
 	for _, modem := range []*types.ModemType{{}, nil} {
 		_, err := handler.HandleCall(ctx, "k7f2.CP001", &types.BootNotificationRequestJson{
@@ -132,11 +144,21 @@ func (failingRuntimeStore) SetChargeStationRuntimeDetails(context.Context, strin
 	return errors.New("database is down")
 }
 
+// failingStationStatuses fails every write of the status of a station.
+type failingStationStatuses struct {
+	store.StatusStore
+}
+
+func (failingStationStatuses) SetChargeStationStatus(context.Context, string, *store.ChargeStationStatus) error {
+	return errors.New("database is down")
+}
+
 func TestBootNotificationIsAcceptedWhenTheIdentityCannotBeRecorded(t *testing.T) {
 	now := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
 	handler := handlers.BootNotificationHandler{
 		Clock:               clockTest.NewFakePassiveClock(now),
 		RuntimeDetailsStore: failingRuntimeStore{},
+		StatusStore:         failingStationStatuses{},
 		HeartbeatInterval:   10,
 	}
 

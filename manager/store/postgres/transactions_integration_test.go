@@ -349,6 +349,10 @@ func TestListOpenTransactions(t *testing.T) {
 	storetest.TestListOpenTransactions(t, emptyTestStore)
 }
 
+func TestFindActiveTransactionForEvse(t *testing.T) {
+	storetest.TestFindActiveTransactionForEvse(t, emptyTestStore)
+}
+
 // The meter start and the meter stop are kept in columns of the transaction, in whole Wh:
 // a charge station that reports its register in kWh, or with a multiplier, does not get
 // the number of its reading there.

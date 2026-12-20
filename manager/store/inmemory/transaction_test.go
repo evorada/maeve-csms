@@ -55,6 +55,12 @@ func TestListOpenTransactions(t *testing.T) {
 	})
 }
 
+func TestFindActiveTransactionForEvse(t *testing.T) {
+	storetest.TestFindActiveTransactionForEvse(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestFindTransactionDoesNotExist(t *testing.T) {
 	ctx := context.Background()
 

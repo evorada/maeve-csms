@@ -194,6 +194,63 @@ func (q *Queries) FindActiveTransaction(ctx context.Context, chargeStationID str
 	return i, err
 }
 
+const FindActiveTransactionForEvse = `-- name: FindActiveTransactionForEvse :one
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions
+WHERE charge_station_id = $1 AND evse_id = $2 AND stop_timestamp IS NULL
+ORDER BY start_timestamp DESC NULLS LAST, id COLLATE "C" DESC
+LIMIT 1
+`
+
+type FindActiveTransactionForEvseParams struct {
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+	EvseID          pgtype.Int4 `db:"evse_id" json:"evse_id"`
+}
+
+// The transaction that runs on an EVSE of a charge station: the one that started last of
+// those with the EVSE that have not stopped (one without a start time last, then by id).
+func (q *Queries) FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error) {
+	row := q.db.QueryRow(ctx, FindActiveTransactionForEvse, arg.ChargeStationID, arg.EvseID)
+	var i Transaction
+	err := row.Scan(
+		&i.ID,
+		&i.ChargeStationID,
+		&i.TokenUid,
+		&i.TokenType,
+		&i.MeterStart,
+		&i.MeterStop,
+		&i.StartTimestamp,
+		&i.StopTimestamp,
+		&i.StoppedReason,
+		&i.UpdatedSeqNo,
+		&i.Offline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastCost,
+		&i.EvseID,
+		&i.ConnectorID,
+		&i.EnergyWh,
+		&i.IDTokenGroup,
+		&i.ReservationID,
+		&i.OrgID,
+		&i.TariffID,
+		&i.TariffVersion,
+		&i.TariffSource,
+		&i.IdleStartedAt,
+		&i.IdleS,
+		&i.ChargingS,
+		&i.AveragePowerW,
+		&i.AnalysedAt,
+		&i.CostCurrency,
+		&i.CostExclVat,
+		&i.CostInclVat,
+		&i.CostFinal,
+		&i.CostRatedAt,
+		&i.NoCdr,
+		&i.TokenGroupID,
+	)
+	return i, err
+}
+
 const GetMeterValues = `-- name: GetMeterValues :many
 SELECT id, transaction_id, timestamp, sampled_values, created_at, charge_station_id FROM transaction_meter_values
 WHERE charge_station_id = $1 AND transaction_id = $2

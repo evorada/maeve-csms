@@ -434,7 +434,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 				continue
 			}
 			for _, c := range connectors {
-				add(tenantDataRow{"charge_station_id": id, "connector_id": c.ConnectorId, "status": c.Status,
+				add(tenantDataRow{"charge_station_id": id, "evse_id": c.EvseId, "connector_id": c.ConnectorId, "status": c.Status,
 					"error_code": c.ErrorCode, "info": c.Info, "timestamp": c.Timestamp, "vendor_error_code": c.VendorErrorCode,
 					"vendor_id": c.VendorId, "current_transaction_id": c.CurrentTransactionId, "updated_at": c.UpdatedAt})
 			}

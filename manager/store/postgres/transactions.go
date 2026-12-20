@@ -80,6 +80,23 @@ func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId strin
 	return s.toStoreTransaction(ctx, &txn)
 }
 
+// FindActiveTransactionForEvse returns the transaction that runs on the EVSE of the charge
+// station, without its meter values: the one that started last of those that have the
+// EVSE and have not stopped. It returns nil, nil when there is none.
+func (s *Store) FindActiveTransactionForEvse(ctx context.Context, chargeStationId string, evseId int) (*store.Transaction, error) {
+	txn, err := s.readQueries(ctx).FindActiveTransactionForEvse(ctx, FindActiveTransactionForEvseParams{
+		ChargeStationID: chargeStationId,
+		EvseID:          pgtype.Int4{Int32: int32(evseId), Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the active transaction of EVSE %d: %w", evseId, err)
+	}
+	return transactionSummary(&txn), nil
+}
+
 // energyRegisterValue returns the energy register of the connector that a meter value
 // holds, in whole Wh, for the meter start and the meter stop of a transaction; NULL for a
 // meter value without a reading of it. What a reading is, its conversion to Wh (a charge

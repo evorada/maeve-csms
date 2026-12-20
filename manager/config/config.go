@@ -747,7 +747,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			commandObserver(c.CommandDispatcher),
 			tariffSelector,
 			analyzer,
-			c.Sessions)
+			c.Sessions,
+			c.StatusRecorder)
 		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 

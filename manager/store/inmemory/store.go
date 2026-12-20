@@ -63,7 +63,7 @@ type Store struct {
 	unlockConnectorRequests          map[string]*store.UnlockConnectorRequest
 	diagnosticsRequests              map[string]*store.DiagnosticsRequest
 	logRequests                      map[string]*store.LogRequest
-	connectorStatuses                map[string]map[int]*store.ConnectorStatus
+	connectorStatuses                map[string]map[evseConnector]*store.ConnectorStatus
 	chargeStationStatuses            map[string]*store.ChargeStationStatus
 	variableMonitoring               map[string]map[int]*store.VariableMonitoringConfig
 	variableMonitoringNextId         int
@@ -184,7 +184,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		unlockConnectorRequests:          make(map[string]*store.UnlockConnectorRequest),
 		diagnosticsRequests:              make(map[string]*store.DiagnosticsRequest),
 		logRequests:                      make(map[string]*store.LogRequest),
-		connectorStatuses:                make(map[string]map[int]*store.ConnectorStatus),
+		connectorStatuses:                make(map[string]map[evseConnector]*store.ConnectorStatus),
 		chargeStationStatuses:            make(map[string]*store.ChargeStationStatus),
 		variableMonitoring:               make(map[string]map[int]*store.VariableMonitoringConfig),
 		variableMonitoringNextId:         1,
@@ -749,6 +749,35 @@ func (s *Store) FindActiveTransaction(_ context.Context, chargeStationId string)
 	}
 
 	return nil, nil
+}
+
+// FindActiveTransactionForEvse returns the transaction that runs on the EVSE of the charge
+// station, without its meter values: of those with the EVSE that have not ended, the one
+// that started last (one whose start is not known counts as the oldest).
+func (s *Store) FindActiveTransactionForEvse(_ context.Context, chargeStationId string, evseId int) (*store.Transaction, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	var found *store.Transaction
+	var foundStart time.Time
+	for _, transaction := range s.transactions {
+		if transaction.ChargeStationId != chargeStationId || transaction.EvseId == nil || *transaction.EvseId != evseId {
+			continue
+		}
+		if _, ended := transactionEnd(transaction); ended || transaction.EndedSeqNo > 0 {
+			continue
+		}
+		start, _ := transactionStart(transaction)
+		if found == nil || start.After(foundStart) || (start.Equal(foundStart) && transaction.TransactionId > found.TransactionId) {
+			found, foundStart = transaction, start
+		}
+	}
+	if found == nil {
+		return nil, nil
+	}
+	summary := *found
+	summary.MeterValues = nil
+	return &summary, nil
 }
 
 func (s *Store) CreateTransaction(_ context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValues []store.MeterValue, seqNo int, offline bool) error {
@@ -1859,33 +1888,37 @@ func (s *Store) ListLogRequests(_ context.Context, pageSize int, previousChargeS
 	}
 	return requests, nil
 }
+
+// evseConnector is a connector of an EVSE; the EVSE is 0 for OCPP 1.6.
+type evseConnector struct{ evseId, connectorId int }
+
 func (s *Store) SetConnectorStatus(_ context.Context, chargeStationId string, connectorId int, status *store.ConnectorStatus) error {
 	s.Lock()
 	defer s.Unlock()
 
 	if _, ok := s.connectorStatuses[chargeStationId]; !ok {
-		s.connectorStatuses[chargeStationId] = make(map[int]*store.ConnectorStatus)
+		s.connectorStatuses[chargeStationId] = make(map[evseConnector]*store.ConnectorStatus)
 	}
 
 	statusCopy := *status
+	statusCopy.ConnectorId = connectorId
 	statusCopy.UpdatedAt = time.Now()
-	s.connectorStatuses[chargeStationId][connectorId] = &statusCopy
+	s.connectorStatuses[chargeStationId][evseConnector{status.EvseId, connectorId}] = &statusCopy
 
 	return nil
 }
 
-func (s *Store) GetConnectorStatus(_ context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
+func (s *Store) GetConnectorStatus(ctx context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
+	return s.GetEvseConnectorStatus(ctx, chargeStationId, 0, connectorId)
+}
+
+func (s *Store) GetEvseConnectorStatus(_ context.Context, chargeStationId string, evseId, connectorId int) (*store.ConnectorStatus, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	connectors, ok := s.connectorStatuses[chargeStationId]
+	status, ok := s.connectorStatuses[chargeStationId][evseConnector{evseId, connectorId}]
 	if !ok {
-		return nil, fmt.Errorf("charge station %s not found", chargeStationId)
-	}
-
-	status, ok := connectors[connectorId]
-	if !ok {
-		return nil, fmt.Errorf("connector %d on charge station %s not found", connectorId, chargeStationId)
+		return nil, fmt.Errorf("connector %d of EVSE %d on charge station %s: %w", connectorId, evseId, chargeStationId, store.ErrNotFound)
 	}
 
 	statusCopy := *status
@@ -1896,27 +1929,25 @@ func (s *Store) ListConnectorStatuses(_ context.Context, chargeStationId string)
 	s.Lock()
 	defer s.Unlock()
 
-	connectors, ok := s.connectorStatuses[chargeStationId]
-	if !ok {
-		return []*store.ConnectorStatus{}, nil
-	}
-
+	connectors := s.connectorStatuses[chargeStationId]
 	statuses := make([]*store.ConnectorStatus, 0, len(connectors))
 	for _, status := range connectors {
 		statusCopy := *status
 		statuses = append(statuses, &statusCopy)
 	}
 
-	// Sort by connector ID for consistent ordering
 	sort.Slice(statuses, func(i, j int) bool {
+		if statuses[i].EvseId != statuses[j].EvseId {
+			return statuses[i].EvseId < statuses[j].EvseId
+		}
 		return statuses[i].ConnectorId < statuses[j].ConnectorId
 	})
 
 	return statuses, nil
 }
 
-// CountConnectorsForOrgs counts the connectors (connector id above 0) that the
-// registered charge stations of the given orgs have reported a status for.
+// CountConnectorsForOrgs counts the connectors (connector id above 0, of any EVSE) that
+// the registered charge stations of the given orgs have reported a status for.
 func (s *Store) CountConnectorsForOrgs(_ context.Context, orgIds []string) (int, error) {
 	s.Lock()
 	defer s.Unlock()
@@ -1936,8 +1967,8 @@ func (s *Store) CountConnectorsForOrgs(_ context.Context, orgIds []string) (int,
 		if registered := s.chargeStations[chargeStationId]; registered != nil && registered.State != store.StationStateActive {
 			continue
 		}
-		for connectorId := range connectors {
-			if connectorId > 0 {
+		for connector := range connectors {
+			if connector.connectorId > 0 {
 				count++
 			}
 		}

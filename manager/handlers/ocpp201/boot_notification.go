@@ -20,6 +20,9 @@ import (
 type BootNotificationHandler struct {
 	Clock               clock.PassiveClock
 	RuntimeDetailsStore store.ChargeStationRuntimeDetailsStore
+	// StatusStore records that the station is connected, with its identity; nil records
+	// nothing there.
+	StatusStore store.StatusStore
 	// HeartbeatInterval is the interval in seconds of a charge station whose tenant has
 	// not set one.
 	HeartbeatInterval int
@@ -46,8 +49,9 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 		span.SetAttributes(attribute.String("boot.firmware", *req.ChargingStation.FirmwareVersion))
 	}
 
-	// The identity that the station reports is recorded for the registry. The station is
-	// answered the same when it cannot be recorded: a failure is only logged.
+	// The identity that the station reports is recorded for the registry, and with the
+	// status of the station. The station is answered the same when they cannot be
+	// recorded: a failure is only logged.
 	now := b.Clock.Now()
 	details := &store.ChargeStationRuntimeDetails{
 		OcppVersion:     "2.0.1",
@@ -65,6 +69,23 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 	if err != nil {
 		span.RecordError(err)
 		slog.Error("recording the boot identity of a charge station", "chargeStationId", chargeStationId, "err", err)
+	}
+
+	if b.StatusStore != nil {
+		err = b.StatusStore.SetChargeStationStatus(ctx, chargeStationId, &store.ChargeStationStatus{
+			ChargeStationId: chargeStationId,
+			Connected:       true,
+			LastHeartbeat:   &now,
+			FirmwareVersion: req.ChargingStation.FirmwareVersion,
+			Model:           &req.ChargingStation.Model,
+			Vendor:          &req.ChargingStation.VendorName,
+			SerialNumber:    req.ChargingStation.SerialNumber,
+			UpdatedAt:       now,
+		})
+		if err != nil {
+			span.RecordError(err)
+			slog.Error("recording the status of a booted charge station", "chargeStationId", chargeStationId, "err", err)
+		}
 	}
 
 	return &types.BootNotificationResponseJson{

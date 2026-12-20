@@ -40,6 +40,7 @@ type Querier interface {
 	CountChargeStationRecords(ctx context.Context, arg CountChargeStationRecordsParams) (int64, error)
 	// The same conditions as ListCommands.
 	CountCommands(ctx context.Context, arg CountCommandsParams) (int64, error)
+	// A row is one connector: (charge station, EVSE, connector) is the primary key.
 	CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error)
 	CountDeviceReports(ctx context.Context, chargeStationID string) (int64, error)
 	CountInventoryConnectors(ctx context.Context, arg CountInventoryConnectorsParams) (int64, error)
@@ -145,6 +146,9 @@ type Querier interface {
 	// failed.
 	FailStaleTenantDataJobs(ctx context.Context, arg FailStaleTenantDataJobsParams) ([]TenantDataJob, error)
 	FindActiveTransaction(ctx context.Context, chargeStationID string) (Transaction, error)
+	// The transaction that runs on an EVSE of a charge station: the one that started last of
+	// those with the EVSE that have not stopped (one without a start time last, then by id).
+	FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
 	// The group with prefix_match that has the token with the longest UID that the presented
@@ -196,10 +200,10 @@ type Querier interface {
 	GetChargingProfilesByStation(ctx context.Context, chargeStationID string) ([]ChargingProfile, error)
 	GetChargingProfilesByStationAndConnector(ctx context.Context, arg GetChargingProfilesByStationAndConnectorParams) ([]ChargingProfile, error)
 	GetCommand(ctx context.Context, id pgtype.UUID) (Command, error)
-	GetConnectorStatus(ctx context.Context, arg GetConnectorStatusParams) (ConnectorStatus, error)
 	GetDiagnosticsRequest(ctx context.Context, chargeStationID string) (DiagnosticsRequest, error)
 	GetDiagnosticsStatus(ctx context.Context, chargeStationID string) (DiagnosticsStatus, error)
 	GetDisplayMessage(ctx context.Context, arg GetDisplayMessageParams) (DisplayMessage, error)
+	GetEvseConnectorStatus(ctx context.Context, arg GetEvseConnectorStatusParams) (GetEvseConnectorStatusRow, error)
 	GetFile(ctx context.Context, id pgtype.UUID) (File, error)
 	GetFileCredential(ctx context.Context, id pgtype.UUID) (FileCredential, error)
 	GetFileCredentialByUsername(ctx context.Context, username string) (FileCredential, error)
@@ -329,7 +333,7 @@ type Querier interface {
 	// The rows of an org for a day, ordered byte by byte (COLLATE "C", as the other backends
 	// compare) so that the same rows always come in the same order.
 	ListConnectorPresence(ctx context.Context, arg ListConnectorPresenceParams) ([]ConnectorPresenceDay, error)
-	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ConnectorStatus, error)
+	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ListConnectorStatusesRow, error)
 	ListDeviceReports(ctx context.Context, arg ListDeviceReportsParams) ([]DeviceReport, error)
 	ListDiagnosticsRequests(ctx context.Context, arg ListDiagnosticsRequestsParams) ([]DiagnosticsRequest, error)
 	ListDisplayMessages(ctx context.Context, chargeStationID string) ([]DisplayMessage, error)

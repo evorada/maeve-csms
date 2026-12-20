@@ -71,6 +71,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		"UpdateTransactionDetails": func() error {
 			return s.UpdateTransactionDetails(ctx, "cs001", "tx001", &store.TransactionDetails{})
 		},
+		"FindActiveTransactionForEvse": func() error {
+			_, err := s.FindActiveTransactionForEvse(ctx, "cs001", 1)
+			return err
+		},
 		"NextOcpp16TransactionId": func() error {
 			_, err := s.NextOcpp16TransactionId(ctx)
 			return err

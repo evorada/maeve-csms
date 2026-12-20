@@ -34,8 +34,7 @@ const (
 // ConnectorStatusUpdate is a status that a charge station reported for one of its
 // connectors, or for itself (connector 0).
 type ConnectorStatusUpdate struct {
-	// EvseId is 0 for OCPP 1.6. The current status of a connector is kept by its
-	// connector id alone until the status store knows EVSEs.
+	// EvseId is the OCPP 2.0.1 EVSE of the connector; 0 for OCPP 1.6, which has no EVSEs.
 	EvseId           int
 	ConnectorId      int
 	Status           store.ConnectorStatusType
@@ -89,6 +88,7 @@ func (r *Recorder) RecordConnectorStatus(ctx context.Context, stationKey string,
 	now := r.now()
 	current := &store.ConnectorStatus{
 		ChargeStationId: stationKey,
+		EvseId:          u.EvseId,
 		ConnectorId:     u.ConnectorId,
 		Status:          u.Status,
 		ErrorCode:       u.ErrorCode,
@@ -100,7 +100,7 @@ func (r *Recorder) RecordConnectorStatus(ctx context.Context, stationKey string,
 	}
 
 	err = r.Tx.RunInTx(ctx, func(ctx context.Context) error {
-		previous := r.previousStatus(ctx, stationKey, u.ConnectorId)
+		previous := r.previousStatus(ctx, stationKey, u.EvseId, u.ConnectorId)
 		if err := r.Status.SetConnectorStatus(ctx, stationKey, u.ConnectorId, current); err != nil {
 			return err
 		}
@@ -209,20 +209,18 @@ func (r *Recorder) appendHistory(ctx context.Context, entry *store.StatusHistory
 // previousStatus returns the stored status of a connector, or nil when it has none. When
 // it cannot be read, the report is taken as a change: the status is stored all the same,
 // and its event has no previous status.
-func (r *Recorder) previousStatus(ctx context.Context, stationKey string, connectorId int) *store.ConnectorStatus {
-	statuses, err := r.Status.ListConnectorStatuses(ctx, stationKey)
+func (r *Recorder) previousStatus(ctx context.Context, stationKey string, evseId, connectorId int) *store.ConnectorStatus {
+	previous, err := r.Status.GetEvseConnectorStatus(ctx, stationKey, evseId, connectorId)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		slog.Warn("cannot read the previous status of the connector", slog.String("chargeStationId", stationKey),
-			slog.Int("connectorId", connectorId), "err", err)
+			slog.Int("evseId", evseId), slog.Int("connectorId", connectorId), "err", err)
 		trace.SpanFromContext(ctx).RecordError(err)
 		return nil
 	}
-	for _, status := range statuses {
-		if status != nil && status.ConnectorId == connectorId {
-			return status
-		}
-	}
-	return nil
+	return previous
 }
 
 func (r *Recorder) now() time.Time {
@@ -271,9 +269,11 @@ func connectorStatusChangedEvent(stationKey string, evseId int, status, previous
 	if status.Timestamp != nil {
 		timestamp = *status.Timestamp
 	}
+	resourceId := events.EvseConnectorResourceId(stationKey, evseId, status.ConnectorId)
 	if evseId == 0 {
 		// OCPP 1.6 has no EVSEs: the connector id is used for both
 		evseId = status.ConnectorId
+		resourceId = events.ConnectorResourceId(stationKey, status.ConnectorId)
 	}
 	data := events.ConnectorStatusChangedData{
 		StationKey:      stationKey,
@@ -294,7 +294,7 @@ func connectorStatusChangedEvent(stationKey string, evseId int, status, previous
 		Type:         events.TypeConnectorStatusChanged,
 		StationKey:   stationKey,
 		ResourceType: events.ResourceConnector,
-		ResourceId:   events.ConnectorResourceId(stationKey, status.ConnectorId),
+		ResourceId:   resourceId,
 		Actor:        events.StationActor(stationKey),
 		Data:         data,
 	}

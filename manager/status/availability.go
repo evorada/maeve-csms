@@ -3,6 +3,7 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -266,15 +267,15 @@ func percentage(part, whole int64) *float64 {
 }
 
 // ConnectorRefs returns the connectors that have a current status, without the station
-// as a whole (connector 0), in the order of their ids. Their EVSE id is 0: the status
-// store knows the connectors of OCPP 1.6.
+// or an EVSE as a whole (connector 0), in the order of their EVSE ids and connector ids.
+// The EVSE id is 0 for the connectors of OCPP 1.6.
 func ConnectorRefs(statuses []*store.ConnectorStatus) []ConnectorRef {
 	refs := make([]ConnectorRef, 0, len(statuses))
 	for _, s := range statuses {
 		if s != nil && s.ConnectorId > 0 {
-			refs = append(refs, ConnectorRef{ConnectorId: s.ConnectorId})
+			refs = append(refs, ConnectorRef{EvseId: s.EvseId, ConnectorId: s.ConnectorId})
 		}
 	}
-	slices.SortFunc(refs, func(a, b ConnectorRef) int { return a.ConnectorId - b.ConnectorId })
+	slices.SortFunc(refs, func(a, b ConnectorRef) int { return cmp.Or(a.EvseId-b.EvseId, a.ConnectorId-b.ConnectorId) })
 	return slices.Compact(refs)
 }

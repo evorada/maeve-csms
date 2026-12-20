@@ -341,6 +341,7 @@ type ConnectorStatus struct {
 	VendorID             pgtype.Text        `db:"vendor_id" json:"vendor_id"`
 	CurrentTransactionID pgtype.Text        `db:"current_transaction_id" json:"current_transaction_id"`
 	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	EvseID               int32              `db:"evse_id" json:"evse_id"`
 }
 
 type ConnectorStatusHistory struct {

@@ -399,14 +399,32 @@ func TestRenderOcpiLocationFromTheStore(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.SetConnectorStatus(ctx, station16, 2, &store.ConnectorStatus{ConnectorId: 2, Status: store.ConnectorStatusFaulted}))
 
-	rendered, err := assets.RenderOcpiLocation(ctx, locations[0], evses, s, &partyResolver{}, nil)
-	require.NoError(t, err)
-	require.Len(t, *rendered.Evses, 3)
-	var statuses []ocpi.EvseStatus
-	for _, evse := range *rendered.Evses {
-		statuses = append(statuses, evse.Status)
-		assert.NotEmpty(t, evse.Connectors)
+	render := func() []ocpi.EvseStatus {
+		t.Helper()
+		rendered, err := assets.RenderOcpiLocation(ctx, locations[0], evses, s, &partyResolver{}, nil)
+		require.NoError(t, err)
+		require.Len(t, *rendered.Evses, 3)
+		var statuses []ocpi.EvseStatus
+		for _, evse := range *rendered.Evses {
+			statuses = append(statuses, evse.Status)
+			assert.NotEmpty(t, evse.Connectors)
+		}
+		return statuses
 	}
 	// ordered by OCPP EVSE id, then station: CP16 EVSE 1, CP16 EVSE 2, CP201 EVSE 2
-	assert.Equal(t, []ocpi.EvseStatus{ocpi.EvseStatusUNKNOWN, ocpi.EvseStatusOUTOFORDER, ocpi.EvseStatusUNKNOWN}, statuses)
+	assert.Equal(t, []ocpi.EvseStatus{ocpi.EvseStatusUNKNOWN, ocpi.EvseStatusOUTOFORDER, ocpi.EvseStatusUNKNOWN}, render())
+
+	// a 2.0.1 station reports its connectors per EVSE: EVSE 2 of CP201 has the status of
+	// its first connector, or of the one that is in use; connector 2 of CP201 is not EVSE 2
+	set201 := func(evseId, connectorId int, status store.ConnectorStatusType) {
+		t.Helper()
+		require.NoError(t, s.SetConnectorStatus(ctx, station201, connectorId, &store.ConnectorStatus{EvseId: evseId, ConnectorId: connectorId, Status: status}))
+	}
+	set201(1, 2, store.ConnectorStatusFaulted)
+	set201(2, 1, store.ConnectorStatusAvailable)
+	set201(2, 2, store.ConnectorStatusAvailable)
+	assert.Equal(t, ocpi.EvseStatusAVAILABLE, render()[2])
+	set201(2, 1, store.ConnectorStatusUnavailable)
+	set201(2, 2, store.ConnectorStatusOccupied)
+	assert.Equal(t, ocpi.EvseStatusCHARGING, render()[2])
 }

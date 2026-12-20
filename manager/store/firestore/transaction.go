@@ -104,6 +104,11 @@ func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId strin
 	return nil, nil
 }
 
+// FindActiveTransactionForEvse is not implemented by the Firestore backend.
+func (s *Store) FindActiveTransactionForEvse(_ context.Context, _ string, _ int) (*store.Transaction, error) {
+	return nil, fmt.Errorf("FindActiveTransactionForEvse: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) UpdateTransaction(ctx context.Context, chargeStationId, transactionId string, meterValue []store.MeterValue) error {
 	transaction, err := s.FindTransaction(ctx, chargeStationId, transactionId)
 	if err != nil {

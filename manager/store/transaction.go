@@ -357,6 +357,12 @@ type TransactionStore interface {
 	// transaction (MeterValues is nil): for a caller that does not need them, which is
 	// spared reading every meter value of a transaction that may run for hours.
 	FindTransactionSummary(ctx context.Context, chargeStationId, transactionId string) (*Transaction, error)
+	// FindActiveTransactionForEvse returns the transaction that runs on an EVSE of the
+	// charge station (Transaction.EvseId), without its meter values: of the transactions
+	// of the EVSE that have not stopped, the one that started last. It returns nil, nil
+	// when there is none, also for a transaction whose EVSE is not recorded. Firestore
+	// returns ErrNotImplemented.
+	FindActiveTransactionForEvse(ctx context.Context, chargeStationId string, evseId int) (*Transaction, error)
 	CreateTransaction(ctx context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValue []MeterValue, seqNo int, offline bool) error
 	UpdateTransaction(ctx context.Context, chargeStationId, transactionId string, meterValue []MeterValue) error
 	EndTransaction(ctx context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValue []MeterValue, seqNo int) error

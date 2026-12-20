@@ -123,7 +123,7 @@ func (s *Server) transactionOn(ctx context.Context, evse *store.AssetEvse) (bool
 		return false, fmt.Errorf("connector statuses of %s: %w", evse.StationKey, err)
 	}
 	for _, status := range statuses {
-		if status.ConnectorId == evse.OcppEvseId && status.CurrentTransactionId != nil && *status.CurrentTransactionId != "" {
+		if status.OcppEvseId() == evse.OcppEvseId && status.CurrentTransactionId != nil && *status.CurrentTransactionId != "" {
 			return true, nil
 		}
 	}

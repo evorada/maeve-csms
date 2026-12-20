@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -137,6 +138,7 @@ func (s *Store) SetConnectorStatus(ctx context.Context, chargeStationId string, 
 
 	err := s.writeQueries(ctx).UpsertConnectorStatus(ctx, UpsertConnectorStatusParams{
 		ChargeStationID:      chargeStationId,
+		EvseID:               int32(status.EvseId),
 		ConnectorID:          int32(connectorId),
 		Status:               string(status.Status),
 		ErrorCode:            string(status.ErrorCode),
@@ -154,19 +156,41 @@ func (s *Store) SetConnectorStatus(ctx context.Context, chargeStationId string, 
 }
 
 func (s *Store) GetConnectorStatus(ctx context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
-	row, err := s.readQueries(ctx).GetConnectorStatus(ctx, GetConnectorStatusParams{
+	return s.GetEvseConnectorStatus(ctx, chargeStationId, 0, connectorId)
+}
+
+func (s *Store) GetEvseConnectorStatus(ctx context.Context, chargeStationId string, evseId, connectorId int) (*store.ConnectorStatus, error) {
+	row, err := s.readQueries(ctx).GetEvseConnectorStatus(ctx, GetEvseConnectorStatusParams{
 		ChargeStationID: chargeStationId,
+		EvseID:          int32(evseId),
 		ConnectorID:     int32(connectorId),
 	})
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, fmt.Errorf("connector %d on charge station %s not found", connectorId, chargeStationId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("connector %d of EVSE %d on charge station %s: %w", connectorId, evseId, chargeStationId, store.ErrNotFound)
 		}
 		return nil, fmt.Errorf("failed to get connector status: %w", err)
 	}
+	return connectorStatusFromRow(ListConnectorStatusesRow(row)), nil
+}
 
+func (s *Store) ListConnectorStatuses(ctx context.Context, chargeStationId string) ([]*store.ConnectorStatus, error) {
+	rows, err := s.readQueries(ctx).ListConnectorStatuses(ctx, chargeStationId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list connector statuses: %w", err)
+	}
+
+	statuses := make([]*store.ConnectorStatus, 0, len(rows))
+	for _, row := range rows {
+		statuses = append(statuses, connectorStatusFromRow(row))
+	}
+	return statuses, nil
+}
+
+func connectorStatusFromRow(row ListConnectorStatusesRow) *store.ConnectorStatus {
 	status := &store.ConnectorStatus{
 		ChargeStationId: row.ChargeStationID,
+		EvseId:          int(row.EvseID),
 		ConnectorId:     int(row.ConnectorID),
 		Status:          store.ConnectorStatusType(row.Status),
 		ErrorCode:       store.ConnectorErrorCode(row.ErrorCode),
@@ -193,53 +217,11 @@ func (s *Store) GetConnectorStatus(ctx context.Context, chargeStationId string, 
 		status.CurrentTransactionId = &row.CurrentTransactionID.String
 	}
 
-	return status, nil
+	return status
 }
 
-func (s *Store) ListConnectorStatuses(ctx context.Context, chargeStationId string) ([]*store.ConnectorStatus, error) {
-	rows, err := s.readQueries(ctx).ListConnectorStatuses(ctx, chargeStationId)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list connector statuses: %w", err)
-	}
-
-	statuses := make([]*store.ConnectorStatus, 0, len(rows))
-	for _, row := range rows {
-		status := &store.ConnectorStatus{
-			ChargeStationId: row.ChargeStationID,
-			ConnectorId:     int(row.ConnectorID),
-			Status:          store.ConnectorStatusType(row.Status),
-			ErrorCode:       store.ConnectorErrorCode(row.ErrorCode),
-			UpdatedAt:       row.UpdatedAt.Time.UTC(),
-		}
-
-		if row.Info.Valid {
-			status.Info = &row.Info.String
-		}
-
-		if row.Timestamp.Valid {
-			status.Timestamp = &row.Timestamp.Time
-		}
-
-		if row.VendorErrorCode.Valid {
-			status.VendorErrorCode = &row.VendorErrorCode.String
-		}
-
-		if row.VendorID.Valid {
-			status.VendorId = &row.VendorID.String
-		}
-
-		if row.CurrentTransactionID.Valid {
-			status.CurrentTransactionId = &row.CurrentTransactionID.String
-		}
-
-		statuses = append(statuses, status)
-	}
-
-	return statuses, nil
-}
-
-// CountConnectorsForOrgs counts the connectors (connector id above 0) that the
-// registered charge stations of the given orgs have reported a status for.
+// CountConnectorsForOrgs counts the connectors (connector id above 0, of any EVSE) that
+// the registered charge stations of the given orgs have reported a status for.
 func (s *Store) CountConnectorsForOrgs(ctx context.Context, orgIds []string) (int, error) {
 	if len(orgIds) == 0 {
 		return 0, nil

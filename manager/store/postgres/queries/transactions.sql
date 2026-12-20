@@ -13,6 +13,14 @@ WHERE charge_station_id = $1 AND stop_timestamp IS NULL
 ORDER BY start_timestamp DESC
 LIMIT 1;
 
+-- name: FindActiveTransactionForEvse :one
+-- The transaction that runs on an EVSE of a charge station: the one that started last of
+-- those with the EVSE that have not stopped (one without a start time last, then by id).
+SELECT * FROM transactions
+WHERE charge_station_id = $1 AND evse_id = $2 AND stop_timestamp IS NULL
+ORDER BY start_timestamp DESC NULLS LAST, id COLLATE "C" DESC
+LIMIT 1;
+
 -- CreateTransaction returns no row when the transaction already exists, instead of
 -- raising a unique violation that would abort an enclosing database transaction.
 -- The transaction belongs to the org of its charge station, or to the legacy org when

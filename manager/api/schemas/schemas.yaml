@@ -1830,14 +1830,20 @@ components:
       type: object
       description: Current status of a connector
       required:
+      - evseId
       - connectorId
       - status
       - errorCode
       properties:
+        evseId:
+          type: integer
+          format: int32
+          description: The EVSE of the connector (OCPP 2.0.1); 0 for a charge station
+            of OCPP 1.6, whose connectors have no EVSE
         connectorId:
           type: integer
           format: int32
-          description: The connector ID
+          description: The connector ID; with OCPP 2.0.1 the connector of the EVSE
         status:
           type: string
           enum:
@@ -1845,12 +1851,15 @@ components:
           - Charging
           - Faulted
           - Finishing
+          - Occupied
           - Preparing
           - Reserved
           - SuspendedEV
           - SuspendedEVSE
           - Unavailable
-          description: Current status of the connector
+          description: Current status of the connector; Occupied is a status of OCPP
+            2.0.1 only, the others but Available, Faulted, Reserved and Unavailable are
+            of OCPP 1.6 only
         errorCode:
           type: string
           enum:

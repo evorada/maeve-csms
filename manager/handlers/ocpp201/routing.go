@@ -7,12 +7,14 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -24,7 +26,9 @@ import (
 // every CallResult and CallError first. tariffSelector (may be nil) selects the tariff
 // that a new transaction is charged with. analyzer (may be nil) works out the idle time
 // of a transaction that ends. sessionService (may be nil) works out what a transaction
-// costs.
+// costs. statusRecorder (may be nil) stores the statuses that the connectors report, with
+// their history; it is the recorder of the OCPP 1.6 router too. Without one the statuses
+// are stored, and no history is kept and no event emitted.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -38,7 +42,12 @@ func NewRouter(emitter transport.Emitter,
 	observer handlers.CallOutcomeObserver,
 	tariffSelector *tariffs.Selector,
 	analyzer *rating.Analyzer,
-	sessionService *sessions.Service) transport.MessageHandler {
+	sessionService *sessions.Service,
+	statusRecorder *status.Recorder) transport.MessageHandler {
+
+	if statusRecorder == nil {
+		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
+	}
 
 	return &handlers.Router{
 		Emitter:     emitter,
@@ -70,6 +79,7 @@ func NewRouter(emitter transport.Emitter,
 					HeartbeatInterval:   int(heartbeatInterval.Seconds()),
 					TenantConfig:        tenantConfig,
 					RuntimeDetailsStore: engine,
+					StatusStore:         engine,
 				},
 			},
 			"ClearedChargingLimit": {
@@ -131,7 +141,8 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/HeartbeatRequest.json",
 				ResponseSchema: "ocpp201/HeartbeatResponse.json",
 				Handler: HeartbeatHandler{
-					Clock: clk,
+					Clock:       clk,
+					StatusStore: engine,
 				},
 			},
 			"LogStatusNotification": {
@@ -144,7 +155,7 @@ func NewRouter(emitter transport.Emitter,
 				NewRequest:     func() ocpp.Request { return new(ocpp201.MeterValuesRequestJson) },
 				RequestSchema:  "ocpp201/MeterValuesRequest.json",
 				ResponseSchema: "ocpp201/MeterValuesResponse.json",
-				Handler:        MeterValuesHandler{},
+				Handler:        MeterValuesHandler{Store: engine, Transactions: engine},
 			},
 			"NotifyReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.NotifyReportRequestJson) },
@@ -159,7 +170,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/StatusNotificationRequest.json",
 				ResponseSchema: "ocpp201/StatusNotificationResponse.json",
 				Handler: StatusNotificationHandler{
-					Store: engine,
+					Recorder: statusRecorder,
 				},
 			},
 			"SignCertificate": {

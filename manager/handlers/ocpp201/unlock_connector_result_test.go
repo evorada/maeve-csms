@@ -71,6 +71,7 @@ func TestUnlockConnectorResultIsRouted(t *testing.T) {
 		nil,
 		nil,
 		nil,
+		nil,
 	)
 
 	reqBytes, err := json.Marshal(&types.UnlockConnectorRequestJson{

@@ -16,7 +16,10 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/connectivity"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	types201 "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
@@ -114,4 +117,74 @@ func TestStationThatClosesItsSocketShowsDisconnected(t *testing.T) {
 	body := getStatus(t, r, "cs001")
 	assert.Equal(t, false, body["connected"])
 	assert.Equal(t, connectedAt.Add(time.Second).Format(time.RFC3339Nano), body["lastDisconnectedAt"])
+}
+
+// getConnectors returns the decoded body of GET /cs/{csId}/connectors.
+func getConnectors(t *testing.T, r *chi.Mux, csId string) []map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/cs/"+csId+"/connectors", nil)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Result().StatusCode, rr.Body.String())
+
+	var body []map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	return body
+}
+
+// A 1.6 station has its connectors without an EVSE: they are answered as before, with
+// EVSE 0.
+func TestConnectorsOfAnOcpp16StationHaveEvse0(t *testing.T) {
+	server, r, engine, clk := setupServer(t)
+	defer server.Close()
+	ctx := context.Background()
+	registerStation(t, engine, "cs001")
+	handler := ocpp16.StatusNotificationHandler{Recorder: &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}}
+
+	for _, connectorId := range []int{2, 1} {
+		_, err := handler.HandleCall(ctx, "cs001", &types.StatusNotificationJson{
+			ConnectorId: connectorId, Status: types.StatusNotificationJsonStatusCharging, ErrorCode: types.StatusNotificationJsonErrorCodeNoError,
+			Timestamp: ptr("2026-12-20T10:00:00Z"),
+		})
+		require.NoError(t, err)
+	}
+
+	stored, err := engine.GetConnectorStatus(ctx, "cs001", 1)
+	require.NoError(t, err)
+	assert.Equal(t, 0, stored.EvseId)
+
+	assert.Equal(t, []map[string]any{
+		{"evseId": float64(0), "connectorId": float64(1), "status": "Charging", "errorCode": "NoError", "timestamp": "2026-12-20T10:00:00Z"},
+		{"evseId": float64(0), "connectorId": float64(2), "status": "Charging", "errorCode": "NoError", "timestamp": "2026-12-20T10:00:00Z"},
+	}, getConnectors(t, r, "cs001"))
+}
+
+// A 2.0.1 station has its connectors per EVSE: connector 1 of EVSE 1 and connector 1 of
+// EVSE 2 are two connectors.
+func TestConnectorsOfAnOcpp201StationArePerEvse(t *testing.T) {
+	server, r, engine, clk := setupServer(t)
+	defer server.Close()
+	ctx := context.Background()
+	registerStation(t, engine, "cs001")
+	handler := ocpp201.StatusNotificationHandler{Recorder: &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}}
+
+	for _, report := range []struct {
+		evseId, connectorId int
+		status              types201.ConnectorStatusEnumType
+	}{
+		{2, 1, types201.ConnectorStatusEnumTypeAvailable},
+		{1, 1, types201.ConnectorStatusEnumTypeOccupied},
+		{1, 2, types201.ConnectorStatusEnumTypeFaulted},
+	} {
+		_, err := handler.HandleCall(ctx, "cs001", &types201.StatusNotificationRequestJson{
+			Timestamp: "2026-12-20T10:00:00Z", EvseId: report.evseId, ConnectorId: report.connectorId, ConnectorStatus: report.status,
+		})
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, []map[string]any{
+		{"evseId": float64(1), "connectorId": float64(1), "status": "Occupied", "errorCode": "NoError", "timestamp": "2026-12-20T10:00:00Z"},
+		{"evseId": float64(1), "connectorId": float64(2), "status": "Faulted", "errorCode": "NoError", "timestamp": "2026-12-20T10:00:00Z"},
+		{"evseId": float64(2), "connectorId": float64(1), "status": "Available", "errorCode": "NoError", "timestamp": "2026-12-20T10:00:00Z"},
+	}, getConnectors(t, r, "cs001"))
 }
