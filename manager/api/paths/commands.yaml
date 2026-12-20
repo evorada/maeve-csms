@@ -26,20 +26,26 @@ paths:
         DeleteCertificate, GetBaseReport, GetChargingProfiles, GetCompositeSchedule,
         GetDisplayMessages, GetInstalledCertificateIds, GetLocalListVersion, GetLog,
         GetMonitoringReport, GetReport, GetTransactionStatus, GetVariables,
-        InstallCertificate, RequestStartTransaction, RequestStopTransaction, ReserveNow,
-        Reset, SendLocalList, SetChargingProfile, SetDisplayMessage, SetMonitoringBase,
-        SetMonitoringLevel, SetNetworkProfile, SetVariables, TriggerMessage and
-        UnlockConnector. CostUpdated and CertificateSigned of OCPP 2.0.1 are sent only by
+        InstallCertificate, PublishFirmware, RequestStartTransaction, RequestStopTransaction,
+        ReserveNow, Reset, SendLocalList, SetChargingProfile, SetDisplayMessage,
+        SetMonitoringBase, SetMonitoringLevel, SetNetworkProfile, SetVariables,
+        TriggerMessage, UnlockConnector, UnpublishFirmware and UpdateFirmware. CostUpdated and CertificateSigned of OCPP 2.0.1 are sent only by
         the manager and are refused. A missing or 0 `requestId` of an OCPP 2.0.1 action
         that has one, and a missing or 0 `remoteStartId` of RequestStartTransaction, are
         given a value by the manager; the command shows it as `requestId`, as it does the
-        `id` of a ReserveNow.
+        `id` of a ReserveNow. The `FirmwareStatusNotification`s, `LogStatusNotification`s and
+        `PublishFirmwareStatusNotification`s with the request id of an accepted OCPP 2.0.1
+        UpdateFirmware, GetLog or PublishFirmware become its progress: `progress.state` is
+        the last status, and `progress.notifications` keeps each message as it came
+        (`action`, `at`, `payload`).
 
         The identifiers of tokens in the command that is answered are masked unless the
         caller has the permission `cpms.message_log.read_sensitive` (`masked`).
 
         The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
-        `GetDiagnostics` or `GetLog` may name the file store instead of a URL:
+        `GetDiagnostics` or `GetLog`, and of an OCPP 2.0.1 `UpdateFirmware`
+        (`firmware.location`) or `GetLog` (`log.remoteLocation`), may name the file store
+        instead of a URL:
         `cpms-file://{fileId}[?protocol=https|ftp|ftps]` for a firmware image that the
         charge station may use, `cpms-upload://new[?protocol=https|ftp|ftps]` for an upload
         into a new file of the org of the charge station. The stored command keeps the

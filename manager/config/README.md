@@ -75,7 +75,7 @@ Configuration is defined in TOML.
 | commands      | response_timeout            | string | How long a command sent to a charge station waits for its answer (CallResult or CallError) before it is marked `timeout` and the next command of the station is sent, e.g. "30s" (the default). An answer that comes later is still recorded (`late` in its `command.completed` event). Keep it above 10 s plus `sweep_interval`: the gateway holds a further call for up to 10 s while a station has not answered the one before, so a shorter timeout marks commands `timeout` that the station has not even received yet. The command queue is not available with Firestore storage (a warning in the log at startup; the command operations of `/api/v0` answer `501`, and the operations that send something to a charge station, such as reset or trigger, store their requests as they do for OCPP 2.0.1 charge stations) |
 | commands      | connect_dispatch_delay      | string | Pause between the connection of a station and the first command sent to it, so that a rebooting station can send its BootNotification first, e.g. "5s" (the default); "0s" sends at once. A BootNotification (or a Heartbeat) on the new connection also sends the queued commands; until then neither a new command nor the sweep sends anything to the station |
 | commands      | sweep_interval              | string | Pause between two runs of the job `commands-sweep`, which times out the commands that expired in the queue or got no answer, sends the queued commands of the connected stations and ends the waits of the accepted commands whose window (`remote_start_window`, `remote_stop_window`, `availability_window`) passed, e.g. "5s" (the default) |
-| commands      | default_ttl                 | string | How long a command may wait in the queue for its station to connect, unless its caller, `ttl` or the action says otherwise, e.g. "1h" (the default). Reset, UnlockConnector and RemoteStartTransaction wait 5 minutes, GetDiagnostics, GetLog, UpdateFirmware and SignedUpdateFirmware 24 hours |
+| commands      | default_ttl                 | string | How long a command may wait in the queue for its station to connect, unless its caller, `ttl` or the action says otherwise, e.g. "1h" (the default). Reset, UnlockConnector and RemoteStartTransaction wait 5 minutes, GetDiagnostics, GetLog, UpdateFirmware, SignedUpdateFirmware and PublishFirmware 24 hours |
 | commands      | max_ttl                     | string | The longest time a command may wait in the queue, e.g. "168h" (the default). The expiry of every action (`default_ttl`, `ttl` and the defaults of the actions) must not be longer |
 | commands      | retention                   | string | Completed commands are deleted this long after they completed, by the hourly job `commands-purge`, e.g. "2160h" (the default, 90 days) |
 | commands      | remote_start_window         | string | How long after an OCPP 1.6 charge station accepted a remote start the transaction it began is waited for, e.g. "5m" (the default). The transaction that the station starts for the idTag (and the connector, when the command names one) is linked in the `progress` of the command (`transaction_started`); after the window the progress is `no_transaction`. Each change of the progress emits `command.progress` |
@@ -132,8 +132,8 @@ Configuration is defined in TOML.
 | files         | firmware_url_ttl            | string | How long the URL (or FTP credential) of a firmware image that a command hands to a charge station works after the retrieve date of the command, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours. See [the commands that move files](#the-file-store) |
 | files         | upload_url_ttl              | string | How long the upload URL (or FTP credential) that a `GetDiagnostics` or `GetLog` hands to a charge station works, plus its retries, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours |
 | files.default_upload_protocol | GetDiagnostics | string | How a charge station uploads its diagnostics when the request names no protocol: `"https"`, `"ftp"` or `"ftps"`. Default `""`: `"ftp"` with `[files.ftp] enabled`, else `"https"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled`: the manager does not start otherwise |
-| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`). Default `"https"` |
-| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol: `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
+| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`, of OCPP 1.6 and 2.0.1; an OCPP 2.0.1 charge station uploads its diagnostics with a `GetLog`). Default `"https"` |
+| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol (`UpdateFirmware` of OCPP 1.6 and 2.0.1): `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
 | files.default_download_protocol | SignedUpdateFirmware | string | The same for `SignedUpdateFirmware`. Default `"https"` |
 | files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
 | files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
@@ -1556,8 +1556,10 @@ that failed takes no second, and a new upload is announced instead.
 
 **The commands that move files.** An OCPP 1.6 charge station downloads a firmware
 image of the file store (`UpdateFirmware`, `SignedUpdateFirmware`), and uploads its
-diagnostics and logs into it (`GetDiagnostics`, `GetLog`), when a command names the file
-store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
+diagnostics and logs into it (`GetDiagnostics`, `GetLog`), and so does an OCPP 2.0.1
+charge station (`UpdateFirmware` with `firmware.location`, `GetLog` with
+`log.remoteLocation`, into a file of kind `log` also for its diagnostics), when a
+command names the file store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
 for a firmware image, `cpms-upload://new[?protocol=…]` for an upload (see the operations
 of the [API spec](../api/api-spec.yaml): `fileId` of `updateChargeStationFirmware`, a
 request of `requestChargeStationDiagnostics` or `requestChargeStationLogs` without a
@@ -1573,7 +1575,8 @@ sent fails the command (`PayloadResolution`). A firmware URL works for
 retries of the command; both are cut at 168 hours. The status notifications of the
 charge station become the progress of its command (`FirmwareStatusNotification`,
 `SignedFirmwareStatusNotification`, `DiagnosticsStatusNotification`,
-`LogStatusNotification`), and the arrival of the upload makes it `Uploaded`. An upload
+`LogStatusNotification`; for OCPP 2.0.1 those with the request id of the command), and
+the arrival of the upload makes it `Uploaded`. An upload
 that the charge station reports failed, or reports done when nothing arrived
 (`progress.fileMissing`), fails its file. The status of a tenant is never looked at: the
 charge stations of a suspended or cancelled tenant get these commands as all others; the

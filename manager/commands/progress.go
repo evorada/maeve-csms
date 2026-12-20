@@ -2,7 +2,10 @@
 
 package commands
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ProgressState is the state of what follows a command that its station accepted.
 type ProgressState string
@@ -42,4 +45,14 @@ type Progress struct {
 	FileMissing bool `json:"fileMissing,omitempty"`
 	// Source is "upload" when the arrival of the upload, not the station, set the state.
 	Source string `json:"source,omitempty"`
+	// Notifications are the messages of an OCPP 2.0.1 station that moved the command on,
+	// oldest first.
+	Notifications []Notification `json:"notifications,omitempty"`
+}
+
+// Notification is a message of a station on a command, as it came.
+type Notification struct {
+	Action  string          `json:"action"`
+	At      time.Time       `json:"at"`
+	Payload json.RawMessage `json:"payload"`
 }

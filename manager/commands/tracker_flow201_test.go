@@ -150,3 +150,113 @@ func TestARequestStartAndStopAreFollowedThroughTheRouterOfOcpp201(t *testing.T) 
 	require.Len(t, answers[false], 3)
 	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
 }
+
+// An UpdateFirmware, PublishFirmware and GetLog that the station accepted follow the
+// notifications that the station sends with their request id to their end; the firmware
+// and log stores keep what they did. The command.completed event of each is the one of
+// its acceptance. A charge station whose tenant is suspended is no different.
+func TestTransfersAreFollowedThroughTheRouterOfOcpp201(t *testing.T) {
+	answers := map[bool][]string{}
+	for name, suspended := range map[string]bool{"active tenant": false, "suspended tenant": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			resolver := &tenancy.Resolver{Stations: f.store}
+			if suspended {
+				require.NoError(t, f.store.PutTenant(ctx, &store.Tenant{OrgId: testOrgId, Path: store.OrgPathLabel(testOrgId),
+					Slug: "tenant-a", OrgKey: "k7f2", Hostnames: []string{"a.example"}}))
+				found, err := f.store.SetTenantStatus(ctx, testOrgId, store.TenantStatusSuspended)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.store.SetChargeStationAuth(ctx, testStation201, &store.ChargeStationAuth{OrgId: testOrgId}))
+				resolver = &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: f.store, Stations: f.store}
+				f.service.Registry = f.store
+			}
+			router := f.router201(resolver)
+			accepted := func(action, payload string) (*store.Command, int) {
+				cmd := f.enqueueFor(testStation201, action, payload)
+				require.NotNil(t, cmd.RequestId, "the manager gave %s a request id", action)
+				sent := f.waitStatus(cmd.Id, store.CommandStatusSent)
+				router.Handle(ctx, testStation201, result(sent, `{"status":"Accepted"}`))
+				f.waitStatus(cmd.Id, store.CommandStatusAccepted)
+				return cmd, *cmd.RequestId
+			}
+			notify := func(action string, n int, payload string) {
+				answers[suspended] = append(answers[suspended],
+					string(call201(t, f, router, action, fmt.Sprintf("%s-%d", action, n), payload)))
+			}
+			states := func(cmd *store.Command) []string {
+				var got []string
+				for _, n := range f.progress(cmd.Id).Notifications {
+					got = append(got, n.Action+" "+string(n.Payload))
+				}
+				return append(got, string(f.progress(cmd.Id).State))
+			}
+
+			update, updateId := accepted("UpdateFirmware",
+				`{"requestId":0,"firmware":{"location":"https://files.example.com/fw.bin","retrieveDateTime":"2026-11-27T12:00:00Z"}}`)
+			publish, publishId := accepted("PublishFirmware",
+				`{"location":"https://files.example.com/fw.bin","checksum":"0123456789abcdef0123456789abcdef","requestId":0}`)
+			getLog, logId := accepted("GetLog",
+				`{"logType":"DiagnosticsLog","requestId":0,"log":{"remoteLocation":"https://files.example.com/logs"}}`)
+
+			notify("FirmwareStatusNotification", 1, fmt.Sprintf(`{"status":"Downloading","requestId":%d}`, updateId))
+			notify("FirmwareStatusNotification", 2, `{"status":"Downloaded"}`) // no request id: no command
+			notify("FirmwareStatusNotification", 3, fmt.Sprintf(`{"status":"Installed","requestId":%d}`, updateId))
+			notify("PublishFirmwareStatusNotification", 1,
+				fmt.Sprintf(`{"status":"Published","location":["https://files.example.com/fw.bin"],"requestId":%d}`, publishId))
+			notify("LogStatusNotification", 1, fmt.Sprintf(`{"status":"Uploading","requestId":%d}`, logId))
+			notify("LogStatusNotification", 2, fmt.Sprintf(`{"status":"Uploaded","requestId":%d}`, logId+1)) // another request id
+			notify("LogStatusNotification", 3, fmt.Sprintf(`{"status":"Uploaded","requestId":%d}`, logId))
+
+			assert.Equal(t, []string{
+				fmt.Sprintf(`FirmwareStatusNotification {"requestId":%d,"status":"Downloading"}`, updateId),
+				fmt.Sprintf(`FirmwareStatusNotification {"requestId":%d,"status":"Installed"}`, updateId),
+				"Installed",
+			}, states(update))
+			assert.Equal(t, []string{
+				fmt.Sprintf(`PublishFirmwareStatusNotification {"status":"Published","location":["https://files.example.com/fw.bin"],"requestId":%d}`, publishId),
+				"Published",
+			}, states(publish))
+			assert.Equal(t, []string{
+				fmt.Sprintf(`LogStatusNotification {"requestId":%d,"status":"Uploading"}`, logId),
+				fmt.Sprintf(`LogStatusNotification {"requestId":%d,"status":"Uploaded"}`, logId),
+				"Uploaded",
+			}, states(getLog))
+			for _, cmd := range []*store.Command{update, publish, getLog} {
+				assert.Equal(t, store.CommandStatusAccepted, f.waitStatus(cmd.Id, store.CommandStatusAccepted).Status)
+			}
+
+			firmware, err := f.store.GetFirmwareUpdateStatus(ctx, testStation201)
+			require.NoError(t, err)
+			assert.Equal(t, store.FirmwareUpdateStatusType("Installed"), firmware.Status, "the firmware store as ever")
+			published, err := f.store.GetPublishFirmwareStatus(ctx, testStation201)
+			require.NoError(t, err)
+			assert.Equal(t, "Published", string(published.Status))
+
+			var completed, progress []string
+			for _, ev := range f.events.Take(t) {
+				switch ev.Type {
+				case events.TypeCommandCompleted:
+					completed = append(completed, eventstest.Data[events.CommandCompletedData](t, ev).Action)
+				case events.TypeCommandProgress:
+					data := eventstest.Data[events.CommandProgressData](t, ev)
+					var p commands.Progress
+					require.NoError(t, json.Unmarshal(data.Progress, &p))
+					progress = append(progress, data.Action+" "+string(p.State))
+				}
+			}
+			assert.Equal(t, []string{"UpdateFirmware", "PublishFirmware", "GetLog"}, completed,
+				"one command.completed each, when it was accepted")
+			assert.Equal(t, []string{
+				"UpdateFirmware Downloading",
+				"UpdateFirmware Installed",
+				"PublishFirmware Published",
+				"GetLog Uploading",
+				"GetLog Uploaded",
+			}, progress, "one command.progress event per notification, in order")
+		})
+	}
+	require.Len(t, answers[false], 7)
+	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
+}

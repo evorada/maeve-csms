@@ -19,6 +19,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/api"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	ocpp16types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -74,6 +75,13 @@ func (f *commandsFixture) sentCalls() []*transport.Message {
 func (f *commandsFixture) router16() transport.MessageHandler {
 	return ocpp16.NewRouter(f.calls, f.clock, f.engine, events.NopEmitter{}, f.scoper.Resolver,
 		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service)
+}
+
+// router201 is the OCPP 2.0.1 router of the manager with the dispatcher of the fixture as
+// its observer; it answers the charge stations through the emitter of the fixture.
+func (f *commandsFixture) router201() transport.MessageHandler {
+	return ocpp201.NewRouter(f.calls, f.clock, f.engine, f.scoper.Resolver, nil, nil, nil, nil, time.Minute,
+		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 // answer is the CallResult of the charge station to the command.
@@ -242,6 +250,25 @@ var ocpp201Commands = map[string]ocpp201Command{
 			`"groupIdToken":{"idToken":"GROUP","type":"Central"}}},` +
 			`{"idToken":` + idToken201("CAFEBABE") + `,"idTokenInfo":{"status":"Blocked"}}]}`},
 	"send an empty differential local list": {action: "SendLocalList", payload: `{"versionNumber":4,"updateType":"Differential"}`},
+	// a payload without requestId has the random request id of the command
+	"update firmware": {action: "UpdateFirmware",
+		payload: `{"requestId":5,"firmware":{"location":"https://example.com/fw.bin","retrieveDateTime":"2026-01-03T00:00:00Z",` +
+			`"installDateTime":"2026-01-04T00:00:00Z"},"retries":2,"retryInterval":60}`},
+	"update firmware at once": {action: "UpdateFirmware",
+		payload: `{"firmware":{"location":"https://example.com/fw.bin","retrieveDateTime":"2026-01-02T03:04:05Z"}}`},
+	"signed firmware update": {action: "UpdateFirmware",
+		payload: `{"requestId":42,"firmware":{"location":"https://example.com/fw.bin","retrieveDateTime":"2026-01-03T00:00:00+02:00",` +
+			`"installDateTime":"2026-01-04T00:00:00Z","signingCertificate":"` + signingCertificate + `","signature":"c2lnbmF0dXJl"},"retries":1,"retryInterval":30}`},
+	"get diagnostics": {action: "GetLog",
+		payload: `{"logType":"DiagnosticsLog","log":{"remoteLocation":"ftp://example.com/diagnostics",` +
+			`"oldestTimestamp":"2026-01-01T00:00:00Z","latestTimestamp":"2026-01-02T01:00:00+01:00"},"retries":3,"retryInterval":30}`},
+	"get diagnostics of all times": {action: "GetLog",
+		payload: `{"logType":"DiagnosticsLog","log":{"remoteLocation":"ftp://example.com/diagnostics"}}`},
+	"get log": {action: "GetLog",
+		payload: `{"logType":"SecurityLog","requestId":9,"log":{"remoteLocation":"https://example.com/logs",` +
+			`"oldestTimestamp":"2026-01-01T00:00:00Z","latestTimestamp":"2026-01-02T00:00:00Z"},"retries":1,"retryInterval":10}`},
+	"get the diagnostics log": {action: "GetLog",
+		payload: `{"logType":"DiagnosticsLog","requestId":10,"log":{"remoteLocation":"https://example.com/logs"}}`},
 }
 
 func TestCommandOperationsQueueACommandForAnOcpp201ChargeStation(t *testing.T) {
@@ -282,15 +309,17 @@ func TestCommandOperationsQueueACommandForAnOcpp201ChargeStation(t *testing.T) {
 
 			payload := map[string]any{}
 			require.NoError(t, json.Unmarshal(sent.RequestPayload, &payload))
-			if want.action == "RequestStartTransaction" {
-				remoteStartId, ok := payload["remoteStartId"].(float64)
-				require.True(t, ok, string(sent.RequestPayload))
-				require.NotNil(t, stored.RequestId, "the remoteStartId is the request id of the command")
-				assert.Equal(t, *stored.RequestId, int(remoteStartId))
-				delete(payload, "remoteStartId")
-			}
 			wantPayload := map[string]any{}
 			require.NoError(t, json.Unmarshal([]byte(want.payload), &wantPayload))
+			// an id that the request leaves out is random, the request id of the command
+			randomId := map[string]string{"RequestStartTransaction": "remoteStartId", "UpdateFirmware": "requestId", "GetLog": "requestId"}[want.action]
+			if _, given := wantPayload[randomId]; randomId != "" && !given {
+				id, ok := payload[randomId].(float64)
+				require.True(t, ok, string(sent.RequestPayload))
+				require.NotNil(t, stored.RequestId, "the %s is the request id of the command", randomId)
+				assert.Equal(t, *stored.RequestId, int(id))
+				delete(payload, randomId)
+			}
 			assert.Equal(t, wantPayload, payload)
 
 			assert.Equal(t, 1, f.storedCommands(t))
@@ -978,10 +1007,16 @@ func TestSignedFirmwareUpdateNeedsTheSignatureAndItsCertificate(t *testing.T) {
 	assert.Zero(t, f.storedCommands(t))
 	assert.Empty(t, f.sentCalls())
 
+	// an OCPP 2.0.1 charge station takes either alone: it gets what the request has
+	cmd := f.queue(t, http.MethodPost, "/cs/"+stationOfA201+"/firmware/update", `{"location":"https://example.com/fw.bin","signature":"c2lnbmF0dXJl"}`)
+	assert.Equal(t, "UpdateFirmware", cmd.Action)
+	assert.Contains(t, string(cmd.Payload), `"signature":"c2lnbmF0dXJl"`)
+	assert.NotContains(t, string(cmd.Payload), "signingCertificate")
+
 	// other charge stations keep the request as before
-	rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/firmware/update", `{"location":"https://example.com/fw.bin","signature":"c2lnbmF0dXJl"}`)
+	rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfAWithoutBoot+"/firmware/update", `{"location":"https://example.com/fw.bin","signature":"c2lnbmF0dXJl"}`)
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-	request, err := f.engine.GetFirmwareUpdateRequest(context.Background(), stationOfA201)
+	request, err := f.engine.GetFirmwareUpdateRequest(context.Background(), stationOfAWithoutBoot)
 	require.NoError(t, err)
 	require.NotNil(t, request)
 	assert.Equal(t, "c2lnbmF0dXJl", *request.Signature)
@@ -1330,7 +1365,7 @@ func TestInstalledCertificatesOfAnOcpp16ChargeStation(t *testing.T) {
 			csId    string
 			noQueue bool
 		}{
-			{name: "OCPP 2.0.1 charge station", csId: stationOfA201},
+			{name: "charge station that never booted", csId: stationOfAWithoutBoot},
 			{name: "manager without a command queue (Firestore)", csId: stationOfA, noQueue: true},
 		} {
 			f := newWrappersFixture(t)
@@ -1391,7 +1426,7 @@ func TestDeleteCertificateOfAnOcpp16ChargeStation(t *testing.T) {
 			csId    string
 			noQueue bool
 		}{
-			{name: "OCPP 2.0.1 charge station", csId: stationOfA201},
+			{name: "charge station that never booted", csId: stationOfAWithoutBoot},
 			{name: "manager without a command queue (Firestore)", csId: stationOfA, noQueue: true},
 		} {
 			f := newWrappersFixture(t)

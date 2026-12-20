@@ -116,20 +116,29 @@ func (s *Server) enqueueForVersion(w http.ResponseWriter, r *http.Request, csId,
 	if version == "" {
 		return nil, false
 	}
+	return s.enqueueBuilt(w, r, csId, permission, version, build), true
+}
+
+// enqueueBuilt queues the command that build gives for the OCPP version of the charge
+// station, whose commands go through the queue, and returns it. When the request cannot
+// be made a command, or the command cannot be queued, the request is answered and nil is
+// returned.
+func (s *Server) enqueueBuilt(w http.ResponseWriter, r *http.Request, csId, permission string, version transport.OcppVersion,
+	build versionedCommand) *store.Command {
 	action, payload, err := build(version)
 	var invalid requestError
 	switch {
 	case errors.As(err, &invalid) && invalid.unsupported:
 		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+err.Error()))
-		return nil, true
+		return nil
 	case errors.As(err, &invalid):
 		_ = render.Render(w, r, ErrInvalidRequest(err))
-		return nil, true
+		return nil
 	case err != nil:
 		renderInternalError(w, r, "building the payload of a command", err)
-		return nil, true
+		return nil
 	}
-	return s.enqueueWithPermission(w, r, csId, permission, action, payload), true
+	return s.enqueueWithPermission(w, r, csId, permission, action, payload)
 }
 
 // useQueue is queueFor for an operation: when it cannot be found out the request is
@@ -215,17 +224,27 @@ func renderFilesDisabled(w http.ResponseWriter, r *http.Request) {
 		": the manager keeps no files ([files] is not enabled): give the URL of the transfer")))
 }
 
-// fileTransferQueue reports whether a command that moves a file of the file store can be
-// queued for the charge station: the manager keeps files and the commands to the charge
-// station go through the queue (queueFor: an OCPP 1.6 charge station). When it cannot,
-// the request is answered (400 files_disabled, 409 station_version_unsupported) and false
-// is reported.
-func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId string) bool {
+// fileTransferQueue returns the OCPP version of the charge station when a command that
+// moves a file of the file store can be queued for it: the manager keeps files and the
+// commands to the charge station go through the queue (queueVersion: an OCPP 1.6 or 2.0.1
+// charge station that booted). When it cannot, the request is answered (400
+// files_disabled, 409 station_version_unsupported) and false is reported.
+func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId string) (transport.OcppVersion, bool) {
 	if s.files == nil {
 		renderFilesDisabled(w, r)
-		return false
+		return "", false
 	}
-	return s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station downloads from or uploads into the file store; give the URL of the transfer")
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return "", false
+	}
+	if version == "" {
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+
+			": only an OCPP 1.6 or 2.0.1 charge station that booted downloads from or uploads into the file store; give the URL of the transfer"))
+		return "", false
+	}
+	return version, true
 }
 
 // ocpp16Queue reports whether the commands to the charge station go through the queue

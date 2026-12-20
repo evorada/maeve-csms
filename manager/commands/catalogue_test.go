@@ -25,17 +25,16 @@ var ocpp16Actions = []string{
 }
 
 // ocpp201Actions are the OCPP 2.0.1 actions that the CSMS sends through the queue. Not
-// yet: UpdateFirmware, PublishFirmware, UnpublishFirmware, CustomerInformation and
-// SetVariableMonitoring.
+// yet: CustomerInformation and SetVariableMonitoring.
 var ocpp201Actions = []string{
 	"CancelReservation", "CertificateSigned", "ChangeAvailability", "ClearCache", "ClearChargingProfile",
 	"ClearDisplayMessage", "ClearVariableMonitoring", "CostUpdated", "DataTransfer", "DeleteCertificate",
 	"GetBaseReport", "GetChargingProfiles", "GetCompositeSchedule", "GetDisplayMessages",
 	"GetInstalledCertificateIds", "GetLocalListVersion", "GetLog", "GetMonitoringReport", "GetReport",
-	"GetTransactionStatus", "GetVariables", "InstallCertificate", "RequestStartTransaction",
+	"GetTransactionStatus", "GetVariables", "InstallCertificate", "PublishFirmware", "RequestStartTransaction",
 	"RequestStopTransaction", "ReserveNow", "Reset", "SendLocalList", "SetChargingProfile", "SetDisplayMessage",
 	"SetMonitoringBase", "SetMonitoringLevel", "SetNetworkProfile", "SetVariables", "TriggerMessage",
-	"UnlockConnector",
+	"UnlockConnector", "UnpublishFirmware", "UpdateFirmware",
 }
 
 func TestCatalogueHasTheOcpp16Actions(t *testing.T) {
@@ -89,12 +88,15 @@ func TestCatalogueOcpp201StatusesAndDefaultTTLs(t *testing.T) {
 		"GetLog":                  {accepted: []string{"Accepted", "AcceptedCanceled"}, ttl: 24 * time.Hour},
 		"GetTransactionStatus":    {},
 		"GetVariables":            {},
+		"PublishFirmware":         {accepted: accepted, ttl: 24 * time.Hour},
 		"RequestStartTransaction": {accepted: accepted, ttl: 5 * time.Minute},
 		"RequestStopTransaction":  {accepted: accepted},
 		"ReserveNow":              {accepted: accepted},
 		"Reset":                   {accepted: []string{"Accepted", "Scheduled"}, ttl: 5 * time.Minute},
 		"SendLocalList":           {accepted: accepted},
 		"UnlockConnector":         {accepted: []string{"Unlocked"}, ttl: 5 * time.Minute},
+		"UnpublishFirmware":       {accepted: []string{"Unpublished"}},
+		"UpdateFirmware":          {accepted: []string{"Accepted", "AcceptedCanceled"}, ttl: 24 * time.Hour},
 	} {
 		spec, ok := commands.Lookup(transport.OcppVersion201, action)
 		require.True(t, ok, action)
@@ -184,7 +186,7 @@ func TestLookupOfAnUnknownAction(t *testing.T) {
 		{transport.OcppVersion16, "BootNotification"}, // sent by stations, not by the CSMS
 		{transport.OcppVersion16, "Unknown"},
 		{transport.OcppVersion201, "RemoteStartTransaction"}, // OCPP 1.6 only
-		{transport.OcppVersion201, "UpdateFirmware"},         // not through the queue yet
+		{transport.OcppVersion201, "CustomerInformation"},    // not through the queue yet
 		{"ocpp9", "Reset"},
 	} {
 		_, ok := commands.Lookup(tc.version, tc.action)

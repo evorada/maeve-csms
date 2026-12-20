@@ -61,8 +61,7 @@ var catalogue = map[transport.OcppVersion]map[string]ActionSpec{
 	),
 	// OCPP 2.0.1: every action that the call maker of OCPP 2.0.1 sends. The cost so far of
 	// a transaction is of no use once it is old; it and the certificate of a station are
-	// sent by the manager only. Not yet: UpdateFirmware, PublishFirmware,
-	// UnpublishFirmware, CustomerInformation and SetVariableMonitoring
+	// sent by the manager only. Not yet: CustomerInformation and SetVariableMonitoring
 	transport.OcppVersion201: actionsOf(
 		ocpp201Action("CancelReservation", 0, "Accepted"),
 		internal(ocpp201Action("CertificateSigned", 0, "Accepted")),
@@ -86,6 +85,7 @@ var catalogue = map[transport.OcppVersion]map[string]ActionSpec{
 		ocpp201Action("GetTransactionStatus", 0),
 		ocpp201Action("GetVariables", 0),
 		ocpp201Action("InstallCertificate", 0, "Accepted"),
+		ocpp201Action("PublishFirmware", 24*time.Hour, "Accepted"),
 		ocpp201Action("RequestStartTransaction", 5*time.Minute, "Accepted"),
 		ocpp201Action("RequestStopTransaction", 0, "Accepted"),
 		ocpp201Action("ReserveNow", 0, "Accepted"),
@@ -99,6 +99,8 @@ var catalogue = map[transport.OcppVersion]map[string]ActionSpec{
 		ocpp201Action("SetVariables", 0),
 		ocpp201Action("TriggerMessage", 0, "Accepted"),
 		ocpp201Action("UnlockConnector", 5*time.Minute, "Unlocked"),
+		ocpp201Action("UnpublishFirmware", 0, "Unpublished"),
+		ocpp201Action("UpdateFirmware", 24*time.Hour, "Accepted", "AcceptedCanceled"),
 	),
 }
 

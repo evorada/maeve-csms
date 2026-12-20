@@ -14,8 +14,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// LogStatusNotificationHandler handles the LogStatusNotification messages of a station on
+// the upload of a log: it stores the status as the diagnostics status, and tells
+// CommandTracker (may be nil), which records it on the GetLog command of its requestId.
 type LogStatusNotificationHandler struct {
-	Store store.FirmwareStore
+	Store          store.FirmwareStore
+	CommandTracker CommandTracker
 }
 
 func (h LogStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -66,6 +70,7 @@ func (h LogStatusNotificationHandler) HandleCall(ctx context.Context, chargeStat
 	slog.Info("log status notification received",
 		"chargeStationId", chargeStationId,
 		"status", req.Status)
+	trackTransfer(ctx, h.CommandTracker, chargeStationId, "LogStatusNotification", req)
 
 	return &ocpp201.LogStatusNotificationResponseJson{}, nil
 }

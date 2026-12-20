@@ -194,6 +194,10 @@ func TestRoutingCalls(t *testing.T) {
 			GeneratedAt: "2026-02-16T18:08:00.000Z",
 			Data:        "Customer info fragment",
 		},
+		"PublishFirmwareStatusNotification": &types.PublishFirmwareStatusNotificationRequestJson{
+			Status:    types.PublishFirmwareStatusEnumTypeDownloading,
+			RequestId: makePtr(7),
+		},
 		"SecurityEventNotification": &types.SecurityEventNotificationRequestJson{
 			Timestamp: "2023-06-15T15:05:00+01:00",
 			Type:      "SettingSystemTime",
@@ -551,6 +555,16 @@ func TestRoutingCallResults(t *testing.T) {
 				Status: types.InstallCertificateStatusEnumTypeAccepted,
 			},
 		},
+		"PublishFirmware": {
+			request: &types.PublishFirmwareRequestJson{
+				Location:  "https://files.example.com/firmware.bin",
+				Checksum:  "0123456789abcdef0123456789abcdef",
+				RequestId: 7,
+			},
+			response: &types.PublishFirmwareResponseJson{
+				Status: types.GenericStatusEnumTypeAccepted,
+			},
+		},
 		"RequestStartTransaction": {
 			request: &types.RequestStartTransactionRequestJson{
 				IdToken: types.IdTokenType{
@@ -677,6 +691,26 @@ func TestRoutingCallResults(t *testing.T) {
 			},
 			response: &types.TriggerMessageResponseJson{
 				Status: types.TriggerMessageStatusEnumTypeAccepted,
+			},
+		},
+		"UnpublishFirmware": {
+			request: &types.UnpublishFirmwareRequestJson{
+				Checksum: "0123456789abcdef0123456789abcdef",
+			},
+			response: &types.UnpublishFirmwareResponseJson{
+				Status: types.UnpublishFirmwareStatusUnpublished,
+			},
+		},
+		"UpdateFirmware": {
+			request: &types.UpdateFirmwareRequestJson{
+				RequestId: 8,
+				Firmware: types.FirmwareType{
+					Location:         "https://files.example.com/firmware.bin",
+					RetrieveDateTime: "2023-06-15T15:05:00+01:00",
+				},
+			},
+			response: &types.UpdateFirmwareResponseJson{
+				Status: types.UpdateFirmwareStatusEnumTypeAccepted,
 			},
 		},
 	}
@@ -860,6 +894,21 @@ func TestCallMaker(t *testing.T) {
 		"UnlockConnector": &types.UnlockConnectorRequestJson{
 			EvseId:      1,
 			ConnectorId: 1,
+		},
+		"PublishFirmware": &types.PublishFirmwareRequestJson{
+			Location:  "https://files.example.com/firmware.bin",
+			Checksum:  "0123456789abcdef0123456789abcdef",
+			RequestId: 7,
+		},
+		"UnpublishFirmware": &types.UnpublishFirmwareRequestJson{
+			Checksum: "0123456789abcdef0123456789abcdef",
+		},
+		"UpdateFirmware": &types.UpdateFirmwareRequestJson{
+			RequestId: 8,
+			Firmware: types.FirmwareType{
+				Location:         "https://files.example.com/firmware.bin",
+				RetrieveDateTime: "2023-06-15T15:05:00+01:00",
+			},
 		},
 	}
 

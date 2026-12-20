@@ -4,6 +4,7 @@ package ocpp201_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"testing"
@@ -47,6 +48,13 @@ func (r *recordingTracker) OnTransactionEnded(_ context.Context, stationKey, tra
 		panic("tracker broke")
 	}
 	r.told = append(r.told, "end "+stationKey+" "+transactionId+" "+reason)
+}
+
+func (r *recordingTracker) OnTransferNotification(_ context.Context, stationKey, notification string, payload json.RawMessage) {
+	if r.panics {
+		panic("tracker broke")
+	}
+	r.told = append(r.told, notification+" "+stationKey+" "+string(payload))
 }
 
 var _ ocpp201.CommandTracker = (*recordingTracker)(nil)
