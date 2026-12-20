@@ -47,6 +47,7 @@ type BaseConfig struct {
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
+	ChargingProfiles          ChargingProfilesConfig          `mapstructure:"charging_profiles" toml:"charging_profiles"`
 	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
 	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
 	Presence                  PresenceConfig                  `mapstructure:"presence" toml:"presence"`
@@ -59,6 +60,13 @@ type BaseConfig struct {
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
+}
+
+// ChargingProfilesConfig configures the charging profiles that the manager sends.
+type ChargingProfilesConfig struct {
+	// SessionLimitStackLevel is the stack level of the TxProfile that limits a session
+	// (PUT /cs/{csId}/transaction/{transactionId}/limit): 0 (the default) or more.
+	SessionLimitStackLevel int `mapstructure:"session_limit_stack_level" toml:"session_limit_stack_level"`
 }
 
 // DefaultConfig provides the default configuration. The configuration

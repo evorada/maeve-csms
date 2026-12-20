@@ -61,6 +61,10 @@ type StopTransactionHandler struct {
 	Analyzer *rating.Analyzer
 	// Sessions works out what the transaction costs. Nil: transactions are not rated.
 	Sessions *sessions.Service
+	// ChargingProfiles holds the charging profiles that the charge stations accepted: the
+	// TxProfiles of the transaction are removed once its end is stored, since the charge
+	// station discards them. Nil: they are kept.
+	ChargingProfiles store.ChargingProfileStore
 }
 
 func (s StopTransactionHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -120,6 +124,7 @@ func (s StopTransactionHandler) HandleCall(ctx context.Context, chargeStationId 
 	trackCommand(ctx, s.CommandTracker, chargeStationId, "StopTransaction", func(tracker CommandTracker) {
 		tracker.OnTransactionStopped(ctx, chargeStationId, req.TransactionId, reason)
 	})
+	s.clearTxProfiles(ctx, chargeStationId, req.TransactionId)
 
 	s.analyse(ctx, chargeStationId, transactionId)
 	s.rate(ctx, chargeStationId, transactionId)
@@ -127,6 +132,35 @@ func (s StopTransactionHandler) HandleCall(ctx context.Context, chargeStationId 
 	return &types.StopTransactionResponseJson{
 		IdTagInfo: idTagInfo,
 	}, nil
+}
+
+// clearTxProfiles removes the stored TxProfiles of the OCPP 1.6 transaction that has
+// just ended; TxDefaultProfiles and the profiles of other transactions stay. Nothing
+// here fails the stop: errors are logged.
+func (s StopTransactionHandler) clearTxProfiles(ctx context.Context, chargeStationId string, transactionId int) {
+	if s.ChargingProfiles == nil {
+		return
+	}
+	purpose := store.ChargingProfilePurposeTxProfile
+	profiles, err := s.ChargingProfiles.GetChargingProfiles(ctx, chargeStationId, nil, &purpose, nil)
+	if err != nil {
+		slog.Error("failed to read the TxProfiles of an ended transaction, they are kept",
+			slog.String("chargeStationId", chargeStationId), slog.Int("transactionId", transactionId), "err", err)
+		trace.SpanFromContext(ctx).RecordError(err)
+		return
+	}
+	for _, p := range profiles {
+		if p.TransactionId == nil || *p.TransactionId != transactionId {
+			continue
+		}
+		profileId := p.ChargingProfileId
+		if _, err := s.ChargingProfiles.ClearChargingProfile(ctx, chargeStationId, &profileId, nil, nil, nil); err != nil {
+			slog.Error("failed to remove a TxProfile of an ended transaction, it is kept",
+				slog.String("chargeStationId", chargeStationId), slog.Int("transactionId", transactionId),
+				slog.Int("chargingProfileId", profileId), "err", err)
+			trace.SpanFromContext(ctx).RecordError(err)
+		}
+	}
 }
 
 // previewCost works out what the transaction costs with the end that the request gives,

@@ -808,3 +808,109 @@ func TestStopTransactionHandlerWithTokenOfAnotherOrg(t *testing.T) {
 	// a charge station of org B does
 	assert.Equal(t, types.StopTransactionResponseJsonIdTagInfoStatusAccepted, status("cs-org-b", 4711))
 }
+
+// txProfile is a stored charging profile of the charge station of the stop tests, for
+// the transaction (nil: for none).
+func txProfile(profileId int, purpose store.ChargingProfilePurpose, transactionId *int) *store.ChargingProfile {
+	return &store.ChargingProfile{
+		ChargeStationId:        stopTransactionChargeStationId,
+		ConnectorId:            1,
+		ChargingProfileId:      profileId,
+		TransactionId:          transactionId,
+		ChargingProfilePurpose: purpose,
+		ChargingProfileKind:    store.ChargingProfileKindAbsolute,
+		ChargingSchedule: store.ChargingSchedule{
+			ChargingRateUnit:       store.ChargingRateUnitA,
+			ChargingSchedulePeriod: []store.ChargingSchedulePeriod{{Limit: 16}},
+		},
+	}
+}
+
+// The charge station discards the TxProfiles of a transaction that ends: the stored ones
+// go, and the other profiles of the charge station stay.
+func TestStopTransactionHandlerRemovesTheTxProfilesOfTheTransaction(t *testing.T) {
+	ctx := context.Background()
+	handler, engine := newStopTransactionHandler(t)
+	handler.ChargingProfiles = engine
+	transactionId := startedTransaction(t, engine)
+	otherTransaction := transactionId + 1
+	for _, profile := range []*store.ChargingProfile{
+		txProfile(transactionId, store.ChargingProfilePurposeTxProfile, &transactionId),
+		txProfile(7, store.ChargingProfilePurposeTxProfile, &transactionId),
+		txProfile(otherTransaction, store.ChargingProfilePurposeTxProfile, &otherTransaction),
+		txProfile(8, store.ChargingProfilePurposeTxProfile, nil),
+		txProfile(9, store.ChargingProfilePurposeTxDefaultProfile, nil),
+	} {
+		require.NoError(t, engine.SetChargingProfile(ctx, profile))
+	}
+	// the same id on another charge station
+	other := txProfile(transactionId, store.ChargingProfilePurposeTxProfile, &transactionId)
+	other.ChargeStationId = "cs002"
+	require.NoError(t, engine.SetChargingProfile(ctx, other))
+
+	stopTransaction(t, handler, engine, stopTransactionRequest(transactionId))
+
+	profiles, err := engine.GetChargingProfiles(ctx, stopTransactionChargeStationId, nil, nil, nil)
+	require.NoError(t, err)
+	var kept []int
+	for _, p := range profiles {
+		kept = append(kept, p.ChargingProfileId)
+	}
+	assert.ElementsMatch(t, []int{otherTransaction, 8, 9}, kept)
+	profiles, err = engine.GetChargingProfiles(ctx, "cs002", nil, nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, profiles, 1)
+}
+
+// failingChargingProfiles is a charging profile store whose reads or clears fail.
+type failingChargingProfiles struct {
+	store.ChargingProfileStore
+	getErr, clearErr error
+}
+
+func (f failingChargingProfiles) GetChargingProfiles(ctx context.Context, csId string, connectorId *int, purpose *store.ChargingProfilePurpose, stackLevel *int) ([]*store.ChargingProfile, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return f.ChargingProfileStore.GetChargingProfiles(ctx, csId, connectorId, purpose, stackLevel)
+}
+
+func (f failingChargingProfiles) ClearChargingProfile(ctx context.Context, csId string, profileId, connectorId *int, purpose *store.ChargingProfilePurpose, stackLevel *int) (int, error) {
+	if f.clearErr != nil {
+		return 0, f.clearErr
+	}
+	return f.ChargingProfileStore.ClearChargingProfile(ctx, csId, profileId, connectorId, purpose, stackLevel)
+}
+
+// A cleanup that fails never changes the answer: it is logged.
+func TestStopTransactionHandlerAnswersWhenTheTxProfilesCannotBeRemoved(t *testing.T) {
+	storeErr := errors.New("store failed")
+	for name, profiles := range map[string]func(engine *inmemory.Store) store.ChargingProfileStore{
+		"reading fails": func(engine *inmemory.Store) store.ChargingProfileStore {
+			return failingChargingProfiles{engine, storeErr, nil}
+		},
+		"clearing fails": func(engine *inmemory.Store) store.ChargingProfileStore {
+			return failingChargingProfiles{engine, nil, storeErr}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			handler, engine := newStopTransactionHandler(t)
+			handler.ChargingProfiles = profiles(engine)
+			transactionId := startedTransaction(t, engine)
+			require.NoError(t, engine.SetChargingProfile(ctx, txProfile(transactionId, store.ChargingProfilePurposeTxProfile, &transactionId)))
+			idTag := stopTransactionIdTag
+			req := stopTransactionRequest(transactionId)
+			req.IdTag = &idTag
+
+			got, err := handler.HandleCall(ctx, stopTransactionChargeStationId, req)
+			require.NoError(t, err)
+			require.NotNil(t, got.(*types.StopTransactionResponseJson).IdTagInfo)
+			assert.Equal(t, types.StopTransactionResponseJsonIdTagInfoStatusAccepted, got.(*types.StopTransactionResponseJson).IdTagInfo.Status)
+			// the end is stored all the same
+			found, err := engine.FindTransaction(ctx, stopTransactionChargeStationId, handlers.ConvertToUUID(transactionId))
+			require.NoError(t, err)
+			assert.Positive(t, found.EndedSeqNo)
+		})
+	}
+}

@@ -130,10 +130,17 @@ func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId 
 		renderFilesDisabled(w, r)
 		return false
 	}
+	return s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station downloads from or uploads into the file store; give the URL of the transfer")
+}
+
+// ocpp16Queue reports whether the commands to the charge station go through the queue
+// (queueFor: an OCPP 1.6 charge station), for an operation that has no other way to the
+// charge station. When they do not, the request is answered (409
+// station_version_unsupported, followed by why) and false is reported.
+func (s *Server) ocpp16Queue(w http.ResponseWriter, r *http.Request, csId, why string) bool {
 	queue, ok := s.useQueue(w, r, csId)
 	if ok && !queue {
-		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+
-			": only an OCPP 1.6 charge station downloads from or uploads into the file store; give the URL of the transfer"))
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
 	}
 	return ok && queue
 }

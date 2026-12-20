@@ -63,3 +63,37 @@ func TestCompile(t *testing.T) {
 	_, err = schemas.Compile(schemas.OcppSchemas, "ocpp201/DoesNotExist.json")
 	assert.Error(t, err)
 }
+
+// The validator divides binary floating point numbers, for which 1.3 is no multiple of
+// 0.1: such a value is a multiple in decimal, and what comes after it is still checked.
+func TestValidateTakesDecimalMultiples(t *testing.T) {
+	profile := func(limit, minChargingRate, extra string) json.RawMessage {
+		return json.RawMessage(`{"connectorId":1,"csChargingProfiles":{"chargingProfileId":1,"stackLevel":0,` +
+			`"chargingProfilePurpose":"TxProfile","chargingProfileKind":"Absolute","chargingSchedule":{"chargingRateUnit":"A",` +
+			`"minChargingRate":` + minChargingRate + `,"chargingSchedulePeriod":[{"startPeriod":0,"limit":16},{"startPeriod":60,"limit":` + limit + `}` +
+			extra + `]}}}`)
+	}
+
+	for _, valid := range []json.RawMessage{
+		profile("1.3", "2.1", ""),
+		profile("10.4", "0.1", ""),
+		profile("1.3e1", "16", `,{"startPeriod":120,"limit":9.9}`),
+	} {
+		assert.NoError(t, schemas.Validate(valid, schemas.OcppSchemas, "ocpp16/SetChargingProfile.json"), string(valid))
+	}
+
+	for name, invalid := range map[string]json.RawMessage{
+		"two decimals":                       profile("10.04", "1", ""),
+		"two decimals after a false failure": profile("1.3", "2.15", ""),
+		"another failure after it":           profile("1.3", "2.1", `,{"startPeriod":"late","limit":1}`),
+	} {
+		err := schemas.Validate(invalid, schemas.OcppSchemas, "ocpp16/SetChargingProfile.json")
+		var validationErr *jsonschema.ValidationError
+		assert.True(t, errors.As(err, &validationErr), "%s: %v", name, err)
+	}
+
+	// the answers of the charge stations too
+	assert.NoError(t, schemas.Validate(json.RawMessage(`{"status":"Accepted","connectorId":1,"chargingSchedule":`+
+		`{"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":10.4}]}}`),
+		schemas.OcppSchemas, "ocpp16/GetCompositeScheduleResponse.json"))
+}

@@ -346,7 +346,7 @@ func (d *Dispatcher) checkResponse(spec ActionSpec, response json.RawMessage) (s
 		slog.Error("loading the response schema of a command", "schema", spec.ResponseSchema, "err", err)
 		return ErrorCodeInternalError, fmt.Errorf("response schema %s: %w", spec.ResponseSchema, err)
 	}
-	if err := schema.Validate(bytes.NewReader(response)); err != nil {
+	if err := schemas.ValidateCompiled(schema, response); err != nil {
 		return ErrorCodeFormatViolation, err
 	}
 	return "", nil

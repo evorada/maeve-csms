@@ -1868,6 +1868,246 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /cs/{csId}/transaction/{transactionId}/limit:
+    put:
+      summary: Set the limit of a session
+      description: |
+        Limits the power of a transaction that runs, in amps or watts. A `SetChargingProfile`
+        command of the command queue (`GET /commands/{commandId}`) sends the charge station
+        a TxProfile for the connector of the transaction: `chargingProfileId` and
+        `transactionId` are the OCPP transaction id, `stackLevel` is
+        `charging_profiles.session_limit_stack_level` of the configuration of the manager,
+        `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the
+        limit (and `numberPhases`, `minChargingRate` when given). The limit and
+        `minChargingRate` are rounded to one decimal, as OCPP 1.6 takes them. A new limit
+        replaces the one before on the charge station (the same `chargingProfileId`).
+
+        The limit is stored, and answered by `GET`, when the charge station accepts it. When
+        the charge station reported its `ChargingScheduleAllowedChargingRateUnit` (in a
+        `GetConfiguration`), a unit that it does not allow is refused (422); when it did not,
+        the unit is sent as requested. Amps and watts are never converted.
+
+        Only an OCPP 1.6 charge station whose commands go through the command queue takes a
+        limit. Like the commands, a limit is not refused because the tenant is suspended.
+      operationId: setSessionLimit
+      x-permission: cpms.connector.command
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: transactionId
+          in: path
+          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionLimitRequest'
+      responses:
+        '202':
+          description: |
+            The limit is queued as a SetChargingProfile command.
+            The body is the command, and `Location` names it.
+          headers:
+            Location:
+              description: Where the command can be read
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '400':
+          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager, or a body that is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, or a transaction that the manager does not know on the charge station or that belongs to another org than the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The transaction has ended or has no connector (error `transaction_not_active`), the charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '422':
+          description: The charge station does not allow the unit in its charging schedules (error `unit_not_supported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    get:
+      summary: Get the limit of a session
+      description: |
+        Answers the limit of the transaction that the charge station accepted through the
+        manager (the stored TxProfile whose `chargingProfileId` and `transactionId` are the
+        OCPP transaction id). A limit that was not accepted (yet), that was lifted, or of a
+        transaction that stopped is 404.
+      operationId: getSessionLimit
+      x-permission: cpms.session.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: transactionId
+          in: path
+          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        '200':
+          description: The limit of the session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionLimit'
+        '400':
+          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, a transaction that the manager does not know on the charge station or that belongs to another org than the charge station, or no limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Lift the limit of a session
+      description: |
+        Lifts the limit of a transaction that runs: a `ClearChargingProfile` command of the
+        command queue with the id of the TxProfile (`{"id": <OCPP transaction id>}`). The
+        stored limit is removed when the charge station accepts.
+      operationId: clearSessionLimit
+      x-permission: cpms.connector.command
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: transactionId
+          in: path
+          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        '202':
+          description: |
+            The lift is queued as a ClearChargingProfile command.
+            The body is the command, and `Location` names it.
+          headers:
+            Location:
+              description: Where the command can be read
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '400':
+          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, or a transaction that the manager does not know on the charge station or that belongs to another org than the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The transaction has ended or has no connector (error `transaction_not_active`), the charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
   /cs/{csId}/status:
     get:
       summary: Get charge station status
@@ -3716,6 +3956,13 @@ paths:
                 $ref: '#/components/schemas/Status'
     get:
       summary: Get charging profiles
+      description: |
+        Lists the charging profiles that the charge station accepted through the manager:
+        the profiles of `POST /cs/{csId}/charging-profile` and the session limits of
+        `PUT /cs/{csId}/transaction/{transactionId}/limit` that the charge station
+        accepted, less those that were cleared through the manager. Profiles that were set
+        on the charge station locally or by another system are not listed. A TxProfile of
+        a transaction is removed when the transaction stops.
       operationId: getChargingProfiles
       x-permission: cpms.station.read
       parameters:
@@ -3874,6 +4121,21 @@ paths:
   /cs/{csId}/composite-schedule:
     get:
       summary: Get composite schedule
+      description: |
+        Asks the charge station for the composite schedule of a connector: a
+        `GetCompositeSchedule` command of the command queue (`GET /commands/{commandId}`)
+        with `connectorId`, `duration` and, when given, `chargingRateUnit` (without it the
+        charge station answers in a unit of its choice). The request waits at most
+        `waitSeconds` for the answer of the charge station:
+
+        - the charge station answered `Accepted`: 200 with the schedule that it reported;
+        - the command ended otherwise (`rejected`, `failed`, `timeout`, `cancelled`): 409;
+        - no final status yet, or `waitSeconds` is 0: 202 with the command, which `Location`
+          names; its result is the answer of the charge station once it has one.
+
+        The schedule is not worked out from the profiles that the manager keeps any more.
+        Only an OCPP 1.6 charge station whose commands go through the command queue is
+        asked; any other charge station gets 409 `station_version_unsupported`.
       operationId: getCompositeSchedule
       x-permission: cpms.station.read
       parameters:
@@ -3890,6 +4152,7 @@ paths:
             minimum: 0
         - name: duration
           in: query
+          description: The length of the schedule, in seconds
           required: false
           schema:
             type: integer
@@ -3897,20 +4160,48 @@ paths:
             default: 3600
         - name: chargingRateUnit
           in: query
+          description: The unit of the schedule; without it the charge station chooses
           required: false
           schema:
             type: string
             enum:
               - W
               - A
-            default: A
+        - name: waitSeconds
+          in: query
+          description: How long to wait for the answer of the charge station, in seconds
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 30
+            default: 10
       responses:
         '200':
-          description: Composite schedule
+          description: The composite schedule that the charge station reported
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CompositeSchedule'
+        '202':
+          description: |
+            The charge station has not answered within `waitSeconds`: the body is the
+            command, and `Location` names it
+          headers:
+            Location:
+              description: Where the command can be read
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '400':
+          description: The request is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -3925,6 +4216,18 @@ paths:
                 $ref: '#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: |
+            The command ended without a schedule (error `command_not_accepted`, followed by
+            the id and the status of the command, which `Location` names), the charge
+            station is not an OCPP 1.6 charge station whose commands go through the
+            command queue (error `station_version_unsupported`), or the OCPP version of the
+            charge station could not be found when the command was queued (error
+            `station_version_unknown`)
           content:
             application/json:
               schema:
@@ -11351,10 +11654,11 @@ components:
               format: int32
     CompositeSchedule:
       type: object
+      description: |
+        The composite schedule that the charge station reported. `scheduleStart` and
+        `chargingSchedule` are left out when the charge station did not report them.
       required:
         - connectorId
-        - scheduleStart
-        - chargingSchedule
       properties:
         connectorId:
           type: integer
@@ -11364,6 +11668,63 @@ components:
           format: date-time
         chargingSchedule:
           $ref: '#/components/schemas/ChargingSchedule'
+    SessionLimitRequest:
+      type: object
+      description: |
+        A limit of the power of a session that runs, in amps or watts. It is sent to the
+        charge station as a TxProfile of the transaction.
+      required:
+        - limit
+        - unit
+      properties:
+        limit:
+          type: number
+          format: double
+          minimum: 0.1
+          description: The limit in amps (`A`) or watts (`W`), rounded to one decimal
+        unit:
+          type: string
+          enum:
+            - A
+            - W
+        numberPhases:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+          description: The number of phases that may be used
+        minChargingRate:
+          type: number
+          format: double
+          minimum: 0
+          description: The lowest rate at which the charge station charges efficiently, in the unit of the limit, rounded to one decimal
+    SessionLimit:
+      type: object
+      description: The limit of a session that the charge station accepted
+      required:
+        - transactionId
+        - chargingProfileId
+        - limit
+        - unit
+      properties:
+        transactionId:
+          type: string
+          description: The id of the transaction in the manager (the id that the transaction list shows)
+        chargingProfileId:
+          type: integer
+          description: The id of the TxProfile, the OCPP transaction id
+        limit:
+          type: number
+          format: double
+        unit:
+          type: string
+          enum:
+            - A
+            - W
+        numberPhases:
+          type: integer
+          nullable: true
     ChargeStationStatusResponse:
       type: object
       description: Current status of a charge station

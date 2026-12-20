@@ -46,6 +46,8 @@ const (
 	errorStationVersionUnknown = "station_version_unknown"
 	errorStationNotActive      = "station_not_active"
 	errorSessionRuleBlocked    = "session_rule_blocked"
+	// a command that an operation waited for ended without being accepted
+	errorCommandNotAccepted = "command_not_accepted"
 	// a command that moves a file of the file store
 	errorFilesDisabled             = "files_disabled"
 	errorFileNotUsable             = "file_not_usable"
@@ -104,13 +106,9 @@ func (s *Server) EnqueueCommand(w http.ResponseWriter, r *http.Request, csId str
 		return
 	}
 
-	var wait time.Duration
-	if params.WaitSeconds != nil {
-		if *params.WaitSeconds < 0 || *params.WaitSeconds > maxCommandWaitSeconds {
-			_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("waitSeconds must be between 0 and %d", maxCommandWaitSeconds)))
-			return
-		}
-		wait = time.Duration(*params.WaitSeconds) * time.Second
+	wait, ok := commandWait(w, r, params.WaitSeconds, 0)
+	if !ok {
+		return
 	}
 
 	req := new(CommandRequest)
@@ -172,6 +170,21 @@ func commandActor(p *tenancy.Principal) *string {
 		actor += ";act=" + p.Actor
 	}
 	return &actor
+}
+
+// commandWait is how long a request waits for the final status of the command that it
+// queues: waitSeconds, or defaultSeconds when the request gives none. A wait outside 0
+// to maxCommandWaitSeconds is answered (400) and false is reported.
+func commandWait(w http.ResponseWriter, r *http.Request, waitSeconds *int, defaultSeconds int) (time.Duration, bool) {
+	seconds := defaultSeconds
+	if waitSeconds != nil {
+		seconds = *waitSeconds
+	}
+	if seconds < 0 || seconds > maxCommandWaitSeconds {
+		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("waitSeconds must be between 0 and %d", maxCommandWaitSeconds)))
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 // awaitCommand reads the command until it has a final status, for at most wait, and

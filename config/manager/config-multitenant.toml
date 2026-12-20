@@ -189,6 +189,13 @@ migrations_path = "file:///migrations"
 # access_key_id = "env:MAEVE_LEGAL_ARCHIVE_ACCESS_KEY_ID"
 # secret_access_key = "env:MAEVE_LEGAL_ARCHIVE_SECRET_ACCESS_KEY"
 
+# The limit of a session that runs (PUT /cs/{csId}/transaction/{transactionId}/limit) is
+# sent to the OCPP 1.6 charge station as a TxProfile of the transaction at this stack
+# level (0 or more; 0 is the default).
+#
+# [charging_profiles]
+# session_limit_stack_level = 0
+
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a
 # session has no price.

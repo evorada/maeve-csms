@@ -54,6 +54,8 @@ type ApiDeps struct {
 	// Files hands out the file service of /api/v0/files. Without it (files are not
 	// enabled) the file operations answer 501.
 	Files *files.Provider
+	// SessionLimitStackLevel is the stack level of the TxProfile that limits a session.
+	SessionLimitStackLevel int
 }
 
 // apiBasePath is where the API is mounted.
@@ -77,7 +79,8 @@ func NewApiHandler(d ApiDeps) http.Handler {
 
 	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
 		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
-		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs), api.WithFiles(d.Files))
+		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs), api.WithFiles(d.Files),
+		api.WithSessionLimitStackLevel(d.SessionLimitStackLevel))
 	if err != nil {
 		panic(err)
 	}

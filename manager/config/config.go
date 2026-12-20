@@ -157,6 +157,9 @@ type Config struct {
 	// start and to the OCPP 1.6 sessions that run. It is nil when the rules are disabled
 	// and with Firestore storage.
 	SessionRules *sessionrules.Evaluator
+	// SessionLimitStackLevel is the stack level of the TxProfile that limits a session
+	// ([charging_profiles] session_limit_stack_level).
+	SessionLimitStackLevel int
 	// MessageLog keeps the log of the OCPP messages: the partitions of the days ahead and
 	// the retention. It is nil with Firestore storage, which has no message log.
 	MessageLog *msglog.Maintenance
@@ -449,6 +452,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	if err != nil {
 		return nil, err
 	}
+
+	if cfg.ChargingProfiles.SessionLimitStackLevel < 0 {
+		return nil, fmt.Errorf("charging_profiles.session_limit_stack_level must not be negative: %d",
+			cfg.ChargingProfiles.SessionLimitStackLevel)
+	}
+	c.SessionLimitStackLevel = cfg.ChargingProfiles.SessionLimitStackLevel
 
 	// checked whether the file store is on or not: what is wrong is said at the start
 	tenantData, err := parseTenantDataConfig(&cfg.TenantData)

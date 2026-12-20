@@ -175,6 +175,7 @@ func NewRouter(emitter transport.Emitter,
 					CommandTracker:   commandTracker,
 					Analyzer:         analyzer,
 					Sessions:         sessionService,
+					ChargingProfiles: engine,
 				},
 			},
 			"MeterValues": {

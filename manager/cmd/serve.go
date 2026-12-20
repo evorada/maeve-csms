@@ -110,6 +110,8 @@ the gateway and send appropriate responses.`,
 			Cdrs:         settings.CdrGenerator,
 			SessionRules: settings.SessionRules,
 			Files:        settings.Files,
+
+			SessionLimitStackLevel: settings.SessionLimitStackLevel,
 		}
 		if settings.TenantData != nil {
 			// the manifest of an export names the version that the control plane names

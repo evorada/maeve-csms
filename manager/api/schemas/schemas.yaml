@@ -1675,10 +1675,11 @@ components:
             format: int32
     CompositeSchedule:
       type: object
+      description: |
+        The composite schedule that the charge station reported. `scheduleStart` and
+        `chargingSchedule` are left out when the charge station did not report them.
       required:
       - connectorId
-      - scheduleStart
-      - chargingSchedule
       properties:
         connectorId:
           type: integer
@@ -1688,6 +1689,63 @@ components:
           format: date-time
         chargingSchedule:
           $ref: '#/components/schemas/ChargingSchedule'
+    SessionLimitRequest:
+      type: object
+      description: |
+        A limit of the power of a session that runs, in amps or watts. It is sent to the
+        charge station as a TxProfile of the transaction.
+      required:
+      - limit
+      - unit
+      properties:
+        limit:
+          type: number
+          format: double
+          minimum: 0.1
+          description: The limit in amps (`A`) or watts (`W`), rounded to one decimal
+        unit:
+          type: string
+          enum:
+          - A
+          - W
+        numberPhases:
+          type: integer
+          enum:
+          - 1
+          - 2
+          - 3
+          description: The number of phases that may be used
+        minChargingRate:
+          type: number
+          format: double
+          minimum: 0
+          description: The lowest rate at which the charge station charges efficiently, in the unit of the limit, rounded to one decimal
+    SessionLimit:
+      type: object
+      description: The limit of a session that the charge station accepted
+      required:
+      - transactionId
+      - chargingProfileId
+      - limit
+      - unit
+      properties:
+        transactionId:
+          type: string
+          description: The id of the transaction in the manager (the id that the transaction list shows)
+        chargingProfileId:
+          type: integer
+          description: The id of the TxProfile, the OCPP transaction id
+        limit:
+          type: number
+          format: double
+        unit:
+          type: string
+          enum:
+          - A
+          - W
+        numberPhases:
+          type: integer
+          nullable: true
     ChargeStationStatusResponse:
       type: object
       description: Current status of a charge station

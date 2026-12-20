@@ -48,6 +48,8 @@ type Server struct {
 	// files hands out the file service of the file operations; nil when the manager
 	// keeps no files
 	files *files.Provider
+	// sessionLimitStackLevel is the stack level of the TxProfile of a session limit
+	sessionLimitStackLevel int
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has
@@ -122,6 +124,14 @@ func WithSessionRules(evaluator *sessionrules.Evaluator) ServerOption {
 func WithTenantCAs(requester TenantCARequester) ServerOption {
 	return func(s *Server) {
 		s.tenantCAs = requester
+	}
+}
+
+// WithSessionLimitStackLevel sets the stack level of the TxProfile that limits a session
+// ([charging_profiles] session_limit_stack_level). Without it the level is 0.
+func WithSessionLimitStackLevel(level int) ServerOption {
+	return func(s *Server) {
+		s.sessionLimitStackLevel = level
 	}
 }
 

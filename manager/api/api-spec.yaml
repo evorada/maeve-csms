@@ -63,6 +63,8 @@ paths:
     $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transactions'
   /cs/{csId}/transaction/{transactionId}:
     $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transaction~1{transactionId}'
+  /cs/{csId}/transaction/{transactionId}/limit:
+    $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transaction~1{transactionId}~1limit'
   /cs/{csId}/status:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1status'
   /cs/{csId}/connectors:
@@ -344,6 +346,10 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargingProfileWithConnector'
     CompositeSchedule:
       $ref: 'schemas/schemas.yaml#/components/schemas/CompositeSchedule'
+    SessionLimitRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionLimitRequest'
+    SessionLimit:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionLimit'
     ChargeStationStatusResponse:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargeStationStatusResponse'
     ConnectorStatusResponse:
