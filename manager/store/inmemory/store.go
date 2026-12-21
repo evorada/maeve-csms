@@ -132,6 +132,16 @@ type Store struct {
 	fileCredentialUsernames map[string]string
 	// the jobs on the data of the tenants by the canonical text of their id
 	tenantDataJobs map[string]*store.TenantDataJob
+	// the multi-party OCPI data: the parties by id; the connections, and their module
+	// syncs and hub parties, by the canonical text of the connection id; the push queue
+	// by id, and the id of the last item; the location index by location id
+	ocpiParties       map[string]*store.OcpiTenantParty
+	ocpiConnections   map[string]*store.OcpiConnection
+	ocpiModuleSyncs   map[string]map[ocpiModuleSyncKey]*store.OcpiModuleSync
+	ocpiHubParties    map[string]map[ocpiHubPartyKey]*store.OcpiHubParty
+	ocpiPushes        map[int64]*store.OcpiPushItem
+	ocpiPushSeq       int64
+	ocpiLocationIndex map[string]*store.OcpiLocationIndexEntry
 }
 
 // Option configures a Store.
@@ -226,6 +236,12 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		fileCredentials:                  make(map[string]*store.FileCredential),
 		fileCredentialUsernames:          make(map[string]string),
 		tenantDataJobs:                   make(map[string]*store.TenantDataJob),
+		ocpiParties:                      make(map[string]*store.OcpiTenantParty),
+		ocpiConnections:                  make(map[string]*store.OcpiConnection),
+		ocpiModuleSyncs:                  make(map[string]map[ocpiModuleSyncKey]*store.OcpiModuleSync),
+		ocpiHubParties:                   make(map[string]map[ocpiHubPartyKey]*store.OcpiHubParty),
+		ocpiPushes:                       make(map[int64]*store.OcpiPushItem),
+		ocpiLocationIndex:                make(map[string]*store.OcpiLocationIndexEntry),
 	}
 	for _, opt := range opts {
 		opt(s)

@@ -753,6 +753,28 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			}
 		}
 	},
+	"ocpi_tenant_parties": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, p := range o.s.ocpiParties {
+			if o.is(p.OrgId) {
+				add(tenantDataRow{"id": p.Id, "org_id": p.OrgId, "role": "CPO", "country_code": p.CountryCode,
+					"party_id": p.PartyId, "internal": p.Internal, "name": p.BusinessDetails.Name,
+					"website": p.BusinessDetails.Website, "logo_url": p.BusinessDetails.LogoUrl, "status": p.Status,
+					"created_at": p.CreatedAt, "updated_at": p.UpdatedAt})
+			}
+		}
+	},
+	// the tokens of a connection are never put into a row
+	"ocpi_connections": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiConnections {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "name": c.Name, "kind": c.Kind,
+					"purpose": c.Purpose, "status": c.Status, "initiated_by": c.InitiatedBy, "version": c.Version,
+					"peer_versions_url": c.PeerVersionsUrl, "peer_version_url": c.PeerVersionUrl, "peer_roles": c.PeerRoles,
+					"peer_endpoints": c.PeerEndpoints, "disabled_modules": c.DisabledModules, "last_error": c.LastError,
+					"registered_at": c.RegisteredAt, "created_at": c.CreatedAt, "updated_at": c.UpdatedAt})
+			}
+		}
+	},
 	"ocpi_locations": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, l := range o.s.locations {
 			if o.is(l.OrgId) {

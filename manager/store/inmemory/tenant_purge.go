@@ -103,6 +103,25 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 				}
 			})
 	},
+	"ocpi_location_index": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiLocationIndex, limit, func(_ string, e *store.OcpiLocationIndexEntry) bool { return o.is(e.OrgId) }, nil)
+	},
+	"ocpi_connections": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiConnections, limit, func(_ string, c *store.OcpiConnection) bool { return o.is(c.OrgId) },
+			func(id string, _ *store.OcpiConnection) {
+				// the cascades of the tables that refer to the connection
+				delete(o.s.ocpiModuleSyncs, id)
+				delete(o.s.ocpiHubParties, id)
+				for pushId, item := range o.s.ocpiPushes {
+					if item.ConnectionId == id {
+						delete(o.s.ocpiPushes, pushId)
+					}
+				}
+			})
+	},
+	"ocpi_tenant_parties": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiParties, limit, func(_ string, p *store.OcpiTenantParty) bool { return o.is(p.OrgId) }, nil)
+	},
 	"ocpi_registrations": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.registrations, limit, func(_ string, r *store.OcpiRegistration) bool { return o.is(r.OrgId) }, nil)
 	},

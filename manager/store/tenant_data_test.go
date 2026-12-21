@@ -155,6 +155,7 @@ func TestTenantDatasetsLeaveTheSecretsOut(t *testing.T) {
 		"trust_anchors":       {"key_ref"},
 		"ocpi_parties":        {"token"},
 		"ocpi_registrations":  {"token"},
+		"ocpi_connections":    {"inbound_token_hash", "outbound_token_key_id", "outbound_token_ciphertext"},
 		"commands":            {"jti"},
 		"files":               {"jti", "object_key"},
 		"session_rule_events": {"dedupe_key"},
@@ -169,7 +170,7 @@ func TestTenantDatasetsLeaveTheSecretsOut(t *testing.T) {
 			}
 		}
 	}
-	for _, table := range []string{"file_credentials", "ocpp_message_log", "outbox_events", "tenant_data_jobs", "platform_issuing_cas"} {
+	for _, table := range []string{"file_credentials", "ocpp_message_log", "outbox_events", "tenant_data_jobs", "platform_issuing_cas", "ocpi_push_queue"} {
 		assert.NotEmpty(t, store.TenantDataExcludedTables[table], table)
 		for i := range store.TenantDatasets {
 			assert.NotEqual(t, table, store.TenantDatasets[i].Table, table)

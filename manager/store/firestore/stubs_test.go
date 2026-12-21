@@ -710,6 +710,19 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListRevokedCertificates(ctx, "org001", time.Now())
 			return err
 		},
+		"SyncOcpiTenantParties": func() error {
+			return s.SyncOcpiTenantParties(ctx, "org001", nil)
+		},
+		"CreateOcpiConnection": func() error {
+			return s.CreateOcpiConnection(ctx, &store.OcpiConnection{})
+		},
+		"EnqueueOcpiPush": func() error {
+			return s.EnqueueOcpiPush(ctx, &store.OcpiPushItem{})
+		},
+		"ListOcpiLocationIndex": func() error {
+			_, _, err := s.ListOcpiLocationIndex(ctx, store.OcpiLocationIndexFilter{PartyRef: "party-a"}, 0, 10)
+			return err
+		},
 	}
 
 	for name, stub := range stubs {

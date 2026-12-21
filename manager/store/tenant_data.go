@@ -842,6 +842,22 @@ func buildTenantDatasets() []TenantDatasetSpec {
 				"jti":        omitAccessToken,
 			},
 			OrderBy: []string{"id"}},
+		// the multi-party OCPI role: the parties of the org and their connections to peers,
+		// without the tokens
+		{Name: "ocpi_tenant_parties", Table: "ocpi_tenant_parties", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "role", "country_code", "party_id", "internal", "name", "website", "logo_url",
+				"status", "created_at", "updated_at"),
+			OrderBy: []string{"id"}},
+		{Name: "ocpi_connections", Table: "ocpi_connections", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "party_ref", "name", "kind", "purpose", "status", "initiated_by", "version",
+				"peer_versions_url", "peer_version_url", "peer_roles", "peer_endpoints", "disabled_modules", "last_error",
+				"registered_at", "created_at", "updated_at"),
+			Omitted: map[string]string{ // #nosec G101 -- reasons, not credentials
+				"inbound_token_hash":        "the hash of the OCPI token that the peer calls with",
+				"outbound_token_key_id":     "names the key that seals the OCPI token that the platform calls the peer with",
+				"outbound_token_ciphertext": "the sealed OCPI token that the platform calls the peer with",
+			},
+			OrderBy: []string{"id"}},
 		{Name: "ocpi_locations", Table: "locations", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "country_code", "party_id", "location_data", "created_at", "updated_at"),
 			OrderBy: []string{"id"}},
@@ -894,6 +910,11 @@ var TenantDataExcludedTables = map[string]string{
 	"firmware_update_request": excludeFileTransfer,
 	"firmware_update_status":  excludeFileTransfer,
 	"publish_firmware_status": excludeFileTransfer,
+
+	"ocpi_connection_modules": "the sync state of the OCPI modules of a connection: working state, read through the API",
+	"ocpi_hub_parties":        "the parties that an OCPI hub lists: a copy of what the hub sends",
+	"ocpi_push_queue":         "the OCPI pushes that wait to be sent: short-lived working state whose payloads can hold token uids",
+	"ocpi_location_index":     "derived from the locations, which are exported",
 }
 
 // FindTenantDataset returns the dataset with the name.

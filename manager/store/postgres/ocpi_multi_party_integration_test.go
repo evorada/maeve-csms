@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
+)
+
+func TestOcpiMultiPartyStore(t *testing.T) {
+	storetest.TestOcpiMultiPartyStore(t, emptyTestStore)
+}
+
+// Two workers that claim from the push queue at the same time never get the same item:
+// the claim skips the rows that the other one has locked.
+func TestOcpiPushClaimsOfConcurrentWorkersAreDisjoint(t *testing.T) {
+	ctx := context.Background()
+	s := emptyTestStore(t)
+	require.NoError(t, s.SyncOcpiTenantParties(ctx, testOrgA, []*store.OcpiTenantParty{{
+		Id: "party-a", CountryCode: "GB", PartyId: "AAA", BusinessDetails: store.OcpiBusinessDetails{Name: "A"},
+		Status: store.OcpiTenantPartyStatusActive,
+	}}))
+	conn := &store.OcpiConnection{Id: "0193b2c4-0000-7000-8000-00000000c001", OrgId: testOrgA, PartyRef: "party-a",
+		Name: "peer", Kind: store.OcpiConnectionKindDirect, Purpose: store.OcpiConnectionPurposeRoaming,
+		Status: store.OcpiConnectionStatusConnected, InitiatedBy: store.OcpiConnectionInitiatorUs}
+	require.NoError(t, s.CreateOcpiConnection(ctx, conn))
+	due := time.Now().Add(-time.Minute)
+	const items = 100
+	for i := range items {
+		require.NoError(t, s.EnqueueOcpiPush(ctx, &store.OcpiPushItem{ConnectionId: conn.Id, Module: "locations",
+			ObjectKey: fmt.Sprintf("LOC%03d", i), Operation: store.OcpiPushPut, NextAttemptAt: due}))
+	}
+
+	start := make(chan struct{})
+	claimed := make([][]int64, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for w := range claimed {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for {
+				batch, err := s.ClaimOcpiPushes(ctx, time.Now(), time.Hour, 3)
+				if err != nil {
+					errs[w] = err
+					return
+				}
+				if len(batch) == 0 {
+					return
+				}
+				for _, item := range batch {
+					claimed[w] = append(claimed[w], item.Id)
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+
+	seen := map[int64]int{}
+	for w := range claimed {
+		for _, id := range claimed[w] {
+			seen[id]++
+		}
+	}
+	assert.Len(t, seen, items)
+	for id, n := range seen {
+		assert.Equal(t, 1, n, "item %d was claimed by both workers", id)
+	}
+	t.Logf("the workers claimed %d and %d items", len(claimed[0]), len(claimed[1]))
+}
+
+// Migration 000072 creates the tables of the multi-party OCPI role, whose constraints
+// hold even for a writer that does not go through the store; down removes them and the
+// rank function, and nothing else.
+func TestMigration_CreateOcpiMultiParty(t *testing.T) {
+	ctx := context.Background()
+	const (
+		versionBefore = 71
+		versionAfter  = 72
+	)
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000072")
+	exec := func(sql string, args ...any) error {
+		_, err := pool.Exec(ctx, sql, args...)
+		return err
+	}
+	tables := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+			AND tablename LIKE 'ocpi_%' ORDER BY tablename`)
+		require.NoError(t, err)
+		defer rows.Close()
+		var names []string
+		for rows.Next() {
+			var name string
+			require.NoError(t, rows.Scan(&name))
+			names = append(names, name)
+		}
+		require.NoError(t, rows.Err())
+		return names
+	}
+	legacy := []string{"ocpi_parties", "ocpi_registrations"}
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, legacy, tables())
+
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, []string{"ocpi_connection_modules", "ocpi_connections", "ocpi_hub_parties", "ocpi_location_index",
+		"ocpi_parties", "ocpi_push_queue", "ocpi_registrations", "ocpi_tenant_parties"}, tables())
+
+	const orgA, orgB = "0193b2c4-0000-7000-8000-0000000000a1", "0193b2c4-0000-7000-8000-0000000000b2"
+	party := `INSERT INTO ocpi_tenant_parties (id, org_id, country_code, party_id, internal, name, status)
+		VALUES ($1, $2, $3, $4, $5, 'party', 'active')`
+	require.NoError(t, exec(party, "party-a", orgA, "GB", "AAA", false))
+	require.NoError(t, exec(party, "party-x", orgA, "XX", "AAA", true))
+	assert.Error(t, exec(party, "party-y", orgA, "XX", "YYY", false), "an XX party is internal")
+	assert.Error(t, exec(party, "party-g", orgA, "GB", "GGG", true), "only an XX party is internal")
+	assert.Error(t, exec(party, "party-l", orgA, "gb", "LLL", false), "codes are upper case")
+	assert.Error(t, exec(party, "party-b", orgB, "GB", "AAA", false), "a code is used once")
+
+	connection := `INSERT INTO ocpi_connections (id, org_id, party_ref, name, kind, status, initiated_by, inbound_token_hash)
+		VALUES ($1, $2, 'party-a', 'peer', 'direct', 'connected', 'us', $3)`
+	require.NoError(t, exec(connection, "0193b2c4-0000-7000-8000-00000000c001", orgA, make([]byte, 32)))
+	assert.Error(t, exec(connection, "0193b2c4-0000-7000-8000-00000000c002", orgB, nil), "the party is of another org")
+	assert.Error(t, exec(connection, "0193b2c4-0000-7000-8000-00000000c003", orgA, []byte("a token")), "a hash has 32 bytes")
+	assert.Error(t, exec(connection, "0193b2c4-0000-7000-8000-00000000c004", orgA, make([]byte, 32)), "a hash is used once")
+
+	queue := `INSERT INTO ocpi_push_queue (connection_id, module, object_key, operation, status)
+		VALUES ('0193b2c4-0000-7000-8000-00000000c001', 'locations', 'LOC1', 'PUT', $1)`
+	require.NoError(t, exec(queue, "pending"))
+	require.NoError(t, exec(queue, "in_flight"))
+	assert.Error(t, exec(queue, "pending"), "one pending item per object")
+	var rank int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT ocpi_push_rank('DELETE') * 1000 + ocpi_push_rank('PUT') * 100
+		+ ocpi_push_rank('POST') * 10 + ocpi_push_rank('PATCH')`).Scan(&rank))
+	assert.Equal(t, 4321, rank)
+
+	// down: the new tables and the function go, the legacy tables stay
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, legacy, tables())
+	var functions int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_proc WHERE proname = 'ocpi_push_rank'`).Scan(&functions))
+	assert.Equal(t, 0, functions)
+
+	// and up again
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Len(t, tables(), 8)
+}

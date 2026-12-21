@@ -1720,7 +1720,8 @@ The datasets, in the order of the file (what other rows refer to comes first):
 | `status_history`, `presence` | The status history and the presence ledger of the connectors |
 | `trust_anchors`, `station_certificates` | The CA certificates of the org and the certificates that were issued to its charge stations (certificates only, never a key) |
 | `files` | What is known about the files of the org (not their content) |
-| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org |
+| `ocpi_tenant_parties`, `ocpi_connections` | The CPO parties of the org in the multi-party OCPI role and their connections to OCPI peers, without their tokens |
+| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org (single-party mode) |
 
 The rows are those of the org itself, never those of the orgs below or above it. A
 session, with its meter values and its CDR, stays with the org that owned it when it
@@ -1744,14 +1745,18 @@ exported with the org that the charge station belongs to now.
   location can hold the user and the password of a file server, a signature or a token
   of a download, so the whole location is `"***"`, also in a command that an operator
   made and that marked nothing as secret;
-* the OCPI credentials tokens, and the reference to the private key of a CA;
+* the OCPI credentials tokens (those of the connections of the multi-party OCPI role are
+  stored only sealed or as a hash, and neither is exported), and the reference to the
+  private key of a CA;
 * where the content of a file is in the object store, and the identifier of the access
   token of the request that made a command or a file.
 
 Not part of an export at all: the message log (it is large and is read through the
 API), the requests to charge stations that wait to be sent, the requests for file
 transfers (their locations can hold the credentials of a file server), the events that
-wait for the message bus, and what belongs to the platform and not to one org (the
+wait for the message bus, the OCPI pushes that wait to be sent, the sync state of the
+OCPI modules of a connection, the parties that an OCPI hub lists, the OCPI location index
+(derived from the locations), and what belongs to the platform and not to one org (the
 contract certificates, the issuing CAs of the platform). The content of the files of the
 org (firmware, diagnostics, logs) is not copied into the export either; the dataset
 `files` lists them, including the export itself as the file that it was while it was
@@ -2072,8 +2077,9 @@ its key starts with), its sessions with their meter values (also on a charge sta
 that is in another org now), its CDRs, tokens and token groups, tariffs with their
 versions, locations, EVSEs and connectors, reservations, charging profiles, commands,
 session rules, the status history, the presence ledger, the message log, the trust
-anchors and the certificates issued for its stations, its OCPI parties and
-registrations, its files with their credentials, its export jobs, and its domain events
+anchors and the certificates issued for its stations, its OCPI parties, connections
+(with their push queues, sync state and hub parties), location index and registrations,
+its files with their credentials, its export jobs, and its domain events
 that were published. Nothing
 of another org: a session of another org on a charge station that is in the purged org
 now stays, complete, and the tenants below the purged one are not touched.

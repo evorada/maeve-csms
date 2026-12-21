@@ -18,6 +18,10 @@ type Engine interface {
 	RemoteTransactionRequestStore
 	CertificateStore
 	OcpiStore
+	OcpiPartyStore
+	OcpiConnectionStore
+	OcpiPushStore
+	OcpiLocationIndexStore
 	LocationStore
 	ChargingProfileStore
 	FirmwareStore
