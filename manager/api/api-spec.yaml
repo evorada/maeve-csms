@@ -394,6 +394,14 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/VariableMonitoring'
     SetVariableMonitoringResponse:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetVariableMonitoringResponse'
+    MonitoringQueuedCommand:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitoringQueuedCommand'
+    MonitoringCommandResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitoringCommandResponse'
+    MonitorsResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitorsResponse'
+    VariableMonitor:
+      $ref: 'schemas/schemas.yaml#/components/schemas/VariableMonitor'
     SetMonitoringBaseRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetMonitoringBaseRequest'
     SetMonitoringLevelRequest:

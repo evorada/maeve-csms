@@ -279,7 +279,7 @@ func TestRoutingCalls(t *testing.T) {
 
 // What a 2.0.1 station reports is persisted like what a 1.6 station reports: its boot,
 // heartbeat, the status of each connector of each EVSE and its meter values, with the
-// transaction of their EVSE. The status of the tenant of the station changes nothing.
+// transaction of their EVSE, its monitors and its events. The status of the tenant of the station changes nothing.
 func TestRoutedCallsOfAStationOfASuspendedTenantArePersisted(t *testing.T) {
 	const org = "0193b2c4-0000-7000-8000-0000000000a1"
 	ctx := context.Background()
@@ -345,6 +345,24 @@ func TestRoutedCallsOfAStationOfASuspendedTenantArePersisted(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, values, 1)
 	assert.Equal(t, "tx-2", values[0].TransactionId)
+
+	call("NotifyMonitoringReport", &types.NotifyMonitoringReportRequestJson{RequestId: 3, GeneratedAt: now.Format(time.RFC3339),
+		Monitor: []types.MonitoringDataType{{Component: types.ComponentType{Name: "EVSE"}, Variable: types.VariableType{Name: "Power"},
+			VariableMonitoring: []types.VariableMonitoringType{{Id: 4, Value: 7000, Type: types.MonitorEnumTypeUpperThreshold, Severity: 2}}}}})
+	monitor, err := engine.GetVariableMonitoringByMonitorId(ctx, station, 4)
+	require.NoError(t, err)
+	assert.Equal(t, org, monitor.OrgId)
+
+	call("NotifyEvent", &types.NotifyEventRequestJson{GeneratedAt: now.Format(time.RFC3339), EventData: []types.EventDataType{{
+		EventId: 1, Timestamp: now.Format(time.RFC3339), Trigger: types.EventTriggerEnumTypeAlerting, ActualValue: "7400",
+		EventNotificationType: types.EventNotificationEnumTypeCustomMonitor, Component: types.ComponentType{Name: "EVSE"},
+		Variable: types.VariableType{Name: "Power"}, VariableMonitoringId: makePtr(4),
+	}}})
+	events, total, err := engine.ListChargeStationEvents(ctx, station, store.ChargeStationEventFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	assert.Equal(t, org, events[0].OrgId)
+	assert.Equal(t, makePtr(2), events[0].Severity)
 }
 
 func TestRoutingCallResults(t *testing.T) {

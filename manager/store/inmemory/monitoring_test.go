@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 	clock2 "k8s.io/utils/clock"
 	testclock "k8s.io/utils/clock/testing"
 )
@@ -108,12 +109,12 @@ func TestAddAndListChargeStationEvents(t *testing.T) {
 		assert.NotZero(t, event.Id)
 	}
 
-	events, total, err := s.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, total, err := s.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	assert.Len(t, events, 3)
 
-	events, total, err = s.ListChargeStationEvents(ctx, "cs001", 1, 1)
+	events, total, err = s.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 1, 1)
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	assert.Len(t, events, 1)
@@ -134,7 +135,7 @@ func TestChargeStationEventCategory(t *testing.T) {
 		require.NoError(t, s.AddChargeStationEvent(ctx, "cs001", event))
 	}
 
-	events, total, err := s.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, total, err := s.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, 4, total)
 	got := map[string]store.ChargeStationEventCategory{}
@@ -174,3 +175,9 @@ func TestAddAndListDeviceReports(t *testing.T) {
 }
 
 var _ clock2.PassiveClock = testclock.NewFakeClock(time.Now())
+
+func TestMonitoringStore(t *testing.T) {
+	storetest.TestMonitoringStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock2.RealClock{})
+	})
+}

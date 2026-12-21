@@ -232,6 +232,7 @@ var wantPermissions = map[string]string{
 	"POST /cs/{csId}/logs":                                      tenancy.PermConnectorCommand,
 	"GET /cs/{csId}/logs/status":                                tenancy.PermStationRead,
 	"GET /cs/{csId}/meter-values":                               tenancy.PermSessionRead,
+	"GET /cs/{csId}/monitoring":                                 tenancy.PermStationRead,
 	"POST /cs/{csId}/monitoring":                                tenancy.PermStationWrite,
 	"POST /cs/{csId}/monitoring/base":                           tenancy.PermStationWrite,
 	"POST /cs/{csId}/monitoring/level":                          tenancy.PermStationWrite,

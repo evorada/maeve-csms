@@ -4715,13 +4715,16 @@ paths:
         '500':
           description: Internal server error
   /cs/{csId}/monitoring:
-    post:
-      summary: Set variable monitoring
+    get:
+      summary: List variable monitors
       description: |
-        Configure variable monitoring on a charge station (OCPP 2.0.1 only).
-        The charge station will monitor specified variables and send alerts based on the configured thresholds.
-      operationId: setVariableMonitoring
-      x-permission: cpms.station.write
+        The monitors of an OCPP 2.0.1 charge station that the manager knows: those it asked
+        for (source `csms`), with the status of the answer of the charge station (`Pending`
+        until it answers), and those that a monitoring report of the charge station named
+        (source `report`). A monitor that the charge station accepted has the monitor id
+        that the charge station gave it.
+      operationId: listVariableMonitoring
+      x-permission: cpms.station.read
       parameters:
         - name: csId
           in: path
@@ -4730,213 +4733,34 @@ paths:
           schema:
             type: string
             maxLength: 80
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SetVariableMonitoringRequest'
-      responses:
-        '202':
-          description: Accepted - monitoring configuration initiated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SetVariableMonitoringResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '403':
-          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '404':
-          description: Unknown charge station
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        default:
-          description: Unexpected error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-  /cs/{csId}/monitoring/{monitorId}:
-    delete:
-      summary: Clear variable monitoring
-      description: |
-        Remove a specific variable monitor from a charge station (OCPP 2.0.1 only).
-      operationId: clearVariableMonitoring
-      x-permission: cpms.station.write
-      parameters:
-        - name: csId
-          in: path
-          required: true
-          description: The charge station identifier
-          schema:
-            type: string
-            maxLength: 80
-        - name: monitorId
-          in: path
-          required: true
-          description: The monitor identifier to clear
+        - name: limit
+          in: query
+          description: Maximum number of monitors to return
           schema:
             type: integer
-      responses:
-        '202':
-          description: Accepted - monitoring clear initiated
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '403':
-          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '404':
-          description: Unknown charge station or monitor
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        default:
-          description: Unexpected error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-  /cs/{csId}/monitoring/base:
-    post:
-      summary: Set monitoring base
-      description: |
-        Configure the base level of monitoring on a charge station (OCPP 2.0.1 only).
-      operationId: setMonitoringBase
-      x-permission: cpms.station.write
-      parameters:
-        - name: csId
-          in: path
-          required: true
-          description: The charge station identifier
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: offset
+          in: query
+          description: Number of monitors to skip
           schema:
-            type: string
-            maxLength: 80
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SetMonitoringBaseRequest'
+            type: integer
+            minimum: 0
+            default: 0
       responses:
-        '202':
-          description: Accepted - monitoring base configuration initiated
-        '401':
-          description: Unauthorized
+        '200':
+          description: The monitors of the charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorsResponse'
+        '400':
+          description: The charge station is an OCPP 1.6 charge station (error `station_version_unsupported`)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
-        '403':
-          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '404':
-          description: Unknown charge station
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        default:
-          description: Unexpected error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-  /cs/{csId}/monitoring/level:
-    post:
-      summary: Set monitoring level
-      description: |
-        Configure the monitoring severity level on a charge station (OCPP 2.0.1 only).
-        Only events with severity at or below this level will be reported.
-      operationId: setMonitoringLevel
-      x-permission: cpms.station.write
-      parameters:
-        - name: csId
-          in: path
-          required: true
-          description: The charge station identifier
-          schema:
-            type: string
-            maxLength: 80
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SetMonitoringLevelRequest'
-      responses:
-        '202':
-          description: Accepted - monitoring level configuration initiated
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '403':
-          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        '404':
-          description: Unknown charge station
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-        default:
-          description: Unexpected error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Status'
-  /cs/{csId}/monitoring/report:
-    post:
-      summary: Get monitoring report
-      description: |
-        Request a monitoring report from a charge station (OCPP 2.0.1 only).
-        The report will be sent asynchronously via NotifyMonitoringReport notifications.
-      operationId: getMonitoringReport
-      x-permission: cpms.connector.command
-      parameters:
-        - name: csId
-          in: path
-          required: true
-          description: The charge station identifier
-          schema:
-            type: string
-            maxLength: 80
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GetMonitoringReportRequest'
-      responses:
-        '202':
-          description: Accepted - monitoring report request initiated
         '401':
           description: Unauthorized
           content:
@@ -4961,12 +4785,361 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+    post:
+      summary: Set variable monitoring
+      description: |
+        Queues SetVariableMonitoring commands for an OCPP 2.0.1 charge station: the
+        monitors are sent in as few commands as the charge station takes (MonitoringCtrlr
+        ItemsPerMessage of SetVariableMonitoring in its device model, 10 when it is not
+        known), in the order given. Each monitor is stored as `Pending` with its command
+        before the command is queued; it takes the status that the charge station answers,
+        and the monitor id that the charge station gives it when it accepts it (GET
+        /cs/{csId}/monitoring). Every command is checked before the first one is queued.
+      operationId: setVariableMonitoring
+      x-permission: cpms.station.write
+      parameters:
+        - name: csId
+          in: path
+          required: true
+          description: The charge station identifier
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetVariableMonitoringRequest'
+      responses:
+        '202':
+          description: The commands that were queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetVariableMonitoringResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep the monitors of a charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/monitoring/{monitorId}:
+    delete:
+      summary: Clear variable monitoring
+      description: |
+        Queues a ClearVariableMonitoring command for the monitor of an OCPP 2.0.1 charge
+        station with the monitor id that the charge station gave it. The monitor is
+        `Clearing` until the charge station answers: it is removed when the charge station
+        removed it or does not have it, and `Accepted` again when the charge station
+        refuses to remove it.
+      operationId: clearVariableMonitoring
+      x-permission: cpms.station.write
+      parameters:
+        - name: csId
+          in: path
+          required: true
+          description: The charge station identifier
+          schema:
+            type: string
+            maxLength: 80
+        - name: monitorId
+          in: path
+          required: true
+          description: The monitor id that the charge station gave the monitor
+          schema:
+            type: integer
+      responses:
+        '202':
+          description: The command that was queued; Location names it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringCommandResponse'
+        '400':
+          description: The charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station or monitor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep the monitors of a charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/monitoring/base:
+    post:
+      summary: Set monitoring base
+      description: |
+        Queues a SetMonitoringBase command for an OCPP 2.0.1 charge station.
+      operationId: setMonitoringBase
+      x-permission: cpms.station.write
+      parameters:
+        - name: csId
+          in: path
+          required: true
+          description: The charge station identifier
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetMonitoringBaseRequest'
+      responses:
+        '202':
+          description: The command that was queued; Location names it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringCommandResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/monitoring/level:
+    post:
+      summary: Set monitoring level
+      description: |
+        Queues a SetMonitoringLevel command for an OCPP 2.0.1 charge station: it then
+        reports only the events whose severity is that level or more severe (a lower
+        number).
+      operationId: setMonitoringLevel
+      x-permission: cpms.station.write
+      parameters:
+        - name: csId
+          in: path
+          required: true
+          description: The charge station identifier
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetMonitoringLevelRequest'
+      responses:
+        '202':
+          description: The command that was queued; Location names it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringCommandResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/monitoring/report:
+    post:
+      summary: Get monitoring report
+      description: |
+        Queues a GetMonitoringReport command for an OCPP 2.0.1 charge station. The charge
+        station sends the report in NotifyMonitoringReport parts: they update the monitors
+        (GET /cs/{csId}/monitoring), each adds a summary to the device reports (GET
+        /cs/{csId}/reports, report type `MonitoringReport`), and they land on the command,
+        which is complete after the last part.
+      operationId: getMonitoringReport
+      x-permission: cpms.connector.command
+      parameters:
+        - name: csId
+          in: path
+          required: true
+          description: The charge station identifier
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GetMonitoringReportRequest'
+      responses:
+        '202':
+          description: The command that was queued, with the request id of the report; Location names it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitoringCommandResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
   /cs/{csId}/events:
     get:
       summary: Get charge station events
       description: |
-        Retrieve events from a charge station, filtered by type and time range.
-        Events are collected from NotifyEvent notifications.
+        Events of a charge station, the newest first: those of NotifyEvent (category
+        `device`), of SecurityEventNotification and of LogStatusNotification. The filters
+        are combined; a storage engine that cannot filter answers 501 to a request with a
+        filter.
       operationId: getChargeStationEvents
       x-permission: cpms.station.read
       parameters:
@@ -4979,18 +5152,37 @@ paths:
             maxLength: 80
         - name: eventType
           in: query
-          description: Filter by event type
+          description: Only the events of this type (the trigger of a NotifyEvent, e.g. `Alerting`)
           schema:
             type: string
+        - name: trigger
+          in: query
+          description: Only the NotifyEvent events with this trigger
+          schema:
+            type: string
+            enum:
+              - Alerting
+              - Delta
+              - Periodic
+        - name: minSeverity
+          in: query
+          description: |
+            Only the events at least this severe: those whose severity (that of the monitor
+            that raised them) is this number or lower (0 is the most severe). An event
+            without a severity is left out.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9
         - name: startTime
           in: query
-          description: Filter events after this time (ISO8601)
+          description: Only the events at or after this time (ISO8601)
           schema:
             type: string
             format: date-time
         - name: endTime
           in: query
-          description: Filter events before this time (ISO8601)
+          description: Only the events before this time (ISO8601)
           schema:
             type: string
             format: date-time
@@ -5016,6 +5208,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventsResponse'
+        '400':
+          description: A filter is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -5030,6 +5228,12 @@ paths:
                 $ref: '#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager cannot filter the events
           content:
             application/json:
               schema:
@@ -12469,13 +12673,15 @@ components:
       properties:
         id:
           type: integer
-          description: Monitor ID (optional for new monitors, required for updates)
+          description: |
+            The monitor id of a monitor of the charge station that this one replaces; left
+            out for a new monitor
         transaction:
           type: boolean
           description: Whether monitoring is transaction-specific
         value:
           type: number
-          format: float
+          format: double
           description: Threshold value or monitoring parameter
         type:
           type: string
@@ -12493,32 +12699,107 @@ components:
           description: Severity level (0 = most critical, 9 = least critical)
     SetVariableMonitoringResponse:
       type: object
+      description: The commands that were queued, in the order of the monitors
       required:
-        - results
+        - commands
       properties:
-        results:
+        commands:
           type: array
           items:
-            type: object
-            required:
-              - status
-            properties:
-              id:
-                type: integer
-                description: Monitor ID assigned by the charge station
-              status:
-                type: string
-                enum:
-                  - Accepted
-                  - UnknownComponent
-                  - UnknownVariable
-                  - UnsupportedMonitorType
-                  - Rejected
-                  - Duplicate
-                description: Status of the monitoring request
-              statusInfo:
-                type: string
-                description: Additional status information
+            $ref: '#/components/schemas/MonitoringQueuedCommand'
+    MonitoringQueuedCommand:
+      type: object
+      required:
+        - id
+        - monitors
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        monitors:
+          type: integer
+          description: How many monitors the command holds
+    MonitoringCommandResponse:
+      type: object
+      description: A command that was queued
+      required:
+        - commandId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The request id of the report that the command asks for (GetMonitoringReport only)
+    MonitorsResponse:
+      type: object
+      required:
+        - monitors
+      properties:
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariableMonitor'
+    VariableMonitor:
+      type: object
+      description: A monitor of a charge station
+      required:
+        - component
+        - variable
+        - type
+        - value
+        - severity
+        - transaction
+        - status
+        - source
+        - updatedAt
+      properties:
+        monitorId:
+          type: integer
+          description: The monitor id that the charge station gave the monitor; left out until it accepts it
+        component:
+          $ref: '#/components/schemas/Component'
+        variable:
+          $ref: '#/components/schemas/Variable'
+        type:
+          type: string
+          enum:
+            - UpperThreshold
+            - LowerThreshold
+            - Delta
+            - Periodic
+            - PeriodicClockAligned
+        value:
+          type: number
+          format: double
+        severity:
+          type: integer
+          minimum: 0
+          maximum: 9
+        transaction:
+          type: boolean
+        status:
+          type: string
+          description: |
+            `Pending` until the charge station answers, `Accepted` when it has the monitor,
+            `Clearing` while it is asked to remove it, or the status with which it did not
+            accept it (`Rejected`, `UnknownComponent`, `UnknownVariable`,
+            `UnsupportedMonitorType`, `Duplicate`)
+        source:
+          type: string
+          enum:
+            - csms
+            - report
+          description: '`csms` for a monitor that was asked for, `report` for one that the last monitoring report named'
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the monitor
+        updatedAt:
+          type: string
+          format: date-time
     SetMonitoringBaseRequest:
       type: object
       required:
@@ -12543,12 +12824,19 @@ components:
           description: Severity level threshold (0 = most critical, 9 = least critical)
     GetMonitoringReportRequest:
       type: object
-      required:
-        - requestId
       properties:
         requestId:
           type: integer
-          description: Unique request identifier for tracking the report
+          description: The request id of the report; left out or 0, the manager gives one
+        monitoringCriteria:
+          type: array
+          description: Only the monitors of these kinds
+          items:
+            type: string
+            enum:
+              - ThresholdMonitoring
+              - DeltaMonitoring
+              - PeriodicMonitoring
         componentVariable:
           type: array
           description: Optional list of specific components/variables to report on
@@ -12617,15 +12905,42 @@ components:
           description: Additional event details
         componentId:
           type: string
-          description: Component that generated the event
+          description: Component that generated the event (`name`, or `name;instance`)
         variableId:
           type: string
-          description: Variable associated with the event
+          description: Variable associated with the event (`name`, or `name;instance`)
         severity:
           type: integer
           minimum: 0
           maximum: 9
-          description: Event severity (0 = critical, 9 = informational)
+          description: |
+            Event severity (0 = critical, 9 = informational): the severity of the monitor that
+            raised a NotifyEvent event, when the manager knows the monitor
+        cleared:
+          type: boolean
+          description: The problem that a NotifyEvent event reported has gone
+        eventId:
+          type: integer
+          description: The id that the charge station gave a NotifyEvent event
+        trigger:
+          type: string
+          description: What raised a NotifyEvent event (Alerting, Delta, Periodic)
+        notificationType:
+          type: string
+          description: The kind of monitor of a NotifyEvent event (HardWiredNotification, HardWiredMonitor, PreconfiguredMonitor, CustomMonitor)
+        actualValue:
+          type: string
+          description: The value of the variable when a NotifyEvent event was raised
+        evseId:
+          type: integer
+        connectorId:
+          type: integer
+        transactionId:
+          type: string
+          description: The transaction that a NotifyEvent event is about
+        variableMonitoringId:
+          type: integer
+          description: The monitor id of the monitor that raised a NotifyEvent event
     ReportsResponse:
       type: object
       required:

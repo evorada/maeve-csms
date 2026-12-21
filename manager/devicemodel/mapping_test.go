@@ -151,9 +151,16 @@ func TestLookupAndItemsPerMessage(t *testing.T) {
 			Value: ptr("0"), Source: store.DeviceModelSourceReport},
 		{DeviceModelKey: store.DeviceModelKey{ComponentName: "SmartChargingCtrlr", VariableName: "RateUnit"},
 			Source: store.DeviceModelSourceReport},
+		// the monitoring actions are counted by MonitoringCtrlr, not DeviceDataCtrlr
+		{DeviceModelKey: store.DeviceModelKey{ComponentName: "MonitoringCtrlr", VariableName: "ItemsPerMessage", VariableInstance: ptr("SetVariableMonitoring")},
+			Value: ptr("4"), Source: store.DeviceModelSourceReport},
+		{DeviceModelKey: store.DeviceModelKey{ComponentName: "DeviceDataCtrlr", VariableName: "ItemsPerMessage", VariableInstance: ptr("ClearVariableMonitoring")},
+			Value: ptr("5"), Source: store.DeviceModelSourceReport},
 	}))
 	assert.Equal(t, 3, devicemodel.ItemsPerMessage(ctx, st, station, "SetVariables"))
 	assert.Equal(t, devicemodel.DefaultItemsPerMessage, devicemodel.ItemsPerMessage(ctx, st, station, "GetVariables"), "not usable")
+	assert.Equal(t, 4, devicemodel.ItemsPerMessage(ctx, st, station, "SetVariableMonitoring"))
+	assert.Equal(t, devicemodel.DefaultItemsPerMessage, devicemodel.ItemsPerMessage(ctx, st, station, "ClearVariableMonitoring"))
 
 	value, ok, err := devicemodel.Lookup(ctx, st, station, "SmartChargingCtrlr", "RateUnit", nil)
 	require.NoError(t, err)

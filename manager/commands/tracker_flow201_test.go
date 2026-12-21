@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
@@ -437,6 +438,124 @@ func TestTheDeviceModelIsReportedThroughTheRouterOfOcpp201(t *testing.T) {
 			transaction, err := f.store.FindTransaction(ctx, testStation201, "tx-1")
 			require.NoError(t, err)
 			assert.NotNil(t, transaction, "the station charges")
+		})
+	}
+	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
+}
+
+// The monitors that the API stores as pending for a SetVariableMonitoring take the monitor
+// ids that the charge station answers (the id of the call is the id of the command); a
+// monitoring report lands on its GetMonitoringReport, which is complete after the last
+// part, and updates the monitors; an event of a monitor has its severity. A charge station
+// whose tenant is suspended is followed like any other.
+func TestMonitoringIsFollowedThroughTheRouterOfOcpp201(t *testing.T) {
+	answers := map[bool][]string{}
+	for name, suspended := range map[string]bool{"active tenant": false, "suspended tenant": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			resolver := &tenancy.Resolver{Stations: f.store}
+			org := store.LegacyOrgId
+			if suspended {
+				require.NoError(t, f.store.PutTenant(ctx, &store.Tenant{OrgId: testOrgId, Path: store.OrgPathLabel(testOrgId),
+					Slug: "tenant-a", OrgKey: "k7f2", Hostnames: []string{"a.example"}}))
+				found, err := f.store.SetTenantStatus(ctx, testOrgId, store.TenantStatusSuspended)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.store.SetChargeStationAuth(ctx, testStation201, &store.ChargeStationAuth{OrgId: testOrgId}))
+				resolver = &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: f.store, Stations: f.store}
+				f.service.Registry = f.store
+				org = testOrgId
+			}
+			router := f.router201(resolver)
+			notify := func(action string, n int, payload string) {
+				answers[suspended] = append(answers[suspended],
+					string(call201(t, f, router, action, fmt.Sprintf("%s-%d", action, n), payload)))
+			}
+			monitor := func(monitorId int) *store.VariableMonitoringConfig {
+				t.Helper()
+				m, err := f.store.GetVariableMonitoringByMonitorId(ctx, testStation201, monitorId)
+				require.NoError(t, err)
+				return m
+			}
+
+			commandId := uuid.Must(uuid.NewV7()).String()
+			for _, variable := range []string{"Current", "Voltage"} {
+				require.NoError(t, f.store.SetVariableMonitoring(ctx, testStation201, &store.VariableMonitoringConfig{
+					ChargeStationId: testStation201, ComponentName: "EVSE", VariableName: variable, MonitorType: store.MonitoringTypeUpperThreshold,
+					Value: 32, Severity: 2, Status: store.VariableMonitoringPending, CommandId: &commandId,
+				}))
+			}
+			set, err := f.service.Enqueue(ctx, &store.Command{Id: commandId, OrgId: testOrgId, StationKey: testStation201,
+				Action: "SetVariableMonitoring", Actor: ptr("user:alice"),
+				Payload: json.RawMessage(`{"setMonitoringData":[` +
+					`{"value":32,"type":"UpperThreshold","severity":2,"component":{"name":"EVSE"},"variable":{"name":"Current"}},` +
+					`{"value":32,"type":"UpperThreshold","severity":2,"component":{"name":"EVSE"},"variable":{"name":"Voltage"}}]}`)})
+			require.NoError(t, err)
+			sent := f.waitStatus(set.Id, store.CommandStatusSent)
+			router.Handle(ctx, testStation201, result(sent, `{"setMonitoringResult":[`+
+				`{"id":7,"status":"Accepted","type":"UpperThreshold","severity":2,"component":{"name":"EVSE"},"variable":{"name":"Current"}},`+
+				`{"status":"UnknownVariable","type":"UpperThreshold","severity":2,"component":{"name":"EVSE"},"variable":{"name":"Voltage"}}]}`))
+			accepted := monitor(7)
+			assert.Equal(t, "Current", accepted.VariableName)
+			assert.Equal(t, store.VariableMonitoringAccepted, accepted.Status)
+			assert.Equal(t, &commandId, accepted.CommandId)
+			assert.Equal(t, org, accepted.OrgId)
+			monitors, err := f.store.ListVariableMonitoringByCommand(ctx, testStation201, commandId)
+			require.NoError(t, err)
+			require.Len(t, monitors, 2, "the accepted monitor took the place of its pending one")
+			assert.Equal(t, "Voltage", monitors[0].VariableName)
+			assert.Equal(t, "UnknownVariable", monitors[0].Status)
+			assert.Nil(t, monitors[0].MonitorId)
+
+			report := f.enqueueFor(testStation201, "GetMonitoringReport", `{"requestId":0,"monitoringCriteria":["ThresholdMonitoring"]}`)
+			require.NotNil(t, report.RequestId, "the manager gave the report a request id")
+			requestId := *report.RequestId
+			router.Handle(ctx, testStation201, result(f.waitStatus(report.Id, store.CommandStatusSent), `{"status":"Accepted"}`))
+			f.waitStatus(report.Id, store.CommandStatusAccepted)
+
+			reported := func(id int, variable string, severity int) string {
+				return fmt.Sprintf(`{"component":{"name":"EVSE","evse":{"id":1}},"variable":{"name":%q},`+
+					`"variableMonitoring":[{"id":%d,"transaction":false,"value":40,"type":"UpperThreshold","severity":%d}]}`, variable, id, severity)
+			}
+			notify("NotifyMonitoringReport", 0, fmt.Sprintf(`{"requestId":%d,"seqNo":0,"tbc":true,"generatedAt":"2026-11-27T12:00:00Z","monitor":[%s,%s]}`,
+				requestId, reported(7, "Current", 3), reported(8, "Power", 1)))
+			assert.Equal(t, commands.ProgressReceiving, f.progress(report.Id).State)
+			notify("NotifyMonitoringReport", 1, fmt.Sprintf(`{"requestId":%d,"seqNo":1,"generatedAt":"2026-11-27T12:00:01Z","monitor":[%s]}`,
+				requestId, reported(9, "Temperature", 4)))
+
+			progress := f.progress(report.Id)
+			assert.Equal(t, commands.ProgressComplete, progress.State)
+			require.Len(t, progress.Notifications, 2)
+			assert.Equal(t, "NotifyMonitoringReport", progress.Notifications[1].Action)
+			assert.JSONEq(t, fmt.Sprintf(`{"requestId":%d,"seqNo":1,"tbc":false,"generatedAt":"2026-11-27T12:00:01Z","monitors":1}`, requestId),
+				string(progress.Notifications[1].Payload))
+			reports, total, err := f.store.ListDeviceReports(ctx, testStation201, 0, 10)
+			require.NoError(t, err)
+			assert.Equal(t, 2, total)
+			for _, r := range reports {
+				assert.Equal(t, ptr(handlers201.MonitoringReportType), r.ReportType)
+				assert.Equal(t, requestId, r.RequestId)
+			}
+
+			updated := monitor(7)
+			assert.Equal(t, 3, updated.Severity, "the report has the monitor as the station has it")
+			assert.Equal(t, store.VariableMonitoringSourceReport, updated.Source)
+			assert.Equal(t, &commandId, updated.CommandId, "the monitor keeps the command that asked for it")
+			assert.Equal(t, ptr(1), updated.EvseId)
+			for _, id := range []int{8, 9} {
+				assert.Equal(t, store.VariableMonitoringSourceReport, monitor(id).Source)
+				assert.Equal(t, org, monitor(id).OrgId)
+			}
+
+			notify("NotifyEvent", 0, `{"generatedAt":"2026-11-27T12:01:00Z","seqNo":0,"eventData":[{"eventId":1,`+
+				`"timestamp":"2026-11-27T12:01:00Z","trigger":"Alerting","actualValue":"700","eventNotificationType":"CustomMonitor",`+
+				`"component":{"name":"EVSE","evse":{"id":1}},"variable":{"name":"Power"},"variableMonitoringId":8}]}`)
+			events, total, err := f.store.ListChargeStationEvents(ctx, testStation201, store.ChargeStationEventFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.Equal(t, 1, total)
+			assert.Equal(t, ptr(1), events[0].Severity, "the severity of monitor 8")
+			assert.Equal(t, org, events[0].OrgId)
 		})
 	}
 	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")

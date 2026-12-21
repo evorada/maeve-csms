@@ -2155,13 +2155,15 @@ components:
       properties:
         id:
           type: integer
-          description: Monitor ID (optional for new monitors, required for updates)
+          description: |
+            The monitor id of a monitor of the charge station that this one replaces; left
+            out for a new monitor
         transaction:
           type: boolean
           description: Whether monitoring is transaction-specific
         value:
           type: number
-          format: float
+          format: double
           description: Threshold value or monitoring parameter
         type:
           type: string
@@ -2179,32 +2181,107 @@ components:
           description: Severity level (0 = most critical, 9 = least critical)
     SetVariableMonitoringResponse:
       type: object
+      description: The commands that were queued, in the order of the monitors
       required:
-      - results
+      - commands
       properties:
-        results:
+        commands:
           type: array
           items:
-            type: object
-            required:
-            - status
-            properties:
-              id:
-                type: integer
-                description: Monitor ID assigned by the charge station
-              status:
-                type: string
-                enum:
-                - Accepted
-                - UnknownComponent
-                - UnknownVariable
-                - UnsupportedMonitorType
-                - Rejected
-                - Duplicate
-                description: Status of the monitoring request
-              statusInfo:
-                type: string
-                description: Additional status information
+            $ref: '#/components/schemas/MonitoringQueuedCommand'
+    MonitoringQueuedCommand:
+      type: object
+      required:
+      - id
+      - monitors
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        monitors:
+          type: integer
+          description: How many monitors the command holds
+    MonitoringCommandResponse:
+      type: object
+      description: A command that was queued
+      required:
+      - commandId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The request id of the report that the command asks for (GetMonitoringReport only)
+    MonitorsResponse:
+      type: object
+      required:
+      - monitors
+      properties:
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariableMonitor'
+    VariableMonitor:
+      type: object
+      description: A monitor of a charge station
+      required:
+      - component
+      - variable
+      - type
+      - value
+      - severity
+      - transaction
+      - status
+      - source
+      - updatedAt
+      properties:
+        monitorId:
+          type: integer
+          description: The monitor id that the charge station gave the monitor; left out until it accepts it
+        component:
+          $ref: '#/components/schemas/Component'
+        variable:
+          $ref: '#/components/schemas/Variable'
+        type:
+          type: string
+          enum:
+          - UpperThreshold
+          - LowerThreshold
+          - Delta
+          - Periodic
+          - PeriodicClockAligned
+        value:
+          type: number
+          format: double
+        severity:
+          type: integer
+          minimum: 0
+          maximum: 9
+        transaction:
+          type: boolean
+        status:
+          type: string
+          description: |
+            `Pending` until the charge station answers, `Accepted` when it has the monitor,
+            `Clearing` while it is asked to remove it, or the status with which it did not
+            accept it (`Rejected`, `UnknownComponent`, `UnknownVariable`,
+            `UnsupportedMonitorType`, `Duplicate`)
+        source:
+          type: string
+          enum:
+          - csms
+          - report
+          description: '`csms` for a monitor that was asked for, `report` for one that the last monitoring report named'
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the monitor
+        updatedAt:
+          type: string
+          format: date-time
     SetMonitoringBaseRequest:
       type: object
       required:
@@ -2229,12 +2306,19 @@ components:
           description: Severity level threshold (0 = most critical, 9 = least critical)
     GetMonitoringReportRequest:
       type: object
-      required:
-      - requestId
       properties:
         requestId:
           type: integer
-          description: Unique request identifier for tracking the report
+          description: The request id of the report; left out or 0, the manager gives one
+        monitoringCriteria:
+          type: array
+          description: Only the monitors of these kinds
+          items:
+            type: string
+            enum:
+            - ThresholdMonitoring
+            - DeltaMonitoring
+            - PeriodicMonitoring
         componentVariable:
           type: array
           description: Optional list of specific components/variables to report on
@@ -2303,15 +2387,42 @@ components:
           description: Additional event details
         componentId:
           type: string
-          description: Component that generated the event
+          description: Component that generated the event (`name`, or `name;instance`)
         variableId:
           type: string
-          description: Variable associated with the event
+          description: Variable associated with the event (`name`, or `name;instance`)
         severity:
           type: integer
           minimum: 0
           maximum: 9
-          description: Event severity (0 = critical, 9 = informational)
+          description: |
+            Event severity (0 = critical, 9 = informational): the severity of the monitor that
+            raised a NotifyEvent event, when the manager knows the monitor
+        cleared:
+          type: boolean
+          description: The problem that a NotifyEvent event reported has gone
+        eventId:
+          type: integer
+          description: The id that the charge station gave a NotifyEvent event
+        trigger:
+          type: string
+          description: What raised a NotifyEvent event (Alerting, Delta, Periodic)
+        notificationType:
+          type: string
+          description: The kind of monitor of a NotifyEvent event (HardWiredNotification, HardWiredMonitor, PreconfiguredMonitor, CustomMonitor)
+        actualValue:
+          type: string
+          description: The value of the variable when a NotifyEvent event was raised
+        evseId:
+          type: integer
+        connectorId:
+          type: integer
+        transactionId:
+          type: string
+          description: The transaction that a NotifyEvent event is about
+        variableMonitoringId:
+          type: integer
+          description: The monitor id of the monitor that raised a NotifyEvent event
     ReportsResponse:
       type: object
       required:

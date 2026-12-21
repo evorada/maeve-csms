@@ -145,6 +145,13 @@ WHERE l.id = sqlc.arg('location_id')::uuid
 -- name: TransferChargingProfiles :exec
 UPDATE charging_profiles SET org_id = @to_org_id WHERE charge_station_id = @charge_station_id;
 
+-- The monitors and the events of a charge station go with it to its new org.
+-- name: TransferVariableMonitoring :exec
+UPDATE variable_monitoring SET org_id = @to_org_id WHERE charge_station_id = @charge_station_id;
+
+-- name: TransferChargeStationEvents :exec
+UPDATE charge_station_event SET org_id = @to_org_id WHERE charge_station_id = @charge_station_id;
+
 -- The connectors of the EVSEs of the station with the tariffs that they refer to, locked
 -- until the transaction ends.
 -- name: LockStationConnectors :many

@@ -174,3 +174,32 @@ func TestAGetLocalListVersionResultStoresTheVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 7, version)
 }
+
+// The result of a SetVariableMonitoring that the command queue sent (the id of the call
+// is the id of the command) gives the pending monitors of the command their monitor ids.
+func TestSetVariableMonitoringResultsAreRoutedToThePendingMonitorsOfTheCommand(t *testing.T) {
+	const commandId = "0193b2c4-0000-7000-8000-00000000c001" // the id of the call of routeResult
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	router := newResultRouter(t, engine)
+	req := &types.SetVariableMonitoringRequestJson{SetMonitoringData: []types.SetMonitoringDataType{
+		setMonitoringData("EVSE", "Current", 2), setMonitoringData("EVSE", "Power", 3),
+	}}
+	storePending(t, engine, "cs001", commandId, req)
+
+	routeResult(t, router, "SetVariableMonitoring", req, &types.SetVariableMonitoringResponseJson{
+		SetMonitoringResult: []types.SetMonitoringResultType{
+			setMonitoringResult(types.SetMonitoringStatusEnumTypeDuplicate, nil),
+			setMonitoringResult(types.SetMonitoringStatusEnumTypeAccepted, makePtr(12)),
+		},
+	})
+
+	monitors, err := engine.ListVariableMonitoringByCommand(ctx, "cs001", commandId)
+	require.NoError(t, err)
+	require.Len(t, monitors, 2)
+	assert.Equal(t, "Current", monitors[0].VariableName)
+	assert.Equal(t, "Duplicate", monitors[0].Status)
+	assert.Equal(t, "Power", monitors[1].VariableName)
+	assert.Equal(t, makePtr(12), monitors[1].MonitorId)
+	assert.Equal(t, store.VariableMonitoringAccepted, monitors[1].Status)
+}

@@ -442,14 +442,17 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"station_events": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, events := range o.s.chargeStationEvents {
-			if !o.station(id) {
-				continue
-			}
-			for _, e := range events {
-				add(tenantDataRow{"id": e.Id, "charge_station_id": id, "timestamp": e.Timestamp, "event_type": e.EventType,
-					"category": e.Category, "tech_code": e.TechCode, "tech_info": e.TechInfo, "event_data": e.EventData,
-					"component_id": e.ComponentId, "variable_id": e.VariableId, "cleared": e.Cleared, "created_at": e.CreatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.chargeStationEvents)) {
+			for _, e := range o.s.chargeStationEvents[id] {
+				if o.is(e.OrgId) {
+					add(tenantDataRow{"id": e.Id, "org_id": e.OrgId, "charge_station_id": id, "timestamp": e.Timestamp,
+						"event_type": e.EventType, "category": e.Category, "tech_code": e.TechCode, "tech_info": e.TechInfo,
+						"event_data": e.EventData, "component_id": e.ComponentId, "variable_id": e.VariableId,
+						"cleared": e.Cleared, "event_id": e.EventId, "trigger": e.Trigger,
+						"notification_type": e.NotificationType, "actual_value": e.ActualValue, "severity": e.Severity,
+						"evse_id": e.EvseId, "connector_id": e.ConnectorId, "transaction_id": e.TransactionId,
+						"variable_monitoring_id": e.VariableMonitoringId, "created_at": e.CreatedAt})
+				}
 			}
 		}
 	},
@@ -465,15 +468,18 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"variable_monitoring": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, monitors := range o.s.variableMonitoring {
-			if !o.station(id) {
-				continue
-			}
-			for _, m := range monitors {
-				add(tenantDataRow{"id": m.Id, "charge_station_id": id, "component_name": m.ComponentName,
-					"component_instance": m.ComponentInstance, "variable_name": m.VariableName,
-					"variable_instance": m.VariableInstance, "monitor_type": m.MonitorType, "value": m.Value,
-					"severity": m.Severity, "transaction": m.Transaction, "created_at": m.CreatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.variableMonitoring)) {
+			monitors := o.s.variableMonitoring[id]
+			for _, key := range slices.Sorted(maps.Keys(monitors)) {
+				m := monitors[key]
+				if o.is(m.OrgId) {
+					add(tenantDataRow{"id": m.Id, "org_id": m.OrgId, "charge_station_id": id, "monitor_id": m.MonitorId,
+						"component_name": m.ComponentName, "component_instance": m.ComponentInstance, "evse_id": m.EvseId,
+						"connector_id": m.ConnectorId, "variable_name": m.VariableName,
+						"variable_instance": m.VariableInstance, "monitor_type": m.MonitorType, "value": m.Value,
+						"severity": m.Severity, "transaction": m.Transaction, "status": m.Status, "source": m.Source,
+						"command_id": m.CommandId, "created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
+				}
 			}
 		}
 	},
@@ -679,8 +685,11 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"device_model_variables": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for _, variables := range o.s.deviceModel {
-			for _, v := range variables {
+		// in the order of their keys: two exports of the same rows are the same
+		for _, station := range slices.Sorted(maps.Keys(o.s.deviceModel)) {
+			variables := o.s.deviceModel[station]
+			for _, key := range slices.Sorted(maps.Keys(variables)) {
+				v := variables[key]
 				if o.is(v.OrgId) {
 					add(tenantDataRow{"org_id": v.OrgId, "station_key": v.StationKey, "component_name": v.ComponentName,
 						"component_instance": v.ComponentInstance, "evse_id": v.EvseId, "connector_id": v.ConnectorId,

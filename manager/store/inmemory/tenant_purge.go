@@ -227,13 +227,27 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 		return purgeStationEntries(o, o.s.localAuthListEntries, limit)
 	},
 	"variable_monitoring": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.variableMonitoring, limit)
+		return purgeNestedEntries(o.s.variableMonitoring, limit, func(m *store.VariableMonitoringConfig) bool { return o.is(m.OrgId) })
 	},
 	"device_report": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.deviceReports, limit)
 	},
 	"charge_station_event": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.chargeStationEvents, limit)
+		var n int64
+		for station, events := range o.s.chargeStationEvents {
+			kept := events[:0:0]
+			for _, e := range events {
+				if o.is(e.OrgId) && (limit < 0 || n < int64(limit)) {
+					n++
+					if limit >= 0 {
+						continue
+					}
+				}
+				kept = append(kept, e)
+			}
+			o.s.chargeStationEvents[station] = kept
+		}
+		return n
 	},
 	"connector_status": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.connectorStatuses, limit)

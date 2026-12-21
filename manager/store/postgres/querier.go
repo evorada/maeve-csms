@@ -40,7 +40,7 @@ type Querier interface {
 	// password and its onboarding are cleared.
 	CompleteChargeStationApproval(ctx context.Context, arg CompleteChargeStationApprovalParams) error
 	CountAssetEvsesForLocation(ctx context.Context, locationID pgtype.UUID) (int64, error)
-	CountChargeStationEvents(ctx context.Context, chargeStationID string) (int64, error)
+	CountChargeStationEvents(ctx context.Context, arg CountChargeStationEventsParams) (int64, error)
 	CountChargeStationRecords(ctx context.Context, arg CountChargeStationRecordsParams) (int64, error)
 	// The same conditions as ListCommands.
 	CountCommands(ctx context.Context, arg CountCommandsParams) (int64, error)
@@ -128,6 +128,7 @@ type Querier interface {
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
 	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	DeletePendingVariableMonitoring(ctx context.Context, arg DeletePendingVariableMonitoringParams) error
 	// The hostnames of a purged tenant go, unless a charge station that has the org key of
 	// the tenant in its station key is in another org now: it was transferred, and still
 	// connects through a hostname of this tenant.
@@ -276,10 +277,11 @@ type Querier interface {
 	GetTrustAnchorByFingerprintForShare(ctx context.Context, arg GetTrustAnchorByFingerprintForShareParams) (TenantTrustAnchor, error)
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
 	GetVariableMonitoring(ctx context.Context, arg GetVariableMonitoringParams) (VariableMonitoring, error)
+	GetVariableMonitoringByMonitorId(ctx context.Context, arg GetVariableMonitoringByMonitorIdParams) (VariableMonitoring, error)
 	HasSentCommand(ctx context.Context, stationKey string) (bool, error)
 	// The heartbeat finds the job only while it is running in the attempt of the caller.
 	HeartbeatTenantDataJob(ctx context.Context, arg HeartbeatTenantDataJobParams) (int64, error)
-	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
+	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (InsertChargeStationEventRow, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
 	// The insert stores nothing, and returns no row, when the id or the object key is taken:
@@ -311,6 +313,8 @@ type Querier interface {
 	InsertTenantDataJob(ctx context.Context, arg InsertTenantDataJobParams) (TenantDataJob, error)
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
 	InsertTrustAnchor(ctx context.Context, arg InsertTrustAnchorParams) (TenantTrustAnchor, error)
+	// The org of a row is the org of its charge station when the row is written.
+	InsertVariableMonitoring(ctx context.Context, arg InsertVariableMonitoringParams) (InsertVariableMonitoringRow, error)
 	// The last change of one timeline before a time.
 	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
 	LatestTenantDataJob(ctx context.Context, arg LatestTenantDataJobParams) (TenantDataJob, error)
@@ -336,6 +340,9 @@ type Querier interface {
 	ListChargeStationChangeAvailabilities(ctx context.Context, arg ListChargeStationChangeAvailabilitiesParams) ([]ChargeStationChangeAvailability, error)
 	ListChargeStationClearCaches(ctx context.Context, arg ListChargeStationClearCachesParams) ([]ChargeStationClearCache, error)
 	ListChargeStationDataTransfers(ctx context.Context, arg ListChargeStationDataTransfersParams) ([]ChargeStationDataTransfer, error)
+	// The events of a charge station that the filter takes: a filter that is NULL takes every
+	// event. max_severity takes the events with a severity of at most that number (0 is the
+	// most severe): an event without a severity is left out.
 	ListChargeStationEvents(ctx context.Context, arg ListChargeStationEventsParams) ([]ChargeStationEvent, error)
 	// The state and status lists are never NULL: an empty list selects every state or
 	// status. A station without a status row has never connected.
@@ -442,6 +449,7 @@ type Querier interface {
 	// The intermediates of every org that an issuing CA signed, by id.
 	ListTrustAnchorsByIssuingCA(ctx context.Context, arg ListTrustAnchorsByIssuingCAParams) ([]TenantTrustAnchor, error)
 	ListVariableMonitoring(ctx context.Context, arg ListVariableMonitoringParams) ([]VariableMonitoring, error)
+	ListVariableMonitoringByCommand(ctx context.Context, arg ListVariableMonitoringByCommandParams) ([]VariableMonitoring, error)
 	// The default tariff of a location, with the row locked until the transaction ends.
 	LockAssetLocationDefaultTariff(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	// A charge station that moves to another org, with its EVSEs, their connectors, its
@@ -606,6 +614,7 @@ type Querier interface {
 	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error)
+	TransferChargeStationEvents(ctx context.Context, arg TransferChargeStationEventsParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
 	// A location only moves to another org when no other station and no EVSE of another
 	// station is at it: no row is changed otherwise. It loses its default tariff, which
@@ -616,6 +625,8 @@ type Querier interface {
 	TransferStationConnectors(ctx context.Context, arg TransferStationConnectorsParams) (int64, error)
 	TransferStationEvses(ctx context.Context, arg TransferStationEvsesParams) (int64, error)
 	TransferStationRow(ctx context.Context, arg TransferStationRowParams) error
+	// The monitors and the events of a charge station go with it to its new org.
+	TransferVariableMonitoring(ctx context.Context, arg TransferVariableMonitoringParams) error
 	TransitionCommand(ctx context.Context, arg TransitionCommandParams) (Command, error)
 	// The key of the lock is a constant of the store (outboxRelayLockKey): a transaction
 	// that holds it is the only relay batch of every manager that shares the database.
@@ -648,6 +659,7 @@ type Querier interface {
 	UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupParams) (TokenGroup, error)
 	UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (Transaction, error)
 	UpdateTransactionDetails(ctx context.Context, arg UpdateTransactionDetailsParams) (int64, error)
+	UpdateVariableMonitoring(ctx context.Context, arg UpdateVariableMonitoringParams) (UpdateVariableMonitoringRow, error)
 	UpsertChargeStationStatus(ctx context.Context, arg UpsertChargeStationStatusParams) error
 	// The charging profile belongs to the org of its charge station, or to the legacy org
 	// when the charge station is not registered.
@@ -667,9 +679,8 @@ type Querier interface {
 	UpsertLogRequest(ctx context.Context, arg UpsertLogRequestParams) error
 	UpsertLogStatus(ctx context.Context, arg UpsertLogStatusParams) error
 	UpsertPublishFirmwareStatus(ctx context.Context, arg UpsertPublishFirmwareStatusParams) error
+	UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error)
 	UpsertToken(ctx context.Context, arg UpsertTokenParams) (Token, error)
-	UpsertVariableMonitoring(ctx context.Context, arg UpsertVariableMonitoringParams) (int32, error)
-	UpsertVariableMonitoringWithId(ctx context.Context, arg UpsertVariableMonitoringWithIdParams) error
 }
 
 var _ Querier = (*Queries)(nil)

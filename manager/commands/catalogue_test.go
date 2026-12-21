@@ -24,8 +24,7 @@ var ocpp16Actions = []string{
 	"UpdateFirmware",
 }
 
-// ocpp201Actions are the OCPP 2.0.1 actions that the CSMS sends through the queue. Not
-// yet: SetVariableMonitoring.
+// ocpp201Actions are the OCPP 2.0.1 actions that the CSMS sends through the queue.
 var ocpp201Actions = []string{
 	"CancelReservation", "CertificateSigned", "ChangeAvailability", "ClearCache", "ClearChargingProfile",
 	"ClearDisplayMessage", "ClearVariableMonitoring", "CostUpdated", "CustomerInformation", "DataTransfer", "DeleteCertificate",
@@ -33,7 +32,7 @@ var ocpp201Actions = []string{
 	"GetInstalledCertificateIds", "GetLocalListVersion", "GetLog", "GetMonitoringReport", "GetReport",
 	"GetTransactionStatus", "GetVariables", "InstallCertificate", "PublishFirmware", "RequestStartTransaction",
 	"RequestStopTransaction", "ReserveNow", "Reset", "SendLocalList", "SetChargingProfile", "SetDisplayMessage",
-	"SetMonitoringBase", "SetMonitoringLevel", "SetNetworkProfile", "SetVariables", "TriggerMessage",
+	"SetMonitoringBase", "SetMonitoringLevel", "SetNetworkProfile", "SetVariableMonitoring", "SetVariables", "TriggerMessage",
 	"UnlockConnector", "UnpublishFirmware", "UpdateFirmware",
 }
 
@@ -187,7 +186,6 @@ func TestLookupOfAnUnknownAction(t *testing.T) {
 		{transport.OcppVersion16, "BootNotification"}, // sent by stations, not by the CSMS
 		{transport.OcppVersion16, "Unknown"},
 		{transport.OcppVersion201, "RemoteStartTransaction"}, // OCPP 1.6 only
-		{transport.OcppVersion201, "SetVariableMonitoring"},  // not through the queue yet
 		{"ocpp9", "Reset"},
 	} {
 		_, ok := commands.Lookup(tc.version, tc.action)

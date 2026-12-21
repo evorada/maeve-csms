@@ -2091,31 +2091,119 @@ func (s *Store) SetVariableMonitoring(_ context.Context, chargeStationId string,
 	s.Lock()
 	defer s.Unlock()
 
+	monitors := s.variableMonitoring[chargeStationId]
+	now := s.clock.Now()
+	if config.Id != 0 {
+		old := monitors[config.Id]
+		if old == nil {
+			return fmt.Errorf("variable monitoring %d of %s: %w", config.Id, chargeStationId, store.ErrNotFound)
+		}
+		config.CreatedAt = old.CreatedAt
+	} else {
+		config.Id = s.variableMonitoringNextId
+		s.variableMonitoringNextId++
+		config.CreatedAt = now
+	}
+	if config.MonitorId != nil {
+		for id, other := range monitors {
+			if id != config.Id && other.MonitorId != nil && *other.MonitorId == *config.MonitorId {
+				return fmt.Errorf("monitor %d of %s: %w", *config.MonitorId, chargeStationId, store.ErrAlreadyExists)
+			}
+		}
+	}
+	config.ChargeStationId = chargeStationId
+	config.UpdatedAt = now
+	s.putVariableMonitoring(chargeStationId, config)
+	return nil
+}
+
+// putVariableMonitoring stores a copy of the monitor, with the org of its charge station
+// and the defaults of its status and source. The caller holds the lock.
+func (s *Store) putVariableMonitoring(chargeStationId string, config *store.VariableMonitoringConfig) {
 	if s.variableMonitoring[chargeStationId] == nil {
 		s.variableMonitoring[chargeStationId] = make(map[int]*store.VariableMonitoringConfig)
 	}
-
-	if config.Id == 0 {
-		config.Id = s.variableMonitoringNextId
-		s.variableMonitoringNextId++
-	}
-	config.ChargeStationId = chargeStationId
-	config.CreatedAt = s.clock.Now()
-
-	configCopy := *config
-	s.variableMonitoring[chargeStationId][config.Id] = &configCopy
-	return nil
+	c := config.Normalized()
+	c.OrgId = s.orgIdForStation(chargeStationId)
+	config.OrgId = c.OrgId
+	s.variableMonitoring[chargeStationId][c.Id] = &c
 }
 
 func (s *Store) GetVariableMonitoring(_ context.Context, chargeStationId string, monitorId int) (*store.VariableMonitoringConfig, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	monitors := s.variableMonitoring[chargeStationId]
-	if monitors == nil {
-		return nil, nil
+	if m := s.variableMonitoring[chargeStationId][monitorId]; m != nil {
+		c := *m
+		return &c, nil
 	}
-	return monitors[monitorId], nil
+	return nil, nil
+}
+
+func (s *Store) GetVariableMonitoringByMonitorId(_ context.Context, stationKey string, monitorId int) (*store.VariableMonitoringConfig, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	if m := s.monitorById(stationKey, monitorId); m != nil {
+		c := *m
+		return &c, nil
+	}
+	return nil, fmt.Errorf("monitor %d of %s: %w", monitorId, stationKey, store.ErrNotFound)
+}
+
+// monitorById returns the monitor of the charge station with the monitor id, nil when
+// there is none. The caller holds the lock.
+func (s *Store) monitorById(stationKey string, monitorId int) *store.VariableMonitoringConfig {
+	for _, m := range s.variableMonitoring[stationKey] {
+		if m.MonitorId != nil && *m.MonitorId == monitorId {
+			return m
+		}
+	}
+	return nil
+}
+
+func (s *Store) UpsertReportedVariableMonitoring(_ context.Context, stationKey string, configs []*store.VariableMonitoringConfig) error {
+	s.Lock()
+	defer s.Unlock()
+
+	for _, config := range configs {
+		if config.MonitorId == nil {
+			return fmt.Errorf("upsert monitors of %s: a monitor without a monitor id", stationKey)
+		}
+	}
+	now := s.clock.Now()
+	for _, config := range configs {
+		if pending := s.variableMonitoring[stationKey][config.Id]; config.Id != 0 && pending != nil && pending.MonitorId == nil {
+			delete(s.variableMonitoring[stationKey], config.Id)
+		}
+		config.ChargeStationId, config.CreatedAt, config.UpdatedAt = stationKey, now, now
+		if old := s.monitorById(stationKey, *config.MonitorId); old != nil {
+			config.Id, config.CreatedAt = old.Id, old.CreatedAt
+			if config.CommandId == nil {
+				config.CommandId = old.CommandId
+			}
+		} else {
+			config.Id = s.variableMonitoringNextId
+			s.variableMonitoringNextId++
+		}
+		s.putVariableMonitoring(stationKey, config)
+	}
+	return nil
+}
+
+func (s *Store) ListVariableMonitoringByCommand(_ context.Context, stationKey, commandId string) ([]*store.VariableMonitoringConfig, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	result := []*store.VariableMonitoringConfig{}
+	for _, m := range s.variableMonitoring[stationKey] {
+		if m.CommandId != nil && *m.CommandId == commandId {
+			c := *m
+			result = append(result, &c)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Id < result[j].Id })
+	return result, nil
 }
 
 func (s *Store) DeleteVariableMonitoring(_ context.Context, chargeStationId string, monitorId int) error {
@@ -2134,14 +2222,10 @@ func (s *Store) ListVariableMonitoring(_ context.Context, chargeStationId string
 	defer s.Unlock()
 
 	monitors := s.variableMonitoring[chargeStationId]
-	if monitors == nil {
-		return []*store.VariableMonitoringConfig{}, nil
-	}
-
 	ids := maps.Keys(monitors)
 	sort.Ints(ids)
 
-	var result []*store.VariableMonitoringConfig
+	result := []*store.VariableMonitoringConfig{}
 	for i, id := range ids {
 		if i < offset {
 			continue
@@ -2149,11 +2233,8 @@ func (s *Store) ListVariableMonitoring(_ context.Context, chargeStationId string
 		if len(result) >= limit {
 			break
 		}
-		result = append(result, monitors[id])
-	}
-
-	if result == nil {
-		return []*store.VariableMonitoringConfig{}, nil
+		c := *monitors[id]
+		result = append(result, &c)
 	}
 	return result, nil
 }
@@ -2167,6 +2248,7 @@ func (s *Store) AddChargeStationEvent(_ context.Context, chargeStationId string,
 	event.Id = s.chargeStationEventNextId
 	s.chargeStationEventNextId++
 	event.ChargeStationId = chargeStationId
+	event.OrgId = s.orgIdForStation(chargeStationId)
 	event.CreatedAt = s.clock.Now()
 
 	eventCopy := *event
@@ -2177,11 +2259,23 @@ func (s *Store) AddChargeStationEvent(_ context.Context, chargeStationId string,
 	return nil
 }
 
-func (s *Store) ListChargeStationEvents(_ context.Context, chargeStationId string, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+func (s *Store) ListChargeStationEvents(_ context.Context, chargeStationId string, filter store.ChargeStationEventFilter, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	events := s.chargeStationEvents[chargeStationId]
+	var events []*store.ChargeStationEvent
+	for _, e := range s.chargeStationEvents[chargeStationId] {
+		if filter.Takes(e) {
+			events = append(events, e)
+		}
+	}
+	// the newest first, as the PostgreSQL store lists them
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].Timestamp.Equal(events[j].Timestamp) {
+			return events[i].Timestamp.After(events[j].Timestamp)
+		}
+		return events[i].Id > events[j].Id
+	})
 	total := len(events)
 
 	if offset >= total {

@@ -849,6 +849,17 @@ func (s *Store) TransferChargeStation(_ context.Context, p store.TransferParams)
 			s.chargingProfiles[key] = &transferred
 		}
 	}
+	// the monitors and the events of the station go with it, as in PostgreSQL
+	for id, monitor := range s.variableMonitoring[p.StationKey] {
+		transferred := *monitor
+		transferred.OrgId = to.String()
+		s.variableMonitoring[p.StationKey][id] = &transferred
+	}
+	for i, event := range s.chargeStationEvents[p.StationKey] {
+		transferred := *event
+		transferred.OrgId = to.String()
+		s.chargeStationEvents[p.StationKey][i] = &transferred
+	}
 	tariffs := map[string]bool{}
 	if clearedDefaultTariff != nil {
 		tariffs[*clearedDefaultTariff] = true

@@ -1989,8 +1989,8 @@ type uncategorisedEventStore struct {
 	store.Engine
 }
 
-func (s uncategorisedEventStore) ListChargeStationEvents(ctx context.Context, chargeStationId string, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
-	events, total, err := s.Engine.ListChargeStationEvents(ctx, chargeStationId, offset, limit)
+func (s uncategorisedEventStore) ListChargeStationEvents(ctx context.Context, chargeStationId string, filter store.ChargeStationEventFilter, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+	events, total, err := s.Engine.ListChargeStationEvents(ctx, chargeStationId, filter, offset, limit)
 	uncategorised := make([]*store.ChargeStationEvent, 0, len(events))
 	for _, event := range events {
 		eventCopy := *event

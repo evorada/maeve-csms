@@ -556,7 +556,7 @@ var seededTenantDatasets = []store.TenantDataset{
 	"tenant", "tenant_hostnames", "locations", "evses", "connectors", "stations", "station_settings", "token_groups", "tokens",
 	"tariffs", "tariff_versions", "transactions", "cdrs", "reservations", "charging_profiles", "local_auth_list",
 	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
-	"device_model_variables", "device_model_report_requests", "trust_anchors",
+	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "trust_anchors",
 	"files", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
@@ -668,6 +668,16 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		OrgId: orgId, StationKey: f.station, RequestId: n, Kind: store.DeviceModelReportBase,
 		ReportBase: ptr(store.DeviceModelFullInventory), Status: store.DeviceModelReportComplete,
 		RequestedAt: tenantDataT0, Frames: 1, LastSeqNo: ptr(0),
+	}))
+
+	require.NoError(t, s.UpsertReportedVariableMonitoring(ctx, f.station, []*store.VariableMonitoringConfig{{
+		ChargeStationId: f.station, MonitorId: ptr(n), ComponentName: "EVSE", VariableName: "Power" + mark,
+		MonitorType: store.MonitoringTypeUpperThreshold, Value: 22000, Severity: 2, Source: store.VariableMonitoringSourceReport,
+	}}))
+	require.NoError(t, s.AddChargeStationEvent(ctx, f.station, &store.ChargeStationEvent{
+		ChargeStationId: f.station, Timestamp: tenantDataT0, EventType: "Alerting", Category: store.ChargeStationEventCategoryDevice,
+		EventId: ptr(n), Trigger: ptr("Alerting"), NotificationType: ptr("CustomMonitor"), ActualValue: ptr("23000" + mark),
+		Severity: ptr(2), EvseId: ptr(1), VariableMonitoringId: ptr(n), ComponentId: ptr("EVSE"), VariableId: ptr("Power" + mark),
 	}))
 
 	_, anchor := pki.newIntermediate(t, orgId, 1)

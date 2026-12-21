@@ -213,18 +213,28 @@ type ChargeStationDataTransfer struct {
 }
 
 type ChargeStationEvent struct {
-	ID              int32              `db:"id" json:"id"`
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	Timestamp       pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
-	EventType       string             `db:"event_type" json:"event_type"`
-	TechCode        pgtype.Text        `db:"tech_code" json:"tech_code"`
-	TechInfo        pgtype.Text        `db:"tech_info" json:"tech_info"`
-	EventData       pgtype.Text        `db:"event_data" json:"event_data"`
-	ComponentID     pgtype.Text        `db:"component_id" json:"component_id"`
-	VariableID      pgtype.Text        `db:"variable_id" json:"variable_id"`
-	Cleared         bool               `db:"cleared" json:"cleared"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	Category        string             `db:"category" json:"category"`
+	ID                   int32              `db:"id" json:"id"`
+	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	Timestamp            pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
+	EventType            string             `db:"event_type" json:"event_type"`
+	TechCode             pgtype.Text        `db:"tech_code" json:"tech_code"`
+	TechInfo             pgtype.Text        `db:"tech_info" json:"tech_info"`
+	EventData            pgtype.Text        `db:"event_data" json:"event_data"`
+	ComponentID          pgtype.Text        `db:"component_id" json:"component_id"`
+	VariableID           pgtype.Text        `db:"variable_id" json:"variable_id"`
+	Cleared              bool               `db:"cleared" json:"cleared"`
+	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	Category             string             `db:"category" json:"category"`
+	OrgID                pgtype.UUID        `db:"org_id" json:"org_id"`
+	EventID              pgtype.Int4        `db:"event_id" json:"event_id"`
+	Trigger              pgtype.Text        `db:"trigger" json:"trigger"`
+	NotificationType     pgtype.Text        `db:"notification_type" json:"notification_type"`
+	ActualValue          pgtype.Text        `db:"actual_value" json:"actual_value"`
+	Severity             pgtype.Int4        `db:"severity" json:"severity"`
+	EvseID               pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID          pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	TransactionID        pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	VariableMonitoringID pgtype.Int4        `db:"variable_monitoring_id" json:"variable_monitoring_id"`
 }
 
 type ChargeStationRuntime struct {
@@ -919,4 +929,12 @@ type VariableMonitoring struct {
 	Severity          int32              `db:"severity" json:"severity"`
 	Transaction       bool               `db:"transaction" json:"transaction"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	MonitorID         pgtype.Int4        `db:"monitor_id" json:"monitor_id"`
+	EvseID            pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID       pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	Status            string             `db:"status" json:"status"`
+	Source            string             `db:"source" json:"source"`
+	CommandID         pgtype.UUID        `db:"command_id" json:"command_id"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
