@@ -85,6 +85,27 @@ func reportAnswered(ctx context.Context, st store.DeviceModelStore, orgs tenancy
 	return nil
 }
 
+// reportedDeviceModel reports whether the manager has a row of the device model of the
+// station that is not only the result of a SetVariables: one that a report or a
+// GetVariables gave.
+func reportedDeviceModel(ctx context.Context, st store.DeviceModelStore, stationKey string) (bool, error) {
+	const page = 100
+	for offset := 0; ; offset += page {
+		rows, total, err := st.ListDeviceModelVariables(ctx, stationKey, store.DeviceModelFilter{Limit: page, Offset: offset})
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.Source != store.DeviceModelSourceSet {
+				return true, nil
+			}
+		}
+		if len(rows) == 0 || offset+len(rows) >= total {
+			return false, nil
+		}
+	}
+}
+
 // BaseReports asks a charge station that booted for a FullInventory report of its device
 // model, through the command queue, when the manager has none of it yet.
 type BaseReports struct {
@@ -104,9 +125,10 @@ const (
 )
 
 // RequestIfMissing queues a GetBaseReport FullInventory for the charge station when the
-// manager has no row of its device model and no report request of it that is still open
-// and was made in the last baseReportOpenFor. Nothing that goes wrong reaches the caller:
-// it is logged.
+// manager has no row of its device model that the station reported (rows that only
+// SetVariables results wrote, such as the password that an approval sends, do not count)
+// and no report request of it that is still open and was made in the last
+// baseReportOpenFor. Nothing that goes wrong reaches the caller: it is logged.
 func (b *BaseReports) RequestIfMissing(ctx context.Context, stationKey string) {
 	log := slog.With("chargeStationId", stationKey)
 	defer func() {
@@ -114,7 +136,7 @@ func (b *BaseReports) RequestIfMissing(ctx context.Context, stationKey string) {
 			log.Error("asking a booted charge station for its base report panicked", "panic", r)
 		}
 	}()
-	_, rows, err := b.Store.ListDeviceModelVariables(ctx, stationKey, store.DeviceModelFilter{Limit: 1})
+	known, err := reportedDeviceModel(ctx, b.Store, stationKey)
 	if errors.Is(err, store.ErrNotImplemented) {
 		return
 	}
@@ -122,7 +144,7 @@ func (b *BaseReports) RequestIfMissing(ctx context.Context, stationKey string) {
 		log.Warn("reading the device model of a booted charge station, no base report is asked for", "err", err)
 		return
 	}
-	if rows > 0 {
+	if known {
 		return
 	}
 	now := b.Clock.Now()

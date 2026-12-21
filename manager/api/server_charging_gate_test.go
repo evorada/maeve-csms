@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,13 +52,15 @@ func TestChargingCommandsAreRefusedForAStationThatMayNotCharge(t *testing.T) {
 		"remote start as a command":   {http.MethodPost, "/cs/%s/commands", `{"action":"RemoteStartTransaction","payload":{"idTag":"DEADBEEF","connectorId":1}}`},
 		"reservation as a command":    {http.MethodPost, "/cs/%s/commands", `{"action":"ReserveNow","payload":{"reservationId":7,"connectorId":1,"idTag":"DEADBEEF","expiryDate":"2026-01-02T05:00:00Z"}}`},
 		"remote start as a 2.0.1 one": {http.MethodPost, "/cs/%s/commands", `{"action":"RequestStartTransaction","payload":{"idToken":{"idToken":"DEADBEEF","type":"ISO14443"},"remoteStartId":1}}`},
+		"reservation as a 2.0.1 one":  {http.MethodPost, "/cs/%s/commands", `{"action":"ReserveNow","payload":{"id":7,"expiryDateTime":"2026-01-02T05:00:00Z","idToken":{"idToken":"DEADBEEF","type":"ISO14443"}}}`},
 	}
 	for _, station := range []string{pendingStationOfA, pending201StationOfA, retiredStationOfA} {
 		for name, req := range requests {
-			if station == pending201StationOfA && req.path == "/cs/%s/commands" && name != "remote start as a 2.0.1 one" {
+			ocpp201Command := strings.HasSuffix(name, "as a 2.0.1 one")
+			if station == pending201StationOfA && req.path == "/cs/%s/commands" && !ocpp201Command {
 				continue // not actions of OCPP 2.0.1
 			}
-			if station != pending201StationOfA && name == "remote start as a 2.0.1 one" {
+			if station != pending201StationOfA && ocpp201Command {
 				continue
 			}
 			t.Run(name+"/"+station, func(t *testing.T) {

@@ -194,6 +194,11 @@ func (s *Server) ApproveChargeStation(w http.ResponseWriter, r *http.Request, cs
 			renderEnqueueError(w, r, err)
 			return
 		}
+	} else {
+		// active now: its TariffCostCtrlr is configured in the background, once its device
+		// model is known (a rotation is completed by the command queue, and the Accepted
+		// boot that follows configures it)
+		s.syncStation(r.Context(), csId)
 	}
 
 	cs, err := s.lookupStation(r.Context(), csId)

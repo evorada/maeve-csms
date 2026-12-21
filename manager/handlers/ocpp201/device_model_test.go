@@ -423,6 +423,27 @@ func TestBaseReports(t *testing.T) {
 		assert.Zero(t, queue.calls)
 	})
 
+	// the password of an approval leaves a row of its SetVariables result, without a value
+	t.Run("a station of which only SetVariables results are known is asked", func(t *testing.T) {
+		f := newDeviceModelFixture(t)
+		h := handlers.SetVariablesResultHandler{Store: f.engine, Orgs: f.orgs}
+		item := types.SetVariableDataType{Component: types.ComponentType{Name: "SecurityCtrlr"},
+			Variable: types.VariableType{Name: "BasicAuthPassword"}, AttributeValue: "0123456789abcdef0123"}
+		require.NoError(t, h.HandleCallResult(ctx, dmStation,
+			&types.SetVariablesRequestJson{SetVariableData: []types.SetVariableDataType{item}},
+			&types.SetVariablesResponseJson{SetVariableResult: []types.SetVariableResultType{{
+				Component: item.Component, Variable: item.Variable, AttributeStatus: types.SetVariableStatusEnumTypeAccepted,
+			}}}, nil))
+		_, rows, err := f.engine.ListDeviceModelVariables(ctx, dmStation, store.DeviceModelFilter{})
+		require.NoError(t, err)
+		require.Equal(t, 1, rows)
+
+		queue := &recordingQueue{}
+		newReports(f, queue).RequestIfMissing(ctx, dmStation)
+		require.Len(t, queue.commands, 1)
+		assert.Equal(t, "GetBaseReport", queue.commands[0].Action)
+	})
+
 	t.Run("a command that cannot be queued closes its request", func(t *testing.T) {
 		f := newDeviceModelFixture(t)
 		queue := &recordingQueue{err: errors.New("queue down")}

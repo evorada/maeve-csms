@@ -25,13 +25,16 @@ import (
 )
 
 // NewRouter returns the handler of the OCPP 2.0.1 messages. observer (may be nil) sees
-// every CallResult and CallError first. tariffSelector (may be nil) selects the tariff
+// every CallResult and CallError first; when it also implements CommandKicker it is asked
+// to send the next queued command of a station after each BootNotification that is not
+// Rejected. tariffSelector (may be nil) selects the tariff
 // that a new transaction is charged with. analyzer (may be nil) works out the idle time
 // of a transaction that ends. sessionService (may be nil) works out what a transaction
 // costs. statusRecorder (may be nil) stores the statuses that the connectors report, with
 // their history; it is the recorder of the OCPP 1.6 router too. Without one the statuses
 // are stored, and no history is kept and no event emitted. domainEvents (may be nil)
-// emits the session events of the transactions. sessionRules (may be nil) applies the
+// emits the session events of the transactions and the station.pending event of a
+// pending station. sessionRules (may be nil) applies the
 // session rules to the tokens that the stations present and to the energy of the
 // transactions that run. costUpdates (may be nil) sends the cost so far of the
 // transactions to their stations. tariffDisplay (may be nil) gives the drivers the texts
@@ -79,6 +82,7 @@ func NewRouter(emitter transport.Emitter,
 	if sessionRules != nil {
 		ruleChecker, energyChecker = sessionRules, sessionRules
 	}
+	commandKicker, _ := observer.(CommandKicker)
 	var tariffSync TariffSync
 	if tariffDisplay != nil {
 		tariffSync = tariffDisplay
@@ -122,8 +126,12 @@ func NewRouter(emitter transport.Emitter,
 					TenantConfig:        tenantConfig,
 					RuntimeDetailsStore: engine,
 					StatusStore:         engine,
+					RegistryStore:       engine,
+					Tx:                  engine,
+					Events:              domainEvents,
 					BaseReports:         baseReports,
 					TariffSync:          tariffSync,
+					CommandKicker:       commandKicker,
 				},
 			},
 			"ClearedChargingLimit": {

@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
+	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
@@ -48,6 +49,14 @@ import (
 // that has not ended, which is always applied. The last seqNo is stored with the
 // transaction, so that this holds after a restart and across instances.
 //
+// A station that may not charge (stations.ChargingAllowed: a pending or decommissioned
+// one) starts no transaction: an event of a transaction that is not stored is answered
+// without storing anything of it, its token Invalid, and logged. An event of a transaction
+// that is stored (one that ran when the station was decommissioned) is recorded as any
+// other, so that nothing of the transaction is lost. Only the state of the station counts,
+// never that of its org. When the state cannot be read the event fails, as the OCPP 1.6
+// StartTransaction does, and the station sends it again.
+//
 // The transaction, its details, its tariff and its session events are stored in one
 // transaction. What a station of a suspended org reports is recorded like anything else:
 // the state of the org plays no part. A store write that fails fails the event, as it
@@ -78,6 +87,7 @@ import (
 // in the time of that rating; a CDR that is not made then is made later, by the job that
 // makes the missing ones.
 type TransactionEventHandler struct {
+	// Store stores the transactions; its registry holds the state of the stations.
 	Store store.Engine
 	// TokenAuthService authorises the token of an event: the session rules apply to the
 	// token of a transaction that starts or runs (sessionrules.StageStartTransaction), not
@@ -147,6 +157,11 @@ func (t TransactionEventHandler) HandleCall(ctx context.Context, chargeStationId
 		attribute.String("transaction_event.event_type", string(req.EventType)),
 		attribute.Int("transaction_event.seq_no", req.SeqNo))
 
+	allowed, err := stations.ChargingAllowed(ctx, t.Store, chargeStationId)
+	if err != nil {
+		return nil, err
+	}
+
 	response := &types.TransactionEventResponseJson{}
 	if req.IdToken != nil {
 		stage := sessionrules.StageStartTransaction
@@ -165,6 +180,9 @@ func (t TransactionEventHandler) HandleCall(ctx context.Context, chargeStationId
 	existing, err := t.readTransaction(ctx, chargeStationId, e)
 	if err != nil {
 		return nil, err
+	}
+	if existing == nil && !allowed {
+		return refusedAnswer(ctx, chargeStationId, response, e), nil
 	}
 	if existing != nil && e.resentTo(existing) {
 		return resentAnswer(ctx, chargeStationId, response, e, existing), nil
@@ -346,6 +364,22 @@ func (t TransactionEventHandler) readTransaction(ctx context.Context, chargeStat
 		return nil, fmt.Errorf("read transaction %s/%s: %w", chargeStationId, e.transactionId, err)
 	}
 	return transaction, nil
+}
+
+// refusedAnswer is the answer to an event of a transaction that is not stored, at a
+// station that may not charge (pending or decommissioned): nothing of it is stored, and a
+// token that it has is Invalid, so that the station ends the transaction. It is no
+// CallError, so that the station does not send the event again and again.
+func refusedAnswer(ctx context.Context, chargeStationId string, response *types.TransactionEventResponseJson,
+	e *transactionEvent) *types.TransactionEventResponseJson {
+	slog.Warn("refusing a transaction of a charge station that may not charge",
+		slog.String("chargeStationId", chargeStationId), slog.String("transactionId", e.transactionId),
+		slog.String("eventType", string(e.req.EventType)))
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("transaction_event.charging_not_allowed", true))
+	if response.IdTokenInfo != nil {
+		response.IdTokenInfo = &types.IdTokenInfoType{Status: types.AuthorizationStatusEnumTypeInvalid}
+	}
+	return response
 }
 
 // resentAnswer completes the answer to an event that was applied before: the Ended event
