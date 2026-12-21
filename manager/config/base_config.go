@@ -25,6 +25,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/usage"
 )
 
@@ -202,9 +203,12 @@ var DefaultConfig = BaseConfig{
 		EventRetention:    sessionrules.DefaultEventRetention.String(),
 	},
 	Ocpp201: Ocpp201Config{
-		CostUpdatedInterval: DefaultCostUpdatedInterval.String(),
-		CostUpdatedMinDelta: DefaultCostUpdatedMinDelta,
-		AutoBaseReport:      true,
+		CostUpdatedInterval:      DefaultCostUpdatedInterval.String(),
+		CostUpdatedMinDelta:      DefaultCostUpdatedMinDelta,
+		AutoBaseReport:           true,
+		TotalCostFallbackMessage: tariffdisplay.DefaultTotalCostFallbackMessage,
+		TariffDisplayMessage:     false,
+		TariffDisplayMessageId:   tariffdisplay.DefaultIdleDisplayMessageId,
 	},
 	MessageLog: MessageLogConfig{
 		Enabled:         true,
@@ -321,10 +325,17 @@ var DefaultConfig = BaseConfig{
 	},
 }
 
-// Load reads TOML configuration from a reader.
-func (c *BaseConfig) Load(reader io.Reader) error {
+// Load reads TOML configuration from a reader. A panic of the TOML reader is an error:
+// it panics on an integer, such as 0, given for a float.
+func (c *BaseConfig) Load(reader io.Reader) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the configuration could not be read (%v): a number that is a float, such as "+
+				"ocpp201.cost_updated_min_delta, needs a decimal point, such as 0.0 instead of 0", r)
+		}
+	}()
 	decoder := toml.NewDecoder(reader)
-	err := decoder.Decode(c)
+	err = decoder.Decode(c)
 	if err != nil {
 		return err
 	}

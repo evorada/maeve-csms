@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
@@ -13,6 +14,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
 
@@ -27,6 +30,15 @@ type Ocpp201Config struct {
 	// AutoBaseReport asks a charge station that booted for the FullInventory report of
 	// its device model (GetBaseReport) when the manager has none of it yet.
 	AutoBaseReport bool `mapstructure:"auto_base_report" toml:"auto_base_report"`
+	// TotalCostFallbackMessage is the text that the TariffCostCtrlr of a charge station
+	// shows when it does not get the final cost of a transaction; "" leaves the text that
+	// the station has.
+	TotalCostFallbackMessage string `mapstructure:"total_cost_fallback_message" toml:"total_cost_fallback_message"`
+	// TariffDisplayMessage shows the tariff on a charge station without a TariffCostCtrlr
+	// while it is idle, as the display message TariffDisplayMessageId.
+	TariffDisplayMessage bool `mapstructure:"tariff_display_message" toml:"tariff_display_message"`
+	// TariffDisplayMessageId is the id of that display message.
+	TariffDisplayMessageId int `mapstructure:"tariff_display_message_id" toml:"tariff_display_message_id"`
 }
 
 // DefaultCostUpdatedInterval and DefaultCostUpdatedMinDelta are the defaults of
@@ -42,10 +54,17 @@ type ocpp201Settings struct {
 	costUpdatedInterval time.Duration
 	costUpdatedMinDelta float64
 	autoBaseReport      bool
+	// totalCostFallbackMessage, tariffDisplayMessage and tariffDisplayMessageId are
+	// those of [ocpp201]
+	totalCostFallbackMessage string
+	tariffDisplayMessage     bool
+	tariffDisplayMessageId   int
 }
 
 // parseOcpp201Config checks [ocpp201]: cost_updated_interval is a duration of zero or
-// more and cost_updated_min_delta a number of zero or more.
+// more, cost_updated_min_delta a number of zero or more, total_cost_fallback_message a
+// text of at most tariffdisplay.MaxLength characters and tariff_display_message_id a
+// number above zero.
 func parseOcpp201Config(cfg *Ocpp201Config) (ocpp201Settings, error) {
 	interval, err := parsePositiveDuration("ocpp201.cost_updated_interval", cfg.CostUpdatedInterval, true)
 	if err != nil {
@@ -55,23 +74,61 @@ func parseOcpp201Config(cfg *Ocpp201Config) (ocpp201Settings, error) {
 	if math.IsNaN(delta) || math.IsInf(delta, 0) || delta < 0 {
 		return ocpp201Settings{}, fmt.Errorf("ocpp201.cost_updated_min_delta must be a number of zero or more: %v", delta)
 	}
-	return ocpp201Settings{costUpdatedInterval: interval, costUpdatedMinDelta: delta, autoBaseReport: cfg.AutoBaseReport}, nil
+	if n := utf8.RuneCountInString(cfg.TotalCostFallbackMessage); n > tariffdisplay.MaxLength {
+		return ocpp201Settings{}, fmt.Errorf("ocpp201.total_cost_fallback_message has %d characters, at most %d are allowed", n, tariffdisplay.MaxLength)
+	}
+	if cfg.TariffDisplayMessageId <= 0 {
+		return ocpp201Settings{}, fmt.Errorf("ocpp201.tariff_display_message_id must be a number above zero: %d", cfg.TariffDisplayMessageId)
+	}
+	return ocpp201Settings{
+		costUpdatedInterval:      interval,
+		costUpdatedMinDelta:      delta,
+		autoBaseReport:           cfg.AutoBaseReport,
+		totalCostFallbackMessage: cfg.TotalCostFallbackMessage,
+		tariffDisplayMessage:     cfg.TariffDisplayMessage,
+		tariffDisplayMessageId:   cfg.TariffDisplayMessageId,
+	}, nil
 }
 
 // getCostUpdates creates what sends the cost so far of the OCPP 2.0.1 transactions to
-// their charge stations as CostUpdated commands. It is nil without a command queue
-// (Firestore storage): the stations then get no CostUpdated.
-func getCostUpdates(settings ocpp201Settings, queue *commands.Service) *ocpp201.CostUpdates {
+// their charge stations as CostUpdated commands, to the stations whose device model does
+// not say that they show no costs. It is nil without a command queue (Firestore storage):
+// the stations then get no CostUpdated.
+func getCostUpdates(settings ocpp201Settings, queue *commands.Service, deviceModel store.DeviceModelStore) *ocpp201.CostUpdates {
 	if queue == nil {
 		slog.Warn("no CostUpdated is sent to the OCPP 2.0.1 charge stations: there is no command queue")
 		return nil
 	}
 	return &ocpp201.CostUpdates{
-		Commands: queue,
-		Interval: settings.costUpdatedInterval,
-		MinDelta: settings.costUpdatedMinDelta,
-		Clock:    clock.RealClock{},
+		Commands:    queue,
+		Interval:    settings.costUpdatedInterval,
+		MinDelta:    settings.costUpdatedMinDelta,
+		Clock:       clock.RealClock{},
+		DeviceModel: deviceModel,
 	}
+}
+
+// getTariffDisplay creates what gives the drivers at the OCPP 2.0.1 charge stations the
+// texts of their tariffs and costs, and configures the TariffCostCtrlr of the stations.
+// Without a command queue (Firestore storage) the texts are given and no station is
+// configured.
+func getTariffDisplay(settings ocpp201Settings, selector *tariffs.Selector, engine store.Engine, orgs tenancy.StationOrgResolver,
+	queue *commands.Service) *tariffdisplay.Service {
+	service := &tariffdisplay.Service{
+		Store:                    engine,
+		Selector:                 selector,
+		Orgs:                     orgs,
+		Clock:                    clock.RealClock{},
+		TotalCostFallbackMessage: settings.totalCostFallbackMessage,
+		IdleDisplay:              settings.tariffDisplayMessage,
+		IdleDisplayMessageId:     settings.tariffDisplayMessageId,
+	}
+	if queue != nil {
+		service.Commands = queue
+	} else {
+		slog.Warn("the TariffCostCtrlr of the OCPP 2.0.1 charge stations is not configured: there is no command queue")
+	}
+	return service
 }
 
 // getBaseReports creates what asks the OCPP 2.0.1 charge stations that boot for the report

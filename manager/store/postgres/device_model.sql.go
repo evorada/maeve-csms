@@ -75,6 +75,38 @@ func (q *Queries) DeleteDeviceModelVariablesNotInReport(ctx context.Context, arg
 	return result.RowsAffected(), nil
 }
 
+const FindCompleteFullInventoryReportRequest = `-- name: FindCompleteFullInventoryReportRequest :one
+SELECT org_id, station_key, request_id, kind, report_base, status, command_id, requested_at, generated_at, last_seq_no,
+       frames, completed_at
+FROM device_model_report_requests
+WHERE station_key = $1
+  AND kind = 'base'
+  AND report_base = 'FullInventory'
+  AND status = 'Complete'
+ORDER BY completed_at DESC NULLS LAST, request_id DESC
+LIMIT 1
+`
+
+func (q *Queries) FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (DeviceModelReportRequest, error) {
+	row := q.db.QueryRow(ctx, FindCompleteFullInventoryReportRequest, stationKey)
+	var i DeviceModelReportRequest
+	err := row.Scan(
+		&i.OrgID,
+		&i.StationKey,
+		&i.RequestID,
+		&i.Kind,
+		&i.ReportBase,
+		&i.Status,
+		&i.CommandID,
+		&i.RequestedAt,
+		&i.GeneratedAt,
+		&i.LastSeqNo,
+		&i.Frames,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
 const FindOpenDeviceModelReportRequest = `-- name: FindOpenDeviceModelReportRequest :one
 SELECT org_id, station_key, request_id, kind, report_base, status, command_id, requested_at, generated_at, last_seq_no,
        frames, completed_at

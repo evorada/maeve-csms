@@ -289,6 +289,10 @@ type DeviceModelStore interface {
 	// station that was requested at since or later and still waits for the charge station
 	// (DeviceModelReportOpen), or nil, nil.
 	FindOpenDeviceModelReportRequest(ctx context.Context, stationKey string, since time.Time) (*DeviceModelReportRequest, error)
+	// FindCompleteFullInventoryReportRequest returns the report request of the charge
+	// station for a FullInventory GetBaseReport that completed last (Complete), or nil,
+	// nil.
+	FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (*DeviceModelReportRequest, error)
 	// DeleteDeviceModelForOrg removes the variables and the report requests of the org,
 	// and returns how many rows it removed.
 	DeleteDeviceModelForOrg(ctx context.Context, orgId string) (int64, error)

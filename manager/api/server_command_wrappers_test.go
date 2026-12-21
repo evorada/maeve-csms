@@ -81,7 +81,7 @@ func (f *commandsFixture) router16() transport.MessageHandler {
 // its observer; it answers the charge stations through the emitter of the fixture.
 func (f *commandsFixture) router201() transport.MessageHandler {
 	return ocpp201.NewRouter(f.calls, f.clock, f.engine, f.scoper.Resolver, nil, nil, nil, nil, time.Minute,
-		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 // answer is the CallResult of the charge station to the command.

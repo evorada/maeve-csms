@@ -211,6 +211,32 @@ func (s *Store) FindOpenDeviceModelReportRequest(_ context.Context, stationKey s
 	return copyDeviceModelReportRequest(newest), nil
 }
 
+func (s *Store) FindCompleteFullInventoryReportRequest(_ context.Context, stationKey string) (*store.DeviceModelReportRequest, error) {
+	s.Lock()
+	defer s.Unlock()
+	var last *store.DeviceModelReportRequest
+	completed := func(r *store.DeviceModelReportRequest) time.Time {
+		if r.CompletedAt == nil {
+			return time.Time{}
+		}
+		return *r.CompletedAt
+	}
+	for _, r := range s.deviceModelRequests[stationKey] {
+		if r.Kind != store.DeviceModelReportBase || r.ReportBase == nil || *r.ReportBase != store.DeviceModelFullInventory ||
+			r.Status != store.DeviceModelReportComplete {
+			continue
+		}
+		if last == nil || completed(r).After(completed(last)) ||
+			(completed(r).Equal(completed(last)) && r.RequestId > last.RequestId) {
+			last = r
+		}
+	}
+	if last == nil {
+		return nil, nil
+	}
+	return copyDeviceModelReportRequest(last), nil
+}
+
 func (s *Store) DeleteDeviceModelForOrg(_ context.Context, orgId string) (int64, error) {
 	orgId, err := canonicalOrgId(orgId)
 	if err != nil {

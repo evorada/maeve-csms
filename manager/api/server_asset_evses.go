@@ -333,6 +333,8 @@ func (s *Server) CreateAssetEvse(w http.ResponseWriter, r *http.Request, locatio
 		return
 	}
 
+	// the tariffs of its connectors apply to the station now
+	s.syncStation(r.Context(), evse.StationKey)
 	w.Header().Set("Location", BasePath+"/evses/"+evse.Id)
 	s.renderEvse(w, r, http.StatusCreated, evse)
 }
@@ -477,11 +479,13 @@ func (s *Server) CreateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 	}
 
 	c := storeAssetConnector(in)
+	var stationKey string
 	err := s.store.RunInTx(r.Context(), func(ctx context.Context) error {
 		evse, err := s.lookupEvse(ctx, p, evseUid.String())
 		if err != nil {
 			return err
 		}
+		stationKey = evse.StationKey
 		if err := s.writable(ctx, evse.OrgId); err != nil {
 			return err
 		}
@@ -508,6 +512,7 @@ func (s *Server) CreateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 		renderAssetError(w, r, "connector", err)
 		return
 	}
+	s.syncStation(r.Context(), stationKey)
 	s.renderConnector(w, r, http.StatusCreated, c)
 }
 
@@ -527,6 +532,8 @@ func (s *Server) UpdateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 	}
 
 	var c *store.AssetConnector
+	// the station whose tariffs the update changed; "" when it changed none
+	var tariffsOf string
 	err := s.store.RunInTx(r.Context(), func(ctx context.Context) error {
 		evse, err := s.lookupEvse(ctx, p, evseUid.String())
 		if err != nil {
@@ -565,13 +572,25 @@ func (s *Server) UpdateAssetConnector(w http.ResponseWriter, r *http.Request, ev
 			}
 			return fmt.Errorf("update connector %s: %w", c.Id, err)
 		}
+		if !sameRef(c.TariffRef, current.TariffRef) || !sameRef(c.AdhocTariffRef, current.AdhocTariffRef) {
+			tariffsOf = evse.StationKey
+		}
 		return s.emitLocationUpdated(ctx, loc, events.LocationChangeUpdated, evse.Id, c.Id, false)
 	})
 	if err != nil {
 		renderAssetError(w, r, "connector", err)
 		return
 	}
+	s.syncStation(r.Context(), tariffsOf)
 	s.renderConnector(w, r, http.StatusOK, c)
+}
+
+// sameRef says whether two optional references name the same thing.
+func sameRef(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // DeleteAssetConnector deletes a connector of the EVSE, unless a transaction is running

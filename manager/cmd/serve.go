@@ -110,6 +110,7 @@ the gateway and send appropriate responses.`,
 			Cdrs:         settings.CdrGenerator,
 			SessionRules: settings.SessionRules,
 			Files:        settings.Files,
+			TariffSync:   settings.TariffDisplay,
 
 			SessionLimitStackLevel: settings.SessionLimitStackLevel,
 		}
@@ -130,6 +131,7 @@ the gateway and send appropriate responses.`,
 			Commands:       settings.Commands,
 			Usage:          settings.Usage,
 			TenantData:     settings.TenantData,
+			TariffSync:     settings.TariffDisplay,
 		}
 		if tenantCAs != nil {
 			apiDeps.TenantCAs = tenantCAs

@@ -32,6 +32,14 @@ type BootNotificationHandler struct {
 	// BaseReports, when set, asks the accepted station for the report of its device
 	// model when the manager has none (configuration [ocpp201] auto_base_report).
 	BaseReports *BaseReports
+	// TariffSync, when set, configures the TariffCostCtrlr of the accepted station.
+	TariffSync TariffSync
+}
+
+// TariffSync configures the TariffCostCtrlr of a charge station with its tariffs, in the
+// background (*tariffdisplay.Service).
+type TariffSync interface {
+	SyncStationInBackground(ctx context.Context, stationKey string)
 }
 
 func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -101,6 +109,9 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 	if b.BaseReports != nil && response.Status == types.RegistrationStatusEnumTypeAccepted {
 		reportCtx := context.WithoutCancel(ctx)
 		go b.BaseReports.RequestIfMissing(reportCtx, chargeStationId)
+	}
+	if b.TariffSync != nil && response.Status == types.RegistrationStatusEnumTypeAccepted {
+		b.TariffSync.SyncStationInBackground(ctx, chargeStationId)
 	}
 
 	return response, nil

@@ -112,6 +112,17 @@ WHERE station_key = sqlc.arg('station_key')
 ORDER BY requested_at DESC, request_id DESC
 LIMIT 1;
 
+-- name: FindCompleteFullInventoryReportRequest :one
+SELECT org_id, station_key, request_id, kind, report_base, status, command_id, requested_at, generated_at, last_seq_no,
+       frames, completed_at
+FROM device_model_report_requests
+WHERE station_key = sqlc.arg('station_key')
+  AND kind = 'base'
+  AND report_base = 'FullInventory'
+  AND status = 'Complete'
+ORDER BY completed_at DESC NULLS LAST, request_id DESC
+LIMIT 1;
+
 -- Both tables in one statement.
 -- name: DeleteDeviceModelForOrg :one
 WITH variables AS (

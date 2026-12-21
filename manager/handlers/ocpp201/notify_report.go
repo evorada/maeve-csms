@@ -39,6 +39,9 @@ type NotifyReportHandler struct {
 	Clock clock.PassiveClock
 	// CommandTracker records the parts on their commands. Nil: no command is told.
 	CommandTracker CommandTracker
+	// TariffSync, when set, configures the TariffCostCtrlr of the station after the last
+	// part of a base report.
+	TariffSync TariffSync
 }
 
 // reportPartSummary is what a part of a report adds to its command and to the device
@@ -150,6 +153,9 @@ func (h NotifyReportHandler) store(ctx context.Context, stationKey string, req *
 	}); err != nil {
 		// the device model is stored: the summary is only for the list of reports
 		slog.Warn("adding the summary of a part of a report", "chargeStationId", stationKey, "requestId", req.RequestId, "err", err)
+	}
+	if complete && reportRequest.Kind == store.DeviceModelReportBase && h.TariffSync != nil {
+		h.TariffSync.SyncStationInBackground(ctx, stationKey)
 	}
 	return nil
 }

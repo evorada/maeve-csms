@@ -37,6 +37,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store/firestore"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
@@ -153,6 +154,10 @@ type Config struct {
 	// CommandTracker follows the commands that the stations accepted to their effect.
 	// It is nil when Commands is.
 	CommandTracker *commands.Tracker
+	// TariffDisplay gives the drivers at the OCPP 2.0.1 charge stations the texts of
+	// their tariffs and costs, and configures the TariffCostCtrlr of the stations when
+	// their tariffs change (not without Commands).
+	TariffDisplay *tariffdisplay.Service
 	// SessionRules applies the session rules of the orgs: at authorization, at a remote
 	// start and to the OCPP 1.6 sessions that run. It is nil when the rules are disabled
 	// and with Firestore storage.
@@ -706,6 +711,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		Tenants:  c.TenantConfig,
 		Fallback: tariffSettings.fallback != nil,
 	}
+	c.TariffDisplay = getTariffDisplay(ocpp201Options, tariffSelector, c.Storage, c.TenantResolver, c.Commands)
 	// a transaction is rated with its tariff: its cost so far while it runs, its final
 	// cost when it ends
 	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
@@ -756,8 +762,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.StatusRecorder,
 			c.Events,
 			c.SessionRules,
-			getCostUpdates(ocpp201Options, c.Commands),
+			getCostUpdates(ocpp201Options, c.Commands, c.Storage),
 			getBaseReports(ocpp201Options, c.Commands, c.Storage, c.TenantResolver),
+			c.TariffDisplay,
 			commandTracker201(c.CommandTracker),
 			nil, // no vendor routes of DataTransfer
 			nil)

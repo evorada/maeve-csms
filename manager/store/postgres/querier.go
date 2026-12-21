@@ -165,6 +165,7 @@ type Querier interface {
 	// those with the EVSE that have not stopped (one without a start time last, then by id).
 	FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error)
 	FindCommandByRequestId(ctx context.Context, arg FindCommandByRequestIdParams) (Command, error)
+	FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (DeviceModelReportRequest, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
 	FindOpenDeviceModelReportRequest(ctx context.Context, arg FindOpenDeviceModelReportRequestParams) (DeviceModelReportRequest, error)

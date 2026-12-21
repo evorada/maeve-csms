@@ -40,6 +40,10 @@ func (s *Store) FindOpenDeviceModelReportRequest(context.Context, string, time.T
 	return nil, fmt.Errorf("FindOpenDeviceModelReportRequest: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) FindCompleteFullInventoryReportRequest(context.Context, string) (*store.DeviceModelReportRequest, error) {
+	return nil, fmt.Errorf("FindCompleteFullInventoryReportRequest: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) DeleteDeviceModelForOrg(context.Context, string) (int64, error) {
 	return 0, fmt.Errorf("DeleteDeviceModelForOrg: %w", store.ErrNotImplemented)
 }

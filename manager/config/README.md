@@ -89,8 +89,11 @@ Configuration is defined in TOML.
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
 | ocpp201       | cost_updated_interval       | string | The shortest time between two `CostUpdated` messages that give an OCPP 2.0.1 charge station the cost so far of one of its transactions, e.g. "60s" (the default). 0 or more; "0s" sends every change. See [the cost of a transaction](#the-cost-of-a-transaction) |
-| ocpp201       | cost_updated_min_delta      | float  | How much the cost so far (with VAT, in the currency of the tariff) must have changed since the last `CostUpdated` of the transaction before another one is sent, e.g. `0.01` (the default). 0 or more. Write zero as `0.0`: the TOML reader of the manager fails on the integer `0` here |
+| ocpp201       | cost_updated_min_delta      | float  | How much the cost so far (with VAT, in the currency of the tariff) must have changed since the last `CostUpdated` of the transaction before another one is sent, e.g. `0.01` (the default). 0 or more. Write zero as `0.0`: the integer `0` is refused with an error at start |
 | ocpp201       | auto_base_report            | bool   | Whether an OCPP 2.0.1 charge station whose device model the manager does not have yet is asked for it, e.g. `true` (the default): after a BootNotification answered `Accepted`, a station without device model variables gets one `GetBaseReport` with `FullInventory` through the command queue, unless a report request of the last hour still waits for it. A failure to queue it is logged and never changes the answer to the boot. Not with Firestore storage or without the command queue |
+| ocpp201       | total_cost_fallback_message | string | The text that the `TariffCostCtrlr` of an OCPP 2.0.1 charge station shows when it does not get the final cost of a transaction (`TotalCostFallbackMessage`), e.g. "Final cost will be shown in your receipt." (the default). At most 512 characters; "" leaves the text that the station has. See [the tariff and the cost on the charge station](#the-tariff-and-the-cost-on-the-charge-station) |
+| ocpp201       | tariff_display_message      | bool   | Whether an OCPP 2.0.1 charge station without a `TariffCostCtrlr` shows the text of its default tariff while it is idle, as a display message, e.g. `false` (the default). Not with Firestore storage or without the command queue |
+| ocpp201       | tariff_display_message_id   | int    | The id of that display message, e.g. `9001` (the default). Above 0 |
 | charging_profiles | session_limit_stack_level | int  | The `stackLevel` of the TxProfile that limits a session that runs (`PUT /cs/{csId}/transaction/{transactionId}/limit`), e.g. `0` (the default). 0 or more. The profile is a TxProfile of the transaction: `chargingProfileId` and `transactionId` are the OCPP transaction id, `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the limit. A charge station refuses a level above its `ChargeProfileMaxStackLevel`. OCPP 1.6 charge stations only |
 | message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
@@ -2365,6 +2368,60 @@ same; there is no `CostUpdated` without a command queue (Firestore).
 [ocpp201]
 cost_updated_interval = "60s"
 cost_updated_min_delta = 0.01
+```
+
+#### The tariff and the cost on the charge station
+
+An OCPP 2.0.1 charge station that can show them (the use cases I01 to I03 of OCPP 2.0.1) gets texts for the
+driver in the answers that it gets, in UTF8 and of 512 characters at most (cut at a word boundary):
+
+| When | Field of the answer | Text |
+|------|---------------------|------|
+| An `Authorize`, and the first `TransactionEvent` of a transaction with a token, that is `Accepted` | `idTokenInfo.personalMessage` and `language1` | The tariff for the token: the tariff of the transaction when it has one, else the tariff that the token gets at the EVSE (EVSE 1, connector 1 for an `Authorize`) |
+| An `Updated` event that sends a `CostUpdated` | `updatedPersonalMessage` | The cost so far with VAT and the energy, "1.65 EUR · 5.50 kWh" |
+| The `Ended` event | `updatedPersonalMessage`, beside `totalCost` | The final cost, "Total 3.30 EUR · 11.00 kWh" |
+
+The text of a tariff is the alternative text (`alt_text`) of its version in the language of the token
+(`language_code`), else its first alternative text, else a summary of its prices with VAT, such as
+"0.363 EUR/kWh · 0.242 EUR/10 min after 15 min idle (Mon,Tue,Wed,Thu,Fri 08:00-20:00)". Amounts have the decimals
+of their currency. A text that cannot be made (the tariff cannot be read, or not in 2 seconds) is logged, and the
+answer goes without it: a token or a transaction is never refused because of it.
+
+What a station shows comes from its device model (the reports that it sends): the tariff texts only where
+`TariffCostCtrlr.Enabled[Tariff]` is `true`, the cost texts and the `CostUpdated` only where `Enabled[Cost]` is
+`true`. A station whose last complete `FullInventory` base report (all its parts stored) had no `TariffCostCtrlr`
+gets none of them; the final cost (`totalCost`) is answered as ever. A station without such a report and without a
+`TariffCostCtrlr` in its device model (or that the manager has no device model of) gets them all. The status of
+the tenant is not looked at.
+
+The manager keeps the `TariffCostCtrlr` of an OCPP 2.0.1 station in line with its tariffs, through the command
+queue (actor `svc:tariff-display`): after its boot is accepted, after the last part of a base report, and after a
+change through the API of the tariff of one of its connectors (`tariff_ref`, `adhoc_tariff_ref`, a new EVSE or
+connector), of the default tariff of a location, a new version of a tariff or a change of the default tariff of
+the tenant (these three configure every OCPP 2.0.1 station of the org). It compares the device model with:
+
+| Variable | Value |
+|----------|-------|
+| `Currency` | The currency of the tariffs of the connectors of the station; when they differ, the currency of the default tariff of the tenant (none: the currency is left as it is) |
+| `TariffFallbackMessage` | The text of the tariff of the station for a driver without a token (EVSE 1, connector 1) |
+| `TotalCostFallbackMessage` | `[ocpp201] total_cost_fallback_message` |
+| `Enabled` (`Tariff`, `Cost`) | `true` where `Available` with the instance is `true` |
+
+and sends one `SetVariables` with the variables that differ (none when all match); a variable that the device
+model does not have, or has as `ReadOnly`, is left out, and a text is cut to the `maxLimit` of its variable. The
+result of the `SetVariables` updates the device model. What fails is logged; the answer to the station or to the
+API never waits for it.
+
+With `[ocpp201] tariff_display_message = true`, a station whose device model has no `TariffCostCtrlr` gets the
+text of its tariff as a display message instead (`SetDisplayMessage` with the id `tariff_display_message_id`,
+priority `NormalCycle`, state `Idle`) at the same moments, unless that message with that text is pending or
+accepted already.
+
+```toml
+[ocpp201]
+total_cost_fallback_message = "Final cost will be shown in your receipt."
+tariff_display_message = false
+tariff_display_message_id = 9001
 ```
 
 The rating never holds up or fails the answer to the charge station, and never stops a transaction: each rating

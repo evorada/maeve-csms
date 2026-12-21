@@ -11,6 +11,7 @@ import (
 
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/slog"
@@ -56,6 +57,10 @@ type CostUpdates struct {
 	MinDelta float64
 	// Clock gives the time; nil is the real clock.
 	Clock clock.PassiveClock
+	// DeviceModel, when set, holds back the CostUpdated of a station whose device model
+	// says that it does not show costs (TariffCostCtrlr.Enabled[Cost] not true, or a
+	// complete FullInventory without TariffCostCtrlr).
+	DeviceModel store.DeviceModelStore
 
 	mu   sync.Mutex
 	sent map[string]costSent
@@ -79,7 +84,9 @@ func (c *CostUpdates) now() time.Time {
 }
 
 // Send queues a CostUpdated with the cost so far of a transaction when one is due, for
-// the org orgId. It returns whether it queued one. Nothing here fails the caller.
+// the org orgId, and when the station shows costs or its device model does not say (see
+// tariffdisplay.Capabilities.ShowsCost). It returns whether it queued one. Nothing here
+// fails the caller.
 func (c *CostUpdates) Send(ctx context.Context, orgId, stationKey, transactionId string, totalCost float64) bool {
 	if c == nil || c.Commands == nil {
 		return false
@@ -87,6 +94,9 @@ func (c *CostUpdates) Send(ctx context.Context, orgId, stationKey, transactionId
 	key := costUpdatesKey(stationKey, transactionId)
 	now := c.now()
 	if !c.due(key, now, totalCost) {
+		return false
+	}
+	if c.DeviceModel != nil && !tariffdisplay.ReadCapabilities(ctx, c.DeviceModel, stationKey).ShowsCost() {
 		return false
 	}
 

@@ -226,6 +226,17 @@ func (s *Store) FindOpenDeviceModelReportRequest(ctx context.Context, stationKey
 	return toStoreDeviceModelReportRequest(&row), nil
 }
 
+func (s *Store) FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (*store.DeviceModelReportRequest, error) {
+	row, err := s.readQueries(ctx).FindCompleteFullInventoryReportRequest(ctx, stationKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find complete full inventory of %s: %w", stationKey, err)
+	}
+	return toStoreDeviceModelReportRequest(&row), nil
+}
+
 func (s *Store) DeleteDeviceModelForOrg(ctx context.Context, orgId string) (int64, error) {
 	org, err := pgUUID(orgId)
 	if err != nil {

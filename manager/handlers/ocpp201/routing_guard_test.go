@@ -33,7 +33,7 @@ func newResultRouter(t *testing.T, engine *inmemory.Store) *handlers.Router {
 	t.Helper()
 	router, ok := ocpp201.NewRouter(&fakeEmitter{}, clock.RealClock{}, engine, &tenancy.Resolver{Stations: engine}, nil,
 		&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{},
-		5*time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).(*handlers.Router)
+		5*time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).(*handlers.Router)
 	require.True(t, ok)
 	return router
 }

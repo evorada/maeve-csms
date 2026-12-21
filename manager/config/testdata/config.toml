@@ -66,6 +66,9 @@ event_retention = "720h"
 cost_updated_interval = "2m"
 cost_updated_min_delta = 0.05
 auto_base_report = false
+total_cost_fallback_message = "Ask for your receipt."
+tariff_display_message = true
+tariff_display_message_id = 42
 
 [message_log]
 enabled = false

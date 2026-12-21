@@ -355,6 +355,39 @@ func TestDeviceModelStore(t *testing.T, newStore func(t *testing.T) store.Engine
 		assert.Error(t, s.PutDeviceModelReportRequest(ctx, &bad))
 	})
 
+	t.Run("the last complete full inventory", func(t *testing.T) {
+		s := newStore(t)
+		full, err := s.FindCompleteFullInventoryReportRequest(ctx, deviceModelStation)
+		require.NoError(t, err)
+		assert.Nil(t, full)
+
+		request := func(station string, id int, base *string, kind, status string, completed time.Duration) *store.DeviceModelReportRequest {
+			r := &store.DeviceModelReportRequest{
+				OrgId: deviceModelOrg, StationKey: station, RequestId: id, Kind: kind, ReportBase: base, Status: status,
+				RequestedAt: deviceModelAt, LastSeqNo: ptr(0), Frames: 1,
+			}
+			if completed > 0 {
+				r.CompletedAt = ptr(deviceModelAt.Add(completed))
+			}
+			return r
+		}
+		fullInventory, configuration := ptr(store.DeviceModelFullInventory), ptr("ConfigurationInventory")
+		last := request(deviceModelStation, 2, fullInventory, store.DeviceModelReportBase, store.DeviceModelReportComplete, 2*time.Minute)
+		for _, r := range []*store.DeviceModelReportRequest{
+			request(deviceModelStation, 1, fullInventory, store.DeviceModelReportBase, store.DeviceModelReportComplete, time.Minute),
+			last,
+			request(deviceModelStation, 3, fullInventory, store.DeviceModelReportBase, store.DeviceModelReportReceiving, 0),
+			request(deviceModelStation, 4, configuration, store.DeviceModelReportBase, store.DeviceModelReportComplete, 3*time.Minute),
+			request(deviceModelStation, 5, nil, store.DeviceModelReportCustom, store.DeviceModelReportComplete, 3*time.Minute),
+			request(deviceModelOtherStation, 6, fullInventory, store.DeviceModelReportBase, store.DeviceModelReportComplete, 3*time.Minute),
+		} {
+			require.NoError(t, s.PutDeviceModelReportRequest(ctx, r))
+		}
+		full, err = s.FindCompleteFullInventoryReportRequest(ctx, deviceModelStation)
+		require.NoError(t, err)
+		assert.Equal(t, last, full)
+	})
+
 	t.Run("the device model of an org is deleted with it", func(t *testing.T) {
 		s := newStore(t)
 		require.NoError(t, s.UpsertDeviceModelVariables(ctx, deviceModelOrg, deviceModelStation, []*store.DeviceModelVariable{

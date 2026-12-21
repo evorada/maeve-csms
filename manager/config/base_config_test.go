@@ -185,9 +185,12 @@ func TestParseConfig(t *testing.T) {
 			EventRetention:    "720h",
 		},
 		Ocpp201: config.Ocpp201Config{
-			CostUpdatedInterval: "2m",
-			CostUpdatedMinDelta: 0.05,
-			AutoBaseReport:      false,
+			CostUpdatedInterval:      "2m",
+			CostUpdatedMinDelta:      0.05,
+			AutoBaseReport:           false,
+			TotalCostFallbackMessage: "Ask for your receipt.",
+			TariffDisplayMessage:     true,
+			TariffDisplayMessageId:   42,
 		},
 		MessageLog: config.MessageLogConfig{
 			Enabled:         false,

@@ -647,7 +647,7 @@ func TestNewRouterAuthorisesTheTokensAndSendsTheCostSoFar(t *testing.T) {
 	newRouter := func(rules *sessionrules.Evaluator) *msghandlers.Router {
 		router, ok := handlers.NewRouter(&fakeEmitter{}, clk, engine, &tenancy.Resolver{Stations: engine, DefaultOrgId: tariffOrgA}, nil,
 			&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{}, 5*time.Minute, schemas.OcppSchemas,
-			nil, nil, nil, nil, nil, domainEvents, rules, costs, nil, nil, nil, nil).(*msghandlers.Router)
+			nil, nil, nil, nil, nil, domainEvents, rules, costs, nil, nil, nil, nil, nil).(*msghandlers.Router)
 		require.True(t, ok)
 		return router
 	}

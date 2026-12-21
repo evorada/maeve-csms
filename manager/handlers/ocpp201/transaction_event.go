@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -106,6 +107,10 @@ type TransactionEventHandler struct {
 	// CommandTracker follows the remote starts and stops of the transactions. Nil: they
 	// are not followed.
 	CommandTracker CommandTracker
+	// TariffDisplay gives the answers the texts for the driver: the tariff for the token
+	// of the first event with one, the cost so far with the Updated event that sends a
+	// CostUpdated, and the final cost with the Ended event. Nil: no texts.
+	TariffDisplay *tariffdisplay.Service
 }
 
 // SessionEnergyChecker checks a transaction that runs against the energy limits of the
@@ -684,6 +689,9 @@ func (t TransactionEventHandler) afterRecord(ctx context.Context, chargeStationI
 	}
 	if rec.tokenSet {
 		t.recordTokenGroup(ctx, chargeStationId, rec.transaction, e.idToken)
+		if !e.ends() {
+			t.showTariff(ctx, chargeStationId, e, rec.transaction, response)
+		}
 	}
 	if rec.remoteStartId != nil {
 		trackCommand(ctx, t.CommandTracker, chargeStationId, "TransactionEvent", func(tracker CommandTracker) {
@@ -695,7 +703,11 @@ func (t TransactionEventHandler) afterRecord(ctx context.Context, chargeStationI
 	case e.ends():
 		t.CostUpdates.Forget(chargeStationId, e.transactionId)
 		t.analyse(ctx, chargeStationId, e.transactionId)
-		response.TotalCost = t.finalCost(ctx, chargeStationId, e.transactionId)
+		if final := t.finalCost(ctx, chargeStationId, e.transactionId); final != nil {
+			totalCost, _ := final.Breakdown.Total.InclVat.Rat().Float64()
+			response.TotalCost = &totalCost
+			response.UpdatedPersonalMessage = t.TariffDisplay.FinalCost(ctx, chargeStationId, totalCost, final.Currency, final.TotalEnergyWh)
+		}
 		var reason string
 		if rec.stop != nil && rec.stop.StopReason != nil {
 			reason = *rec.stop.StopReason
@@ -706,7 +718,11 @@ func (t TransactionEventHandler) afterRecord(ctx context.Context, chargeStationI
 		t.clearTxProfiles(ctx, chargeStationId, e.transactionId)
 	case e.req.EventType == types.TransactionEventEnumTypeUpdated && !rec.created:
 		t.storeCost(ctx, chargeStationId, e.transactionId, cost)
-		t.sendCost(ctx, chargeStationId, rec.transaction, cost)
+		if t.sendCost(ctx, chargeStationId, rec.transaction, cost) && t.TariffDisplay != nil {
+			totalCost, _ := cost.Breakdown.Total.InclVat.Rat().Float64()
+			text := tariffdisplay.CostText(totalCost, cost.Currency, float64(cost.TotalEnergyWh), false, "")
+			response.UpdatedPersonalMessage = &text
+		}
 		t.checkSessionEnergy(ctx, chargeStationId, rec.transaction, rec.energyWh)
 	}
 }
@@ -821,20 +837,43 @@ func (t TransactionEventHandler) storeCost(ctx context.Context, chargeStationId,
 }
 
 // sendCost sends the cost so far to the station (CostUpdates), for a transaction with a
-// token or a tariff. Nothing here fails the event.
-func (t TransactionEventHandler) sendCost(ctx context.Context, chargeStationId string, transaction *store.Transaction, cost *rating.Result) {
+// token or a tariff. It returns whether a CostUpdated was queued. Nothing here fails the
+// event.
+func (t TransactionEventHandler) sendCost(ctx context.Context, chargeStationId string, transaction *store.Transaction, cost *rating.Result) bool {
 	if cost == nil || t.CostUpdates == nil || (transaction.IdToken == "" && transaction.TariffId == nil) {
-		return
+		return false
 	}
 	orgId, err := t.orgOf(ctx, chargeStationId, transaction)
 	if err != nil {
 		slog.Error("failed to find the org of a transaction, the station does not get its cost so far",
 			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transaction.TransactionId), "err", err)
 		trace.SpanFromContext(ctx).RecordError(err)
-		return
+		return false
 	}
 	totalCost, _ := cost.Breakdown.Total.InclVat.Rat().Float64()
-	t.CostUpdates.Send(ctx, orgId, chargeStationId, transaction.TransactionId, totalCost)
+	return t.CostUpdates.Send(ctx, orgId, chargeStationId, transaction.TransactionId, totalCost)
+}
+
+// showTariff gives the answer to the first event of a transaction with an accepted token
+// the text of its tariff: the tariff of the transaction when it has one, else the one
+// for the token at the EVSE of the transaction. Nothing here fails the event.
+func (t TransactionEventHandler) showTariff(ctx context.Context, chargeStationId string, e *transactionEvent,
+	transaction *store.Transaction, response *types.TransactionEventResponseJson) {
+	if t.TariffDisplay == nil || response.IdTokenInfo == nil {
+		return
+	}
+	var pinned *tariffs.Choice
+	if transaction.TariffSource != nil {
+		pinned = &tariffs.Choice{Source: tariffs.Source(*transaction.TariffSource)}
+		if transaction.TariffId != nil && transaction.TariffVersion != nil {
+			pinned.TariffId, pinned.Version = *transaction.TariffId, *transaction.TariffVersion
+		}
+	}
+	evseId := transaction.EvseId
+	if e.req.Evse != nil {
+		evseId = &e.req.Evse.Id
+	}
+	t.TariffDisplay.ForAuthorization(ctx, chargeStationId, evseId, e.idToken, pinned, response.IdTokenInfo)
 }
 
 // errNoOrgResolver says that the org of a transaction without one cannot be found.
@@ -853,10 +892,9 @@ func (t TransactionEventHandler) orgOf(ctx context.Context, chargeStationId stri
 }
 
 // finalCost works out the cost of the transaction that has just ended, stores it with the
-// transaction, and returns the total with VAT for the answer; nil for a transaction
-// without a price, and when the cost cannot be worked out in time. Nothing here fails the
-// event.
-func (t TransactionEventHandler) finalCost(ctx context.Context, chargeStationId, transactionId string) *float64 {
+// transaction, and returns it for the answer; nil for a transaction without a price, and
+// when the cost cannot be worked out in time. Nothing here fails the event.
+func (t TransactionEventHandler) finalCost(ctx context.Context, chargeStationId, transactionId string) *rating.Result {
 	if t.Sessions == nil {
 		return nil
 	}
@@ -867,11 +905,7 @@ func (t TransactionEventHandler) finalCost(ctx context.Context, chargeStationId,
 		trace.SpanFromContext(ctx).RecordError(err)
 		return nil
 	}
-	if result == nil {
-		return nil
-	}
-	totalCost, _ := result.Breakdown.Total.InclVat.Rat().Float64()
-	return &totalCost
+	return result
 }
 
 // tariffSelection is the tariff that was selected for a transaction before the event was

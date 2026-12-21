@@ -86,7 +86,52 @@ func TestConfigureOcpp201(t *testing.T) {
 		assert.Zero(t, handler.CostUpdates.MinDelta)
 	})
 
+	t.Run("the tariff display by default", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, ""))
+		require.NoError(t, err)
+		display := settings.TariffDisplay
+		require.NotNil(t, display)
+		assert.Equal(t, "Final cost will be shown in your receipt.", display.TotalCostFallbackMessage)
+		assert.False(t, display.IdleDisplay)
+		assert.Equal(t, 9001, display.IdleDisplayMessageId)
+		assert.Same(t, settings.Commands, display.Commands)
+
+		// the handlers give the texts, the boot and the base report configure the station
+		router := routerOf(t, settings.Ocpp201Handler)
+		authorize, ok := router.CallRoutes["Authorize"].Handler.(ocpp201.AuthorizeHandler)
+		require.True(t, ok)
+		assert.Same(t, display, authorize.TariffDisplay)
+		assert.Same(t, display, transactionEventsOf(t, settings).TariffDisplay)
+		assert.Same(t, display, bootOf(t, settings).TariffSync)
+		reports, ok := router.CallRoutes["NotifyReport"].Handler.(ocpp201.NotifyReportHandler)
+		require.True(t, ok)
+		assert.Same(t, display, reports.TariffSync)
+		// the CostUpdated goes only to a station that shows the cost
+		assert.Equal(t, settings.Storage, transactionEventsOf(t, settings).CostUpdates.DeviceModel)
+	})
+
+	t.Run("total_cost_fallback_message, tariff_display_message and tariff_display_message_id", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t,
+			"[ocpp201]\ntotal_cost_fallback_message = \"Ask for your receipt.\"\ntariff_display_message = true\ntariff_display_message_id = 42\n"))
+		require.NoError(t, err)
+		assert.Equal(t, "Ask for your receipt.", settings.TariffDisplay.TotalCostFallbackMessage)
+		assert.True(t, settings.TariffDisplay.IdleDisplay)
+		assert.Equal(t, 42, settings.TariffDisplay.IdleDisplayMessageId)
+	})
+
+	t.Run("an integer for cost_updated_min_delta is an error", func(t *testing.T) {
+		cfg := newTestConfig(t)
+		err := cfg.Load(strings.NewReader("[ocpp201]\ncost_updated_min_delta = 0\n"))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "the configuration could not be read")
+		assert.ErrorContains(t, err, "0.0")
+	})
+
 	for name, tc := range map[string]struct{ toml, err string }{
+		"a display message id of zero":  {"tariff_display_message_id = 0", "ocpp201.tariff_display_message_id must be a number above zero: 0"},
+		"a negative display message id": {"tariff_display_message_id = -1", "ocpp201.tariff_display_message_id must be a number above zero: -1"},
+		"a fallback message that is too long": {"total_cost_fallback_message = \"" + strings.Repeat("x", 513) + "\"",
+			"ocpp201.total_cost_fallback_message has 513 characters, at most 512 are allowed"},
 		"an interval that cannot be read": {"cost_updated_interval = \"a minute\"", "failed to parse ocpp201.cost_updated_interval"},
 		"a negative interval":             {"cost_updated_interval = \"-1m\"", "ocpp201.cost_updated_interval must be positive: -1m"},
 		"a negative smallest change":      {"cost_updated_min_delta = -0.01", "ocpp201.cost_updated_min_delta must be a number of zero or more: -0.01"},

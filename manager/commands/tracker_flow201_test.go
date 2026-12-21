@@ -28,7 +28,7 @@ import (
 // the stations, the tracker the transactions.
 func (f *fixture) router201(resolver *tenancy.Resolver) transport.MessageHandler {
 	return handlers201.NewRouter(f.emitter, f.clock, f.store, resolver, nil, nil, nil, nil, time.Minute,
-		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, f.tracker, nil, nil)
+		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, f.tracker, nil, nil)
 }
 
 // call201 has the router handle a call of the OCPP 2.0.1 station and returns the payload
@@ -386,7 +386,7 @@ func TestTheDeviceModelIsReportedThroughTheRouterOfOcpp201(t *testing.T) {
 			}
 			baseReports := &handlers201.BaseReports{Store: f.store, Commands: f.service, Orgs: resolver, Clock: f.clock}
 			router := handlers201.NewRouter(f.emitter, f.clock, f.store, resolver, nil, nil, nil, nil, time.Minute,
-				schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, baseReports, f.tracker, nil, nil)
+				schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, baseReports, nil, f.tracker, nil, nil)
 			call := func(action, messageId, payload string) {
 				answers[suspended] = append(answers[suspended], string(call201(t, f, router, action, messageId, payload)))
 			}

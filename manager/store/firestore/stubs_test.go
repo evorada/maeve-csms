@@ -614,6 +614,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.FindOpenDeviceModelReportRequest(ctx, "cs001", time.Now())
 			return err
 		},
+		"FindCompleteFullInventoryReportRequest": func() error {
+			_, err := s.FindCompleteFullInventoryReportRequest(ctx, "cs001")
+			return err
+		},
 		"DeleteDeviceModelForOrg": func() error {
 			_, err := s.DeleteDeviceModelForOrg(ctx, "org001")
 			return err

@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -33,7 +34,9 @@ import (
 // emits the session events of the transactions. sessionRules (may be nil) applies the
 // session rules to the tokens that the stations present and to the energy of the
 // transactions that run. costUpdates (may be nil) sends the cost so far of the
-// transactions to their stations. commandTracker (may be nil) follows the remote starts
+// transactions to their stations. tariffDisplay (may be nil) gives the drivers the texts
+// of the tariffs and the costs, and configures the TariffCostCtrlr of the stations after
+// a boot and a base report. commandTracker (may be nil) follows the remote starts
 // and stops of the transactions, the transfers of files that the stations report on
 // (firmware updates and publications, log uploads) and the reports that they send in
 // parts (charging profiles, customer information, display messages, ...). dataTransferCallRoutes and dataTransferResultRoutes
@@ -59,6 +62,7 @@ func NewRouter(emitter transport.Emitter,
 	sessionRules *sessionrules.Evaluator,
 	costUpdates *CostUpdates,
 	baseReports *BaseReports,
+	tariffDisplay *tariffdisplay.Service,
 	commandTracker CommandTracker,
 	dataTransferCallRoutes map[string]map[string]handlers.CallRoute,
 	dataTransferResultRoutes map[string]map[string]handlers.CallResultRoute) transport.MessageHandler {
@@ -74,6 +78,10 @@ func NewRouter(emitter transport.Emitter,
 	var energyChecker SessionEnergyChecker
 	if sessionRules != nil {
 		ruleChecker, energyChecker = sessionRules, sessionRules
+	}
+	var tariffSync TariffSync
+	if tariffDisplay != nil {
+		tariffSync = tariffDisplay
 	}
 	// the tokens of Authorize and of the transactions are authorised alike: an unknown
 	// token is accepted where the station accepts any token, and the session rules apply
@@ -101,6 +109,7 @@ func NewRouter(emitter transport.Emitter,
 				Handler: AuthorizeHandler{
 					TokenAuthService:             tokenAuth(),
 					CertificateValidationService: certValidationService,
+					TariffDisplay:                tariffDisplay,
 				},
 			},
 			"BootNotification": {
@@ -114,6 +123,7 @@ func NewRouter(emitter transport.Emitter,
 					RuntimeDetailsStore: engine,
 					StatusStore:         engine,
 					BaseReports:         baseReports,
+					TariffSync:          tariffSync,
 				},
 			},
 			"ClearedChargingLimit": {
@@ -207,6 +217,7 @@ func NewRouter(emitter transport.Emitter,
 					Orgs:           orgResolver,
 					Clock:          clk,
 					CommandTracker: commandTracker,
+					TariffSync:     tariffSync,
 				},
 			},
 			"StatusNotification": {
@@ -307,6 +318,7 @@ func NewRouter(emitter transport.Emitter,
 					CostUpdates:      costUpdates,
 					SessionRules:     energyChecker,
 					CommandTracker:   commandTracker,
+					TariffDisplay:    tariffDisplay,
 				},
 			},
 		},
