@@ -25,6 +25,11 @@ const (
 	// station reports on the transfer; the states after it are the statuses that the
 	// station reports (FirmwareStatusNotification and the like), as OCPP names them.
 	ProgressQueued ProgressState = "queued"
+	// ProgressReceiving is the state of a command whose station reports what it asked for
+	// in parts (an OCPP 2.0.1 GetChargingProfiles or CustomerInformation) while more
+	// parts are to come; ProgressComplete once the last part came.
+	ProgressReceiving ProgressState = "receiving"
+	ProgressComplete  ProgressState = "complete"
 )
 
 // Progress is what the station did after it accepted a command, as stored in the

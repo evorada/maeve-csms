@@ -583,7 +583,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			if o.is(p.OrgId) {
 				add(tenantDataRow{"id": p.ChargingProfileId, "org_id": p.OrgId, "charge_station_id": p.ChargeStationId,
 					"connector_id": p.ConnectorId, "charging_profile_id": p.ChargingProfileId,
-					"transaction_id": p.TransactionId, "stack_level": p.StackLevel,
+					"transaction_id": p.TransactionId, "ocpp201_transaction_id": p.Ocpp201TransactionId, "stack_level": p.StackLevel,
 					"charging_profile_purpose": p.ChargingProfilePurpose, "charging_profile_kind": p.ChargingProfileKind,
 					"recurrency_kind": p.RecurrencyKind, "valid_from": p.ValidFrom, "valid_to": p.ValidTo})
 			}

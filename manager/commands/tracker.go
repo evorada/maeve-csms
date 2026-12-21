@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"golang.org/x/exp/slog"
@@ -435,7 +436,9 @@ func (t *Tracker) setProgress(ctx context.Context, id string, progress Progress,
 }
 
 // progressEvent is the command.progress event of a command whose progress has just
-// changed. Like command.completed, its actor is whoever created the command.
+// changed. Like command.completed, its actor is whoever created the command. The data of
+// the reports on a customer is masked in it: events are kept outside the manager, where
+// the purge of a tenant does not reach them.
 func progressEvent(cmd *store.Command) events.Event {
 	var actor string
 	if cmd.Actor != nil {
@@ -456,7 +459,7 @@ func progressEvent(cmd *store.Command) events.Event {
 			StationKey: cmd.StationKey,
 			Action:     cmd.Action,
 			Status:     string(cmd.Status),
-			Progress:   cmd.Progress,
+			Progress:   privacy.MaskReportedCustomerInformation(cmd.Progress),
 			ProgressAt: progressAt,
 		},
 	}

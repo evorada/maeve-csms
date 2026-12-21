@@ -34,8 +34,9 @@ import (
 // session rules to the tokens that the stations present and to the energy of the
 // transactions that run. costUpdates (may be nil) sends the cost so far of the
 // transactions to their stations. commandTracker (may be nil) follows the remote starts
-// and stops of the transactions and the transfers of files that the stations report on
-// (firmware updates and publications, log uploads). dataTransferCallRoutes and dataTransferResultRoutes
+// and stops of the transactions, the transfers of files that the stations report on
+// (firmware updates and publications, log uploads) and the reports that they send in
+// parts (charging profiles, customer information). dataTransferCallRoutes and dataTransferResultRoutes
 // (may be nil) are the routes of the DataTransfer messages and results by vendor id and
 // message id: a station's DataTransfer of a vendor without a route is answered
 // UnknownVendorId, the result of one is left alone.
@@ -142,7 +143,8 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/ReportChargingProfilesRequest.json",
 				ResponseSchema: "ocpp201/ReportChargingProfilesResponse.json",
 				Handler: ReportChargingProfilesHandler{
-					Store: engine,
+					Store:          engine,
+					CommandTracker: commandTracker,
 				},
 			},
 			"FirmwareStatusNotification": {
@@ -250,7 +252,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/NotifyCustomerInformationRequest.json",
 				ResponseSchema: "ocpp201/NotifyCustomerInformationResponse.json",
 				Handler: NotifyCustomerInformationHandler{
-					Store: engine,
+					CommandTracker: commandTracker,
 				},
 			},
 			"NotifyMonitoringReport": {
@@ -306,6 +308,13 @@ func NewRouter(emitter transport.Emitter,
 				Handler: CostUpdatedResultHandler{
 					Store: engine,
 				},
+			},
+			"CustomerInformation": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.CustomerInformationRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.CustomerInformationResponseJson) },
+				RequestSchema:  "ocpp201/CustomerInformationRequest.json",
+				ResponseSchema: "ocpp201/CustomerInformationResponse.json",
+				Handler:        CustomerInformationResultHandler{},
 			},
 			"CertificateSigned": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.CertificateSignedRequestJson) },
@@ -597,6 +606,7 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp201.ClearDisplayMessageRequestJson{}):        "ClearDisplayMessage",
 			reflect.TypeOf(&ocpp201.ClearVariableMonitoringRequestJson{}):    "ClearVariableMonitoring",
 			reflect.TypeOf(&ocpp201.CostUpdatedRequestJson{}):                "CostUpdated",
+			reflect.TypeOf(&ocpp201.CustomerInformationRequestJson{}):        "CustomerInformation",
 			reflect.TypeOf(&ocpp201.DataTransferRequestJson{}):               "DataTransfer",
 			reflect.TypeOf(&ocpp201.DeleteCertificateRequestJson{}):          "DeleteCertificate",
 			reflect.TypeOf(&ocpp201.GetBaseReportRequestJson{}):              "GetBaseReport",

@@ -30,9 +30,7 @@ type requestIdField struct {
 	fill bool
 }
 
-// requestIdFields are the OCPP 2.0.1 actions whose payload has a request id. The actions
-// that are not in the catalogue yet are here already: their commands get their request
-// ids once they are.
+// requestIdFields are the OCPP 2.0.1 actions whose payload has a request id.
 var requestIdFields = map[string]requestIdField{
 	"CustomerInformation":     {"requestId", true},
 	"GetBaseReport":           {"requestId", true},

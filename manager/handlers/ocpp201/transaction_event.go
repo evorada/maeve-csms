@@ -61,10 +61,11 @@ import (
 // Charging never waits for a tariff and is never refused for want of one: when the
 // selection fails or takes too long, that is logged and the event is answered as ever.
 //
-// When a transaction ends, the Analyzer (when there is one) works out from the meter
-// values how long it charged and how long it was idle, and stores that with the
-// transaction. The answer never depends on it: an analysis that fails or takes too long
-// is logged, and the transaction is left without one.
+// When a transaction ends, its stored TxProfiles are removed (the station discards them),
+// and the Analyzer (when there is one) works out from the meter values how long it
+// charged and how long it was idle, and stores that with the transaction. The answer
+// never depends on either: a removal or an analysis that fails or takes too long is
+// logged, and the transaction is left without an analysis.
 //
 // Sessions (when there is one) works out what the transaction costs with its tariff: the
 // cost so far with an Updated event, not more often than its interval allows, and the
@@ -702,10 +703,37 @@ func (t TransactionEventHandler) afterRecord(ctx context.Context, chargeStationI
 		trackCommand(ctx, t.CommandTracker, chargeStationId, "TransactionEvent", func(tracker CommandTracker) {
 			tracker.OnTransactionEnded(ctx, chargeStationId, e.transactionId, reason)
 		})
+		t.clearTxProfiles(ctx, chargeStationId, e.transactionId)
 	case e.req.EventType == types.TransactionEventEnumTypeUpdated && !rec.created:
 		t.storeCost(ctx, chargeStationId, e.transactionId, cost)
 		t.sendCost(ctx, chargeStationId, rec.transaction, cost)
 		t.checkSessionEnergy(ctx, chargeStationId, rec.transaction, rec.energyWh)
+	}
+}
+
+// clearTxProfiles removes the stored TxProfiles of the transaction that has ended: the
+// station discards them, as OCPP 1.6 stations do at a StopTransaction. What fails is
+// logged and traced; the event is answered as ever.
+func (t TransactionEventHandler) clearTxProfiles(ctx context.Context, chargeStationId, transactionId string) {
+	purpose := store.ChargingProfilePurposeTxProfile
+	profiles, err := t.Store.GetChargingProfiles(ctx, chargeStationId, nil, &purpose, nil)
+	if err != nil {
+		slog.Error("failed to read the TxProfiles of an ended transaction, they are kept",
+			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionId), "err", err)
+		trace.SpanFromContext(ctx).RecordError(err)
+		return
+	}
+	for _, p := range profiles {
+		if p.Ocpp201TransactionId == nil || *p.Ocpp201TransactionId != transactionId {
+			continue
+		}
+		profileId := p.ChargingProfileId
+		if _, err := t.Store.ClearChargingProfile(ctx, chargeStationId, &profileId, nil, nil, nil); err != nil {
+			slog.Error("failed to remove a TxProfile of an ended transaction, it is kept",
+				slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionId),
+				slog.Int("chargingProfileId", profileId), "err", err)
+			trace.SpanFromContext(ctx).RecordError(err)
+		}
 	}
 }
 

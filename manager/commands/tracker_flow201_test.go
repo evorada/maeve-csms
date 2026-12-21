@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,5 +259,104 @@ func TestTransfersAreFollowedThroughTheRouterOfOcpp201(t *testing.T) {
 		})
 	}
 	require.Len(t, answers[false], 7)
+	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
+}
+
+// The ReportChargingProfiles of an accepted GetChargingProfiles and the
+// NotifyCustomerInformation of an accepted CustomerInformation are collected on their
+// commands through the router, to the last part; the reported profiles are stored as
+// ever, and no fragment of a customer becomes a setting of the charge station. A charge
+// station whose tenant is suspended is no different.
+func TestReportsAreCollectedThroughTheRouterOfOcpp201(t *testing.T) {
+	answers := map[bool][]string{}
+	for name, suspended := range map[string]bool{"active tenant": false, "suspended tenant": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			resolver := &tenancy.Resolver{Stations: f.store}
+			if suspended {
+				require.NoError(t, f.store.PutTenant(ctx, &store.Tenant{OrgId: testOrgId, Path: store.OrgPathLabel(testOrgId),
+					Slug: "tenant-a", OrgKey: "k7f2", Hostnames: []string{"a.example"}}))
+				found, err := f.store.SetTenantStatus(ctx, testOrgId, store.TenantStatusSuspended)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.store.SetChargeStationAuth(ctx, testStation201, &store.ChargeStationAuth{OrgId: testOrgId}))
+				resolver = &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: f.store, Stations: f.store}
+				f.service.Registry = f.store
+			}
+			router := f.router201(resolver)
+			accepted := func(action, payload string) (*store.Command, int) {
+				cmd := f.enqueueFor(testStation201, action, payload)
+				require.NotNil(t, cmd.RequestId, "the manager gave %s a request id", action)
+				sent := f.waitStatus(cmd.Id, store.CommandStatusSent)
+				router.Handle(ctx, testStation201, result(sent, `{"status":"Accepted"}`))
+				f.waitStatus(cmd.Id, store.CommandStatusAccepted)
+				return cmd, *cmd.RequestId
+			}
+			notify := func(action string, n int, payload string) {
+				answers[suspended] = append(answers[suspended],
+					string(call201(t, f, router, action, fmt.Sprintf("%s-%d", action, n), payload)))
+			}
+			// parts checks the parts on the command (as the handler read them: a tbc of false
+			// is left out) and returns the state of its progress
+			parts := func(cmd *store.Command, action string, want ...string) string {
+				progress := f.progress(cmd.Id)
+				require.Len(t, progress.Notifications, len(want))
+				for i, n := range progress.Notifications {
+					assert.Equal(t, action, n.Action)
+					assert.JSONEq(t, want[i], string(n.Payload))
+				}
+				return string(progress.State)
+			}
+			profile := func(id int) string {
+				return fmt.Sprintf(`{"id":%d,"stackLevel":0,"chargingProfilePurpose":"TxDefaultProfile","chargingProfileKind":"Absolute",`+
+					`"chargingSchedule":[{"id":1,"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":16}]}]}`, id)
+			}
+
+			profiles, profilesId := accepted("GetChargingProfiles", `{"requestId":0,"chargingProfile":{"chargingProfilePurpose":"TxDefaultProfile"}}`)
+			customer, customerId := accepted("CustomerInformation", `{"requestId":0,"report":true,"clear":false,"customerIdentifier":"customer-1"}`)
+
+			first := fmt.Sprintf(`{"requestId":%d,"chargingLimitSource":"CSO","tbc":true,"evseId":1,"chargingProfile":[%s]}`, profilesId, profile(11))
+			last := fmt.Sprintf(`{"requestId":%d,"chargingLimitSource":"CSO","evseId":2,"chargingProfile":[%s]}`, profilesId, profile(12))
+			notify("ReportChargingProfiles", 1, first)
+			notify("ReportChargingProfiles", 2, last)
+			fragment := fmt.Sprintf(`{"data":"Jane Doe","tbc":true,"seqNo":0,"generatedAt":"2026-11-27T12:00:00Z","requestId":%d}`, customerId)
+			lastFragment := fmt.Sprintf(`{"data":"jane@example.com","tbc":false,"seqNo":1,"generatedAt":"2026-11-27T12:00:01Z","requestId":%d}`, customerId)
+			notify("NotifyCustomerInformation", 1, fragment)
+			notify("NotifyCustomerInformation", 2, `{"data":"lost","seqNo":0,"generatedAt":"2026-11-27T12:00:00Z","requestId":1}`) // no command
+			notify("NotifyCustomerInformation", 3, lastFragment)
+
+			assert.Equal(t, "complete", parts(profiles, "ReportChargingProfiles", first, last))
+			assert.Equal(t, "complete", parts(customer, "NotifyCustomerInformation", fragment,
+				strings.Replace(lastFragment, `"tbc":false,`, "", 1)))
+
+			stored, err := f.store.GetChargingProfiles(ctx, testStation201, nil, nil, nil)
+			require.NoError(t, err)
+			assert.Len(t, stored, 2, "the reported profiles are stored as ever")
+			settings, err := f.store.LookupChargeStationSettings(ctx, testStation201)
+			require.NoError(t, err)
+			if settings != nil {
+				assert.Empty(t, settings.Settings, "no fragment is a setting")
+			}
+
+			var progress []string
+			for _, ev := range f.events.Take(t) {
+				if ev.Type == events.TypeCommandProgress {
+					data := eventstest.Data[events.CommandProgressData](t, ev)
+					var p commands.Progress
+					require.NoError(t, json.Unmarshal(data.Progress, &p))
+					progress = append(progress, fmt.Sprintf("%s %s %d", data.Action, p.State, len(p.Notifications)))
+					assert.NotContains(t, string(data.Progress), "Jane", "the events carry no customer data")
+				}
+			}
+			assert.Equal(t, []string{
+				"GetChargingProfiles receiving 1",
+				"GetChargingProfiles complete 2",
+				"CustomerInformation receiving 1",
+				"CustomerInformation complete 2",
+			}, progress, "one command.progress event per part, in order")
+		})
+	}
+	require.Len(t, answers[false], 5)
 	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
 }

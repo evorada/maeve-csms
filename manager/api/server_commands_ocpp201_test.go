@@ -3,9 +3,11 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,5 +101,67 @@ func TestTheTokensOfACommandAreMaskedWithoutThePermissionToReadThem(t *testing.T
 		require.Len(t, unmasked, 1, path)
 		assert.False(t, unmasked[0].Masked, path)
 		assert.Contains(t, string(unmasked[0].Payload), `"04A2B3C4D5"`, path)
+	}
+}
+
+func TestTheCustomerDataOfACommandIsMaskedWithoutThePermissionToReadIt(t *testing.T) {
+	f := newWrappersFixture(t)
+	queued := f.mustEnqueue(t, stationOfA201, `{"action":"CustomerInformation","payload":{"requestId":55,"report":true,"clear":false,`+
+		`"idToken":{"idToken":"04A2B3C4D5","type":"ISO14443"}}}`)
+	assert.Equal(t, "ocpp2.0.1", string(queued.OcppVersion))
+	require.NotNil(t, queued.RequestId)
+	assert.Equal(t, 55, *queued.RequestId)
+	// the fragments that the charge station reported, as the command tracker keeps them
+	at := time.Date(2026, 2, 16, 18, 20, 0, 0, time.UTC)
+	_, err := f.engine.SetCommandProgress(context.Background(), queued.Id.String(), json.RawMessage(`{"state":"complete","notifications":[`+
+		`{"action":"NotifyCustomerInformation","at":"2026-02-16T18:20:00Z","payload":{"data":"Jane Doe, card 04A2B3C4D5","tbc":true,"seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}},`+
+		`{"action":"NotifyCustomerInformation","at":"2026-02-16T18:20:01Z","payload":{"data":"jane@example.com","seqNo":1,"generatedAt":"2026-02-16T18:20:01Z","requestId":55}}]}`),
+		at, nil)
+	require.NoError(t, err)
+
+	reader := withPerms(commandCaller(), tenancy.PermStationRead)
+	sensitiveReader := withPerms(commandCaller(), tenancy.PermStationRead, tenancy.PermMessageLogReadSensitive)
+	read := func(p *tenancy.Principal, path string) api.Command {
+		t.Helper()
+		rr := f.call(p, http.MethodGet, path, "")
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		if path == "/commands/"+queued.Id.String() {
+			return decodeCommand(t, rr)
+		}
+		var list api.CommandList
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &list), rr.Body.String())
+		require.Len(t, list.Commands, 1)
+		return list.Commands[0]
+	}
+
+	for _, path := range []string{"/commands/" + queued.Id.String(), "/cs/" + stationOfA201 + "/commands"} {
+		masked := read(reader, path)
+		assert.True(t, masked.Masked, path)
+		require.NotNil(t, masked.Progress, path)
+		progress := string(*masked.Progress)
+		assert.NotContains(t, progress, "Jane", path)
+		assert.NotContains(t, progress, "jane@example.com", path)
+		assert.NotContains(t, string(masked.Payload), "04A2B3C4D5", path)
+		var got struct {
+			State         string `json:"state"`
+			Notifications []struct {
+				Action  string         `json:"action"`
+				Payload map[string]any `json:"payload"`
+			} `json:"notifications"`
+		}
+		require.NoError(t, json.Unmarshal(*masked.Progress, &got), progress)
+		assert.Equal(t, "complete", got.State, path)
+		require.Len(t, got.Notifications, 2, path)
+		for i, n := range got.Notifications {
+			assert.Equal(t, "[masked]", n.Payload["data"], path)
+			assert.Equal(t, float64(i), n.Payload["seqNo"], "the rest of the fragment is kept: %s", path)
+			assert.Equal(t, float64(55), n.Payload["requestId"], path)
+		}
+
+		unmasked := read(sensitiveReader, path)
+		assert.False(t, unmasked.Masked, path)
+		require.NotNil(t, unmasked.Progress, path)
+		assert.Contains(t, string(*unmasked.Progress), "Jane Doe, card 04A2B3C4D5", path)
+		assert.Contains(t, string(*unmasked.Progress), "jane@example.com", path)
 	}
 }

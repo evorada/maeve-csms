@@ -9,8 +9,10 @@ import (
 
 	"github.com/go-chi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // defaultCompositeScheduleWaitSeconds is how long GetCompositeSchedule waits for the
@@ -18,9 +20,11 @@ import (
 const defaultCompositeScheduleWaitSeconds = 10
 
 // SetChargingProfile sets a charging profile on a connector of the charge station. For
-// an OCPP 1.6 charge station it queues a SetChargingProfile command with the profile and
-// answers it: the result handler of SetChargingProfile stores the profile when the
-// charge station accepts it. Other charge stations get the profile in the store at once.
+// an OCPP 1.6 or 2.0.1 charge station it queues a SetChargingProfile command with the
+// profile and answers it: the result handler of SetChargingProfile stores the profile
+// when the charge station accepts it. An OCPP 2.0.1 charge station gets the profile on
+// the EVSE that the connector of the request names (setChargingProfile201Of). Other
+// charge stations get the profile in the store at once.
 func (s *Server) SetChargingProfile(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(SetChargingProfileRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -29,7 +33,12 @@ func (s *Server) SetChargingProfile(w http.ResponseWriter, r *http.Request, csId
 	}
 
 	profile := chargingProfileOf(csId, req)
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "SetChargingProfile", setChargingProfileOf(profile)) {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+		if version == transport.OcppVersion201 {
+			return "SetChargingProfile", setChargingProfile201Of(profile), nil
+		}
+		return "SetChargingProfile", setChargingProfileOf(profile), nil
+	}) {
 		return
 	}
 
@@ -185,10 +194,11 @@ func (s *Server) GetChargingProfiles(w http.ResponseWriter, r *http.Request, csI
 }
 
 // ClearChargingProfile clears a charging profile of the charge station. For an OCPP 1.6
-// charge station it queues a ClearChargingProfile command for the profile id and the
-// other criteria of the request and answers it: the result handler of
+// or 2.0.1 charge station it queues a ClearChargingProfile command for the profile id
+// and the other criteria of the request and answers it: the result handler of
 // ClearChargingProfile clears the matching profiles from the store when the charge
-// station accepts. Other charge stations get them cleared from the store at once.
+// station accepts. For OCPP 2.0.1 the connector of the request is the EVSE of the
+// criteria. Other charge stations get them cleared from the store at once.
 func (s *Server) ClearChargingProfile(w http.ResponseWriter, r *http.Request, csId string, profileId int, params ClearChargingProfileParams) {
 	// Build filters for clearing
 	var connectorId *int
@@ -209,12 +219,17 @@ func (s *Server) ClearChargingProfile(w http.ResponseWriter, r *http.Request, cs
 		stackLevel = &sl
 	}
 
-	payload := &ocpp16.ClearChargingProfileJson{Id: &pid, ConnectorId: connectorId, StackLevel: stackLevel}
-	if params.ChargingProfilePurpose != nil {
-		p := ocpp16.ClearChargingProfileJsonChargingProfilePurpose(*params.ChargingProfilePurpose)
-		payload.ChargingProfilePurpose = &p
-	}
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "ClearChargingProfile", payload) {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+		if version == transport.OcppVersion201 {
+			return "ClearChargingProfile", clearChargingProfile201Of(pid, connectorId, purpose, stackLevel), nil
+		}
+		payload := &ocpp16.ClearChargingProfileJson{Id: &pid, ConnectorId: connectorId, StackLevel: stackLevel}
+		if purpose != nil {
+			p := ocpp16.ClearChargingProfileJsonChargingProfilePurpose(*purpose)
+			payload.ChargingProfilePurpose = &p
+		}
+		return "ClearChargingProfile", payload, nil
+	}) {
 		return
 	}
 
@@ -233,19 +248,36 @@ func (s *Server) ClearChargingProfile(w http.ResponseWriter, r *http.Request, cs
 // charge station (commandWait, 10 seconds by default). The schedule that the charge
 // station reported is answered (200); a command that ended otherwise is 409, and one
 // that has no final status yet, or without a wait, is answered as it is (202). Only an
-// OCPP 1.6 charge station whose commands go through the queue is asked.
+// OCPP 1.6 or 2.0.1 charge station whose commands go through the queue is asked; for
+// OCPP 2.0.1 the connector of the request is the EVSE (compositeSchedule201Of).
 func (s *Server) GetCompositeSchedule(w http.ResponseWriter, r *http.Request, csId string, params GetCompositeScheduleParams) {
 	wait, ok := commandWait(w, r, params.WaitSeconds, defaultCompositeScheduleWaitSeconds)
-	if !ok || !s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station is asked for its composite schedule") {
+	if !ok {
 		return
 	}
-	payload := &ocpp16.GetCompositeScheduleJson{ConnectorId: params.ConnectorId, Duration: 3600}
-	if params.Duration != nil {
-		payload.Duration = *params.Duration
+	version, ok := s.versionQueue(w, r, csId, "only an OCPP 1.6 or 2.0.1 charge station that booted is asked for its composite schedule")
+	if !ok {
+		return
 	}
-	if params.ChargingRateUnit != nil {
-		unit := ocpp16.GetCompositeScheduleJsonChargingRateUnit(*params.ChargingRateUnit)
-		payload.ChargingRateUnit = &unit
+	duration := 3600
+	if params.Duration != nil {
+		duration = *params.Duration
+	}
+	var payload any
+	if version == transport.OcppVersion201 {
+		request := &ocpp201.GetCompositeScheduleRequestJson{EvseId: params.ConnectorId, Duration: duration}
+		if params.ChargingRateUnit != nil {
+			unit := ocpp201.ChargingRateUnitEnumType(*params.ChargingRateUnit)
+			request.ChargingRateUnit = &unit
+		}
+		payload = request
+	} else {
+		request := &ocpp16.GetCompositeScheduleJson{ConnectorId: params.ConnectorId, Duration: duration}
+		if params.ChargingRateUnit != nil {
+			unit := ocpp16.GetCompositeScheduleJsonChargingRateUnit(*params.ChargingRateUnit)
+			request.ChargingRateUnit = &unit
+		}
+		payload = request
 	}
 	cmd := s.enqueueWithPermission(w, r, csId, tenancy.PermStationRead, "GetCompositeSchedule", payload)
 	if cmd == nil {
@@ -260,14 +292,20 @@ func (s *Server) GetCompositeSchedule(w http.ResponseWriter, r *http.Request, cs
 		s.renderQueued(w, r, http.StatusAccepted, cmd)
 	case cmd.Status == store.CommandStatusAccepted:
 		// what the charge station did not report is left out; the connector is the one asked for
-		schedule := CompositeSchedule{ConnectorId: int32(params.ConnectorId)}
-		if err := json.Unmarshal(cmd.Result, &schedule); err != nil {
+		schedule := &CompositeSchedule{ConnectorId: int32(params.ConnectorId)}
+		var err error
+		if version == transport.OcppVersion201 {
+			schedule, err = compositeSchedule201Of(cmd.Result, schedule)
+		} else {
+			err = json.Unmarshal(cmd.Result, schedule)
+		}
+		if err != nil {
 			renderInternalError(w, r, "reading the composite schedule that a charge station reported",
 				fmt.Errorf("command %s: %w", cmd.Id, err))
 			return
 		}
 		render.Status(r, http.StatusOK)
-		render.JSON(w, r, &schedule)
+		render.JSON(w, r, schedule)
 	default:
 		setCommandLocation(w, cmd)
 		_ = render.Render(w, r, ErrConflict(fmt.Sprintf("%s: command %s is %s", errorCommandNotAccepted, cmd.Id, cmd.Status)))
@@ -284,6 +322,7 @@ func convertStoreProfileToAPI(profile *store.ChargingProfile) ChargingProfileWit
 		ChargingProfileKind:    ChargingProfileWithConnectorChargingProfileKind(profile.ChargingProfileKind),
 		ChargingSchedule:       convertStoreScheduleToAPI(&profile.ChargingSchedule),
 		ConnectorId:            int32(profile.ConnectorId),
+		Ocpp201TransactionId:   profile.Ocpp201TransactionId,
 	}
 
 	if profile.TransactionId != nil {

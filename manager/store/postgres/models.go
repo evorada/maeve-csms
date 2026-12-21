@@ -295,6 +295,7 @@ type ChargingProfile struct {
 	CreatedAt               pgtype.Timestamp `db:"created_at" json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `db:"updated_at" json:"updated_at"`
 	OrgID                   pgtype.UUID      `db:"org_id" json:"org_id"`
+	Ocpp201TransactionID    pgtype.Text      `db:"ocpp201_transaction_id" json:"ocpp201_transaction_id"`
 }
 
 type Command struct {

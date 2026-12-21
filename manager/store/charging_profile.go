@@ -57,12 +57,17 @@ type ChargingSchedule struct {
 	MinChargingRate        *float64                 `json:"minChargingRate,omitempty" firestore:"minChargingRate,omitempty"`
 }
 
-// ChargingProfile represents an OCPP 1.6 charging profile.
+// ChargingProfile represents a charging profile in the form of OCPP 1.6. The profile of an
+// OCPP 2.0.1 charge station has its EVSE as ConnectorId and its transaction in
+// Ocpp201TransactionId.
 type ChargingProfile struct {
-	ChargeStationId        string                 `json:"chargeStationId" firestore:"chargeStationId"`
-	ConnectorId            int                    `json:"connectorId" firestore:"connectorId"`
-	ChargingProfileId      int                    `json:"chargingProfileId" firestore:"chargingProfileId"`
+	ChargeStationId   string `json:"chargeStationId" firestore:"chargeStationId"`
+	ConnectorId       int    `json:"connectorId" firestore:"connectorId"`
+	ChargingProfileId int    `json:"chargingProfileId" firestore:"chargingProfileId"`
+	// TransactionId is the transaction of a TxProfile of OCPP 1.6, Ocpp201TransactionId
+	// the one of OCPP 2.0.1, whose transaction ids are strings.
 	TransactionId          *int                   `json:"transactionId,omitempty" firestore:"transactionId,omitempty"`
+	Ocpp201TransactionId   *string                `json:"ocpp201TransactionId,omitempty" firestore:"ocpp201TransactionId,omitempty"`
 	StackLevel             int                    `json:"stackLevel" firestore:"stackLevel"`
 	ChargingProfilePurpose ChargingProfilePurpose `json:"chargingProfilePurpose" firestore:"chargingProfilePurpose"`
 	ChargingProfileKind    ChargingProfileKind    `json:"chargingProfileKind" firestore:"chargingProfileKind"`

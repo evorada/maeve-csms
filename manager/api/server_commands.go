@@ -459,7 +459,9 @@ func (s *Server) renderCommand(w http.ResponseWriter, r *http.Request, code int,
 // shown, and neither are the secrets of its payload, even before they are replaced in
 // the stored payload. The identifiers of tokens in its payload, result and progress are
 // masked unless the caller of the request has the permission to read them
-// (tenancy.PermMessageLogReadSensitive), as in the log of the OCPP messages.
+// (tenancy.PermMessageLogReadSensitive), as in the log of the OCPP messages; so is the
+// data of the reports on a customer in its progress (the NotifyCustomerInformation of a
+// CustomerInformation command), which is free text.
 func (s *Server) apiCommand(ctx context.Context, cmd *store.Command) (Command, error) {
 	id, err := uuid.Parse(cmd.Id)
 	if err != nil {
@@ -475,7 +477,7 @@ func (s *Server) apiCommand(ctx context.Context, cmd *store.Command) (Command, e
 	if masked {
 		payload = privacy.MaskTokenFields(payload)
 		result = privacy.MaskTokenFields(result)
-		progress = privacy.MaskTokenFields(progress)
+		progress = privacy.MaskReportedCustomerInformation(privacy.MaskTokenFields(progress))
 	}
 	return Command{
 		Id:               id,

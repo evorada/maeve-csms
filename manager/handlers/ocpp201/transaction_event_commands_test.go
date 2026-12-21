@@ -57,6 +57,13 @@ func (r *recordingTracker) OnTransferNotification(_ context.Context, stationKey,
 	r.told = append(r.told, notification+" "+stationKey+" "+string(payload))
 }
 
+func (r *recordingTracker) OnReportNotification(_ context.Context, stationKey, notification string, payload json.RawMessage) {
+	if r.panics {
+		panic("tracker broke")
+	}
+	r.told = append(r.told, "report "+notification+" "+stationKey+" "+string(payload))
+}
+
 var _ ocpp201.CommandTracker = (*recordingTracker)(nil)
 
 // The session rules get the energy of each Updated event of a transaction that runs, as

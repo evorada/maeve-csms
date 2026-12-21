@@ -6,7 +6,9 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,12 +187,18 @@ func TestSessionLimitOperationsRefuse(t *testing.T) {
 		{name: "amps on a charge station that takes watts only", method: http.MethodPut, csId: stationOfA, transactionId: "42", body: `{"limit":16,"unit":"A"}`,
 			settings: &store.ChargeStationSetting{Value: "Power", Status: store.ChargeStationSettingStatusAccepted},
 			code:     http.StatusUnprocessableEntity, error: "unit_not_supported"},
-		{name: "the limit of an OCPP 2.0.1 charge station", method: http.MethodPut, csId: stationOfA201, transactionId: "42", body: `{"limit":16,"unit":"A"}`,
-			code: http.StatusConflict, error: "station_version_unsupported"},
-		{name: "lifting the limit of an OCPP 2.0.1 charge station", method: http.MethodDelete, csId: stationOfA201, transactionId: "42",
-			code: http.StatusConflict, error: "station_version_unsupported"},
-		{name: "reading the limit of an OCPP 2.0.1 charge station", method: http.MethodGet, csId: stationOfA201, transactionId: "42",
-			code: http.StatusConflict, error: "station_version_unsupported"},
+		{name: "the limit of an unknown transaction of an OCPP 2.0.1 charge station", method: http.MethodPut, csId: stationOfA201,
+			transactionId: "unknown-tx", body: `{"limit":16,"unit":"A"}`, code: http.StatusNotFound},
+		{name: "the limit of an OCPP 2.0.1 transaction that has ended", method: http.MethodPut, csId: stationOfA201,
+			transactionId: limitTransaction201, body: `{"limit":16,"unit":"A"}`, code: http.StatusConflict, error: "transaction_not_active",
+			prepare: func(t *testing.T, f *commandsFixture) {
+				runningTransaction201(t, f.engine, 1)
+				stopped := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+				require.NoError(t, f.engine.UpdateTransactionDetails(ctx, stationOfA201, limitTransaction201, &store.TransactionDetails{StoppedAt: &stopped}))
+			}},
+		{name: "the limit of an OCPP 2.0.1 transaction without EVSE", method: http.MethodPut, csId: stationOfA201,
+			transactionId: limitTransaction201, body: `{"limit":16,"unit":"A"}`, code: http.StatusConflict, error: "transaction_not_active",
+			prepare: func(t *testing.T, f *commandsFixture) { runningTransaction201(t, f.engine, 0) }},
 		{name: "the limit of a charge station that never booted", method: http.MethodPut, csId: stationOfAWithoutBoot, transactionId: "42", body: `{"limit":16,"unit":"A"}`,
 			code: http.StatusConflict, error: "station_version_unsupported"},
 	}
@@ -340,4 +348,103 @@ func TestSessionLimitOfATransactionOfTheNewOwner(t *testing.T) {
 	// the session of A stays with A
 	rr = f.call(callerOfB, http.MethodPut, limitPath(stationOfA, "42"), `{"limit":16,"unit":"A"}`)
 	assert.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+}
+
+// limitTransaction201 is the id that an OCPP 2.0.1 charge station gave the transaction
+// that runs in the session limit tests, and limitProfile201 the id of the TxProfile of
+// its limit: the 32-bit FNV-1a hash of the transaction id without its top bit.
+const (
+	limitTransaction201 = "c6a3e1f0-tx-201"
+	limitProfile201     = "957978723"
+)
+
+// runningTransaction201 stores limitTransaction201 of stationOfA201, running on the EVSE
+// (none for 0).
+func runningTransaction201(t *testing.T, engine store.Engine, evseId int) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, engine.CreateTransaction(ctx, stationOfA201, limitTransaction201, "DEADBEEF", "ISO14443", nil, 0, false))
+	if evseId > 0 {
+		connector := 1
+		require.NoError(t, engine.UpdateTransactionDetails(ctx, stationOfA201, limitTransaction201,
+			&store.TransactionDetails{EvseId: &evseId, ConnectorId: &connector}))
+	}
+}
+
+// The TxProfile of 16 A on 3 phases for limitTransaction201 on EVSE 2.
+const txProfile201Of16A = `{"evseId":2,"chargingProfile":{"id":` + limitProfile201 + `,"transactionId":"` + limitTransaction201 + `",` +
+	`"stackLevel":0,"chargingProfilePurpose":"TxProfile","chargingProfileKind":"Absolute","chargingSchedule":[{"id":` + limitProfile201 + `,` +
+	`"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":16,"numberPhases":3}]}]}}`
+
+func TestSessionLimitOfAnOcpp201Transaction(t *testing.T) {
+	for _, suspended := range []bool{false, true} {
+		t.Run(map[bool]string{false: "active tenant", true: "suspended tenant"}[suspended], func(t *testing.T) {
+			ctx := context.Background()
+			f := newWrappersFixture(t)
+			runningTransaction201(t, f.engine, 2)
+			if suspended {
+				// a limit only lowers the power: a suspended tenant sets and lifts it like any other
+				f.setTenantStatus(t, orgA, store.TenantStatusSuspended)
+			}
+			router := f.router201()
+			path := limitPath(stationOfA201, limitTransaction201)
+			get := func() (int, string) {
+				rr := f.call(commandCaller(), http.MethodGet, path, "")
+				return rr.Code, rr.Body.String()
+			}
+
+			rr := f.call(commandCaller(), http.MethodPut, path, `{"limit":16.04,"unit":"A","numberPhases":3}`)
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			calls := f.sentCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, "SetChargingProfile", calls[0].Action)
+			assert.JSONEq(t, txProfile201Of16A, string(calls[0].RequestPayload))
+			set := f.stored(t, decodeCommand(t, rr).Id.String())
+			assert.Equal(t, "ocpp2.0.1", set.OcppVersion)
+
+			code, body := get()
+			assert.Equal(t, http.StatusNotFound, code, "not before the charge station accepted it: %s", body)
+			router.Handle(ctx, stationOfA201, answer(set, `{"status":"Accepted"}`))
+			code, body = get()
+			require.Equal(t, http.StatusOK, code, body)
+			assert.JSONEq(t, `{"transactionId":"`+limitTransaction201+`","chargingProfileId":`+limitProfile201+
+				`,"limit":16,"unit":"A","numberPhases":3}`, body)
+			rr = f.call(commandCaller(), http.MethodGet, "/cs/"+stationOfA201+"/charging-profile", "")
+			assert.Contains(t, rr.Body.String(), `"ocpp201TransactionId":"`+limitTransaction201+`"`)
+
+			// a new limit has the same profile id: it replaces the one before
+			rr = f.call(commandCaller(), http.MethodPut, path, `{"limit":10,"unit":"A","numberPhases":3}`)
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			assert.JSONEq(t, strings.Replace(txProfile201Of16A, `"limit":16`, `"limit":10`, 1), string(f.sentCalls()[1].RequestPayload))
+			router.Handle(ctx, stationOfA201, answer(f.stored(t, decodeCommand(t, rr).Id.String()), `{"status":"Accepted"}`))
+			code, body = get()
+			require.Equal(t, http.StatusOK, code, body)
+			assert.Contains(t, body, `"limit":10`)
+
+			rr = f.call(commandCaller(), http.MethodDelete, path, "")
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			assert.Equal(t, "ClearChargingProfile", f.sentCalls()[2].Action)
+			assert.JSONEq(t, `{"chargingProfileId":`+limitProfile201+`}`, string(f.sentCalls()[2].RequestPayload))
+			router.Handle(ctx, stationOfA201, answer(f.stored(t, decodeCommand(t, rr).Id.String()), `{"status":"Accepted"}`))
+			code, body = get()
+			assert.Equal(t, http.StatusNotFound, code, "lifted once the charge station accepts the clear: %s", body)
+		})
+	}
+}
+
+func TestSetSessionLimitOfAnOcpp201TransactionSendsTheUnitAsRequested(t *testing.T) {
+	// the device model of an OCPP 2.0.1 charge station is not read: the unit is sent and
+	// the charge station accepts or rejects it
+	f := newWrappersFixture(t)
+	runningTransaction201(t, f.engine, 2)
+	require.NoError(t, f.engine.UpdateChargeStationSettings(context.Background(), stationOfA201, &store.ChargeStationSettings{
+		ChargeStationId: stationOfA201,
+		Settings: map[string]*store.ChargeStationSetting{"ChargingScheduleAllowedChargingRateUnit": {
+			Value: "Current", Status: store.ChargeStationSettingStatusAccepted}},
+	}))
+
+	rr := f.call(commandCaller(), http.MethodPut, limitPath(stationOfA201, limitTransaction201), `{"limit":7400,"unit":"W"}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	require.Len(t, f.sentCalls(), 1)
+	assert.Contains(t, string(f.sentCalls()[0].RequestPayload), `"chargingRateUnit":"W"`)
 }

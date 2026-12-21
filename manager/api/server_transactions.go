@@ -332,10 +332,10 @@ type remoteStartPayload struct {
 // expired. For an OCPP 2.0.1 charge station it queues a RequestStartTransaction command
 // in the same way: the connector of the request is the EVSE, the token is an ISO14443
 // token or, for a token of an app or ad hoc user, a Central one (tokenType201), and the
-// remoteStartId is a new random request id; a charging profile is not mapped for OCPP
-// 2.0.1 yet (409 station_version_unsupported). Other charge stations get a remote start
-// request in the store. A token that a session rule of the org of the charge station
-// refuses is refused first.
+// remoteStartId is a new random request id, and a charging profile is mapped to the
+// OCPP 2.0.1 charging profile (chargingProfile201Of). Other charge stations get a remote
+// start request in the store. A token that a session rule of the org of the charge
+// station refuses is refused first.
 func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(RemoteStartTransactionRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -364,9 +364,6 @@ func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, 
 				ChargingProfile: chargingProfileJSON,
 			}, nil
 		}
-		if chargingProfileJSON != nil {
-			return "", nil, unsupportedRequest("a charging profile of a remote start is not sent to an OCPP 2.0.1 charge station yet")
-		}
 		idToken, err := s.idToken201(r.Context(), req.IdTag)
 		if err != nil {
 			return "", nil, err
@@ -374,6 +371,10 @@ func (s *Server) RemoteStartTransaction(w http.ResponseWriter, r *http.Request, 
 		payload := &ocpp201.RequestStartTransactionRequestJson{IdToken: idToken, RemoteStartId: commands.RandomRequestId()}
 		if req.ConnectorId != nil && *req.ConnectorId > 0 {
 			payload.EvseId = req.ConnectorId
+		}
+		if req.ChargingProfile != nil {
+			profile := chargingProfile201Of(chargingProfileOf(csId, &SetChargingProfileRequest{CsChargingProfiles: *req.ChargingProfile}))
+			payload.ChargingProfile = &profile
 		}
 		return "RequestStartTransaction", payload, nil
 	}) {

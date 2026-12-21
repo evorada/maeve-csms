@@ -242,7 +242,8 @@ const (
 	// TenantDataMaskToken is a column whose value is the identifier of a token.
 	TenantDataMaskToken TenantDataMask = "token"
 	// TenantDataMaskOcpp is a column with an OCPP payload, which can name tokens in the
-	// members that OCPP has for them.
+	// members that OCPP has for them, or with the progress of a command, which can also
+	// hold the reports of a station on a customer (their data is masked whole).
 	TenantDataMaskOcpp TenantDataMask = "ocpp"
 	// TenantDataMaskCdrToken is a column with the token of a CDR as a JSON object, whose
 	// members uid and contract_id identify the token.
@@ -770,7 +771,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 			Columns: plain("id", "org_id", "charge_station_id", "connector_id", "charging_profile_id", "transaction_id",
 				"stack_level", "charging_profile_purpose", "charging_profile_kind", "recurrency_kind", "valid_from",
 				"valid_to", "charging_rate_unit", "duration", "start_schedule", "min_charging_rate",
-				"charging_schedule_periods", "created_at", "updated_at"),
+				"charging_schedule_periods", "created_at", "updated_at", "ocpp201_transaction_id"),
 			OrderBy: []string{"id"}},
 		{Name: "local_auth_list", Table: "local_auth_list_entries", Owner: TenantDataOwnerStation,
 			Columns: masked(plain("charge_station_id", "id_tag", "status", "expiry_date", "parent_id_tag", "created_at",

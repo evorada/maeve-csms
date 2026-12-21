@@ -22,7 +22,7 @@ paths:
         SignedUpdateFirmware, TriggerMessage, UnlockConnector and UpdateFirmware.
 
         The OCPP 2.0.1 actions are CancelReservation, ChangeAvailability, ClearCache,
-        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, DataTransfer,
+        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, CustomerInformation, DataTransfer,
         DeleteCertificate, GetBaseReport, GetChargingProfiles, GetCompositeSchedule,
         GetDisplayMessages, GetInstalledCertificateIds, GetLocalListVersion, GetLog,
         GetMonitoringReport, GetReport, GetTransactionStatus, GetVariables,
@@ -37,10 +37,16 @@ paths:
         `PublishFirmwareStatusNotification`s with the request id of an accepted OCPP 2.0.1
         UpdateFirmware, GetLog or PublishFirmware become its progress: `progress.state` is
         the last status, and `progress.notifications` keeps each message as it came
-        (`action`, `at`, `payload`).
+        (`action`, `at`, `payload`). The `ReportChargingProfiles` of an accepted
+        GetChargingProfiles and the `NotifyCustomerInformation` of an accepted
+        CustomerInformation are kept in `progress.notifications` in the same way:
+        `progress.state` is `receiving` while the charge station says more follows (`tbc`)
+        and `complete` at the last one; what comes after `complete` is not kept.
 
         The identifiers of tokens in the command that is answered are masked unless the
-        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`); without it
+        the `data` of each `NotifyCustomerInformation` in `progress.notifications` (what the
+        charge station keeps on a customer) is `"[masked]"`.
 
         The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
         `GetDiagnostics` or `GetLog`, and of an OCPP 2.0.1 `UpdateFirmware`
@@ -174,8 +180,9 @@ paths:
       summary: List the commands of a charge station
       description: |
         Lists the commands of the charge station, newest first, with the total number of
-        commands that match the filters. The identifiers of tokens are masked unless the
-        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+        commands that match the filters. The identifiers of tokens, and the customer data
+        that a CustomerInformation collected, are masked unless the caller has the
+        permission `cpms.message_log.read_sensitive` (`masked`).
       operationId: listChargeStationCommands
       x-permission: cpms.station.read
       parameters:
@@ -285,7 +292,8 @@ paths:
       summary: Read a command
       description: |
         The identifiers of tokens in the payload, the result and the progress of the
-        command are masked unless the caller has the permission
+        command, and the `data` of each `NotifyCustomerInformation` in
+        `progress.notifications`, are masked unless the caller has the permission
         `cpms.message_log.read_sensitive` (`masked`).
       operationId: getCommand
       x-permission: cpms.station.read

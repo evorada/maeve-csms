@@ -107,7 +107,7 @@ func (q *Queries) DeleteChargingProfilesByStationConnectorPurposeStack(ctx conte
 }
 
 const GetChargingProfilesByStation = `-- name: GetChargingProfilesByStation :many
-SELECT id, charge_station_id, connector_id, charging_profile_id, transaction_id, stack_level, charging_profile_purpose, charging_profile_kind, recurrency_kind, valid_from, valid_to, charging_rate_unit, duration, start_schedule, min_charging_rate, charging_schedule_periods, created_at, updated_at, org_id FROM charging_profiles
+SELECT id, charge_station_id, connector_id, charging_profile_id, transaction_id, stack_level, charging_profile_purpose, charging_profile_kind, recurrency_kind, valid_from, valid_to, charging_rate_unit, duration, start_schedule, min_charging_rate, charging_schedule_periods, created_at, updated_at, org_id, ocpp201_transaction_id FROM charging_profiles
 WHERE charge_station_id = $1
 ORDER BY stack_level ASC, charging_profile_id ASC
 `
@@ -141,6 +141,7 @@ func (q *Queries) GetChargingProfilesByStation(ctx context.Context, chargeStatio
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.OrgID,
+			&i.Ocpp201TransactionID,
 		); err != nil {
 			return nil, err
 		}
@@ -153,7 +154,7 @@ func (q *Queries) GetChargingProfilesByStation(ctx context.Context, chargeStatio
 }
 
 const GetChargingProfilesByStationAndConnector = `-- name: GetChargingProfilesByStationAndConnector :many
-SELECT id, charge_station_id, connector_id, charging_profile_id, transaction_id, stack_level, charging_profile_purpose, charging_profile_kind, recurrency_kind, valid_from, valid_to, charging_rate_unit, duration, start_schedule, min_charging_rate, charging_schedule_periods, created_at, updated_at, org_id FROM charging_profiles
+SELECT id, charge_station_id, connector_id, charging_profile_id, transaction_id, stack_level, charging_profile_purpose, charging_profile_kind, recurrency_kind, valid_from, valid_to, charging_rate_unit, duration, start_schedule, min_charging_rate, charging_schedule_periods, created_at, updated_at, org_id, ocpp201_transaction_id FROM charging_profiles
 WHERE charge_station_id = $1 AND connector_id = $2
 ORDER BY stack_level ASC, charging_profile_id ASC
 `
@@ -192,6 +193,7 @@ func (q *Queries) GetChargingProfilesByStationAndConnector(ctx context.Context, 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.OrgID,
+			&i.Ocpp201TransactionID,
 		); err != nil {
 			return nil, err
 		}
@@ -209,15 +211,17 @@ INSERT INTO charging_profiles (
     charge_station_id, connector_id, charging_profile_id, transaction_id,
     stack_level, charging_profile_purpose, charging_profile_kind, recurrency_kind,
     valid_from, valid_to, charging_rate_unit, duration, start_schedule,
-    min_charging_rate, charging_schedule_periods, updated_at, org_id
+    min_charging_rate, charging_schedule_periods, updated_at, org_id, ocpp201_transaction_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(),
-    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1), '00000000-0000-0000-0000-000000000000'::uuid)
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1), '00000000-0000-0000-0000-000000000000'::uuid),
+    $16
 )
 ON CONFLICT (charge_station_id, charging_profile_id) DO UPDATE SET
     org_id = EXCLUDED.org_id,
     connector_id = EXCLUDED.connector_id,
     transaction_id = EXCLUDED.transaction_id,
+    ocpp201_transaction_id = EXCLUDED.ocpp201_transaction_id,
     stack_level = EXCLUDED.stack_level,
     charging_profile_purpose = EXCLUDED.charging_profile_purpose,
     charging_profile_kind = EXCLUDED.charging_profile_kind,
@@ -248,6 +252,7 @@ type UpsertChargingProfileParams struct {
 	StartSchedule           pgtype.Timestamp `db:"start_schedule" json:"start_schedule"`
 	MinChargingRate         pgtype.Float8    `db:"min_charging_rate" json:"min_charging_rate"`
 	ChargingSchedulePeriods []byte           `db:"charging_schedule_periods" json:"charging_schedule_periods"`
+	Ocpp201TransactionID    pgtype.Text      `db:"ocpp201_transaction_id" json:"ocpp201_transaction_id"`
 }
 
 // The charging profile belongs to the org of its charge station, or to the legacy org
@@ -269,6 +274,7 @@ func (q *Queries) UpsertChargingProfile(ctx context.Context, arg UpsertChargingP
 		arg.StartSchedule,
 		arg.MinChargingRate,
 		arg.ChargingSchedulePeriods,
+		arg.Ocpp201TransactionID,
 	)
 	return err
 }

@@ -168,16 +168,24 @@ paths:
         `charging_profiles.session_limit_stack_level` of the configuration of the manager,
         `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the
         limit (and `numberPhases`, `minChargingRate` when given). The limit and
-        `minChargingRate` are rounded to one decimal, as OCPP 1.6 takes them. A new limit
+        `minChargingRate` are rounded to one decimal, as OCPP takes them. A new limit
         replaces the one before on the charge station (the same `chargingProfileId`).
 
-        The limit is stored, and answered by `GET`, when the charge station accepts it. When
-        the charge station reported its `ChargingScheduleAllowedChargingRateUnit` (in a
-        `GetConfiguration`), a unit that it does not allow is refused (422); when it did not,
-        the unit is sent as requested. Amps and watts are never converted.
+        An OCPP 2.0.1 charge station gets the TxProfile on the EVSE of the transaction:
+        `transactionId` is the id that the charge station gave the transaction (the path
+        names it so), and `chargingProfileId`, which is also the id of the schedule, is the
+        32-bit FNV-1a hash of that id without its top bit.
 
-        Only an OCPP 1.6 charge station whose commands go through the command queue takes a
-        limit. Like the commands, a limit is not refused because the tenant is suspended.
+        The limit is stored, and answered by `GET`, when the charge station accepts it. When
+        an OCPP 1.6 charge station reported its `ChargingScheduleAllowedChargingRateUnit` (in
+        a `GetConfiguration`), a unit that it does not allow is refused (422); when it did
+        not, and for an OCPP 2.0.1 charge station, the unit is sent as requested and the
+        charge station accepts or rejects it (the result of the command). Amps and watts
+        are never converted.
+
+        Only an OCPP 1.6 or 2.0.1 charge station whose commands go through the command queue
+        (one that booted) takes a limit. Like the commands, a limit is not refused because
+        the tenant is suspended.
       operationId: setSessionLimit
       x-permission: cpms.connector.command
       parameters:
@@ -190,7 +198,10 @@ paths:
           maxLength: 80
       - name: transactionId
         in: path
-        description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+        description: |
+          The OCPP transaction id, or the id of the transaction in the manager (the id that
+          the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+          the transaction, which is its id in the manager
         required: true
         schema:
           type: string
@@ -216,7 +227,7 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager, or a body that is not valid
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager, or a body that is not valid
           content:
             application/json:
               schema:
@@ -241,8 +252,8 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '409':
-          description: The transaction has ended or has no connector (error `transaction_not_active`),
-            the charge station is not an OCPP 1.6 charge station whose commands go through
+          description: The transaction has ended or has no connector (OCPP 1.6) or EVSE (OCPP 2.0.1) (error `transaction_not_active`),
+            the charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through
             the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not
             be found when the command was queued (error `station_version_unknown`)
           content:
@@ -265,9 +276,9 @@ paths:
       summary: Get the limit of a session
       description: |
         Answers the limit of the transaction that the charge station accepted through the
-        manager (the stored TxProfile whose `chargingProfileId` and `transactionId` are the
-        OCPP transaction id). A limit that was not accepted (yet), that was lifted, or of a
-        transaction that stopped is 404.
+        manager (the stored TxProfile of the transaction whose `chargingProfileId` is the
+        one of its limit, see `PUT`). A limit that was not accepted (yet), that was lifted,
+        or of a transaction that stopped is 404.
       operationId: getSessionLimit
       x-permission: cpms.session.read
       parameters:
@@ -280,7 +291,10 @@ paths:
           maxLength: 80
       - name: transactionId
         in: path
-        description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+        description: |
+          The OCPP transaction id, or the id of the transaction in the manager (the id that
+          the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+          the transaction, which is its id in the manager
         required: true
         schema:
           type: string
@@ -293,7 +307,7 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/SessionLimit'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
           content:
             application/json:
               schema:
@@ -319,7 +333,7 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '409':
-          description: The charge station is not an OCPP 1.6 charge station whose commands go through
+          description: The charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through
             the command queue (error `station_version_unsupported`)
           content:
             application/json:
@@ -335,7 +349,8 @@ paths:
       summary: Lift the limit of a session
       description: |
         Lifts the limit of a transaction that runs: a `ClearChargingProfile` command of the
-        command queue with the id of the TxProfile (`{"id": <OCPP transaction id>}`). The
+        command queue with the id of the TxProfile (`{"id": <OCPP transaction id>}`; for an
+        OCPP 2.0.1 charge station `{"chargingProfileId": <id of the limit>}`, see `PUT`). The
         stored limit is removed when the charge station accepts.
       operationId: clearSessionLimit
       x-permission: cpms.connector.command
@@ -349,7 +364,10 @@ paths:
           maxLength: 80
       - name: transactionId
         in: path
-        description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+        description: |
+          The OCPP transaction id, or the id of the transaction in the manager (the id that
+          the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+          the transaction, which is its id in the manager
         required: true
         schema:
           type: string
@@ -369,7 +387,7 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
           content:
             application/json:
               schema:
@@ -394,8 +412,8 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '409':
-          description: The transaction has ended or has no connector (error `transaction_not_active`),
-            the charge station is not an OCPP 1.6 charge station whose commands go through
+          description: The transaction has ended or has no connector (OCPP 1.6) or EVSE (OCPP 2.0.1) (error `transaction_not_active`),
+            the charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through
             the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not
             be found when the command was queued (error `station_version_unknown`)
           content:
@@ -423,8 +441,10 @@ paths:
         An OCPP 2.0.1 charge station gets a `RequestStartTransaction`: `connectorId` is
         its EVSE (`evseId`), the token is an `ISO14443` idToken, or a `Central` one for a
         token of an app user or an ad hoc user of the org, and `remoteStartId` is a new
-        random id (the `requestId` of the command). A charging profile is not sent to an
-        OCPP 2.0.1 charge station yet (409 `station_version_unsupported`).
+        random id (the `requestId` of the command). A charging profile is mapped to the
+        `chargingProfile` of OCPP 2.0.1: `ChargePointMaxProfile` is
+        `ChargingStationMaxProfile`, the schedule is the one schedule of the profile (its
+        `id` is `chargingProfileId`), and `transactionId` is sent as its decimal string.
 
         A token that has reached an energy limit of a session rule of the org that owns
         the charge station is refused before anything is queued (409
@@ -496,8 +516,7 @@ paths:
             charge because it is pending or decommissioned (error `station_not_active`),
             a session rule refuses the token because it has reached its energy limit
             for the period (error `session_rule_blocked`, followed by the energy used and
-            the limit), or a charging profile is given for an OCPP 2.0.1 charge station
-            (error `station_version_unsupported`)
+            the limit)
           content:
             application/json:
               schema:

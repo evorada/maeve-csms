@@ -13,8 +13,9 @@ import (
 
 // CommandTracker follows the commands sent to the stations to their effect: it learns
 // about the transactions that the stations report with the remoteStartId of a remote
-// start, about the transactions that end and about the transfers of files that the
-// stations report on. Its methods log their own errors.
+// start, about the transactions that end, about the transfers of files that the stations
+// report on and about the reports that the stations send in parts. Its methods log their
+// own errors.
 type CommandTracker interface {
 	// OnRemoteStartId is told about a transaction that a station reported with the
 	// remoteStartId of a RequestStartTransaction, the first time it did.
@@ -26,6 +27,10 @@ type CommandTracker interface {
 	// (FirmwareStatusNotification, PublishFirmwareStatusNotification,
 	// LogStatusNotification), with its payload: the request id in it names the command.
 	OnTransferNotification(ctx context.Context, stationKey, notification string, payload json.RawMessage)
+	// OnReportNotification is told about a part of a report of a station
+	// (ReportChargingProfiles, NotifyCustomerInformation), with its payload: the request
+	// id in it names the command.
+	OnReportNotification(ctx context.Context, stationKey, notification string, payload json.RawMessage)
 }
 
 // trackCommand tells the tracker, when there is one, about what a station did, once
@@ -48,13 +53,26 @@ func trackCommand(ctx context.Context, tracker CommandTracker, chargeStationId, 
 // trackTransfer tells the tracker, when there is one, about a notification of a station
 // on a transfer, once the notification is handled (see trackCommand).
 func trackTransfer(ctx context.Context, tracker CommandTracker, chargeStationId, notification string, request ocpp.Request) {
+	trackNotification(ctx, tracker, chargeStationId, notification, request, CommandTracker.OnTransferNotification)
+}
+
+// trackReport tells the tracker, when there is one, about a part of a report of a
+// station, once the part is handled (see trackCommand).
+func trackReport(ctx context.Context, tracker CommandTracker, chargeStationId, notification string, request ocpp.Request) {
+	trackNotification(ctx, tracker, chargeStationId, notification, request, CommandTracker.OnReportNotification)
+}
+
+// trackNotification tells the tracker, with the method tell, about a message of a station
+// as JSON (see trackCommand).
+func trackNotification(ctx context.Context, tracker CommandTracker, chargeStationId, notification string, request ocpp.Request,
+	tell func(CommandTracker, context.Context, string, string, json.RawMessage)) {
 	trackCommand(ctx, tracker, chargeStationId, notification, func(t CommandTracker) {
 		payload, err := json.Marshal(request)
 		if err != nil {
-			slog.Error("reading a notification on a transfer", slog.String("chargeStationId", chargeStationId),
+			slog.Error("reading a message of a station on a command", slog.String("chargeStationId", chargeStationId),
 				slog.String("message", notification), "err", err)
 			return
 		}
-		t.OnTransferNotification(ctx, chargeStationId, notification, payload)
+		tell(t, ctx, chargeStationId, notification, payload)
 	})
 }

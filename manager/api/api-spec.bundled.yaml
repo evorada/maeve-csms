@@ -1906,16 +1906,24 @@ paths:
         `charging_profiles.session_limit_stack_level` of the configuration of the manager,
         `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the
         limit (and `numberPhases`, `minChargingRate` when given). The limit and
-        `minChargingRate` are rounded to one decimal, as OCPP 1.6 takes them. A new limit
+        `minChargingRate` are rounded to one decimal, as OCPP takes them. A new limit
         replaces the one before on the charge station (the same `chargingProfileId`).
 
-        The limit is stored, and answered by `GET`, when the charge station accepts it. When
-        the charge station reported its `ChargingScheduleAllowedChargingRateUnit` (in a
-        `GetConfiguration`), a unit that it does not allow is refused (422); when it did not,
-        the unit is sent as requested. Amps and watts are never converted.
+        An OCPP 2.0.1 charge station gets the TxProfile on the EVSE of the transaction:
+        `transactionId` is the id that the charge station gave the transaction (the path
+        names it so), and `chargingProfileId`, which is also the id of the schedule, is the
+        32-bit FNV-1a hash of that id without its top bit.
 
-        Only an OCPP 1.6 charge station whose commands go through the command queue takes a
-        limit. Like the commands, a limit is not refused because the tenant is suspended.
+        The limit is stored, and answered by `GET`, when the charge station accepts it. When
+        an OCPP 1.6 charge station reported its `ChargingScheduleAllowedChargingRateUnit` (in
+        a `GetConfiguration`), a unit that it does not allow is refused (422); when it did
+        not, and for an OCPP 2.0.1 charge station, the unit is sent as requested and the
+        charge station accepts or rejects it (the result of the command). Amps and watts
+        are never converted.
+
+        Only an OCPP 1.6 or 2.0.1 charge station whose commands go through the command queue
+        (one that booted) takes a limit. Like the commands, a limit is not refused because
+        the tenant is suspended.
       operationId: setSessionLimit
       x-permission: cpms.connector.command
       parameters:
@@ -1928,7 +1936,10 @@ paths:
             maxLength: 80
         - name: transactionId
           in: path
-          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          description: |
+            The OCPP transaction id, or the id of the transaction in the manager (the id that
+            the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+            the transaction, which is its id in the manager
           required: true
           schema:
             type: string
@@ -1954,7 +1965,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Command'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager, or a body that is not valid
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager, or a body that is not valid
           content:
             application/json:
               schema:
@@ -1978,7 +1989,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409':
-          description: The transaction has ended or has no connector (error `transaction_not_active`), the charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
+          description: The transaction has ended or has no connector (OCPP 1.6) or EVSE (OCPP 2.0.1) (error `transaction_not_active`), the charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
           content:
             application/json:
               schema:
@@ -1999,9 +2010,9 @@ paths:
       summary: Get the limit of a session
       description: |
         Answers the limit of the transaction that the charge station accepted through the
-        manager (the stored TxProfile whose `chargingProfileId` and `transactionId` are the
-        OCPP transaction id). A limit that was not accepted (yet), that was lifted, or of a
-        transaction that stopped is 404.
+        manager (the stored TxProfile of the transaction whose `chargingProfileId` is the
+        one of its limit, see `PUT`). A limit that was not accepted (yet), that was lifted,
+        or of a transaction that stopped is 404.
       operationId: getSessionLimit
       x-permission: cpms.session.read
       parameters:
@@ -2014,7 +2025,10 @@ paths:
             maxLength: 80
         - name: transactionId
           in: path
-          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          description: |
+            The OCPP transaction id, or the id of the transaction in the manager (the id that
+            the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+            the transaction, which is its id in the manager
           required: true
           schema:
             type: string
@@ -2027,7 +2041,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SessionLimit'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
           content:
             application/json:
               schema:
@@ -2051,7 +2065,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409':
-          description: The charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`)
+          description: The charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through the command queue (error `station_version_unsupported`)
           content:
             application/json:
               schema:
@@ -2066,7 +2080,8 @@ paths:
       summary: Lift the limit of a session
       description: |
         Lifts the limit of a transaction that runs: a `ClearChargingProfile` command of the
-        command queue with the id of the TxProfile (`{"id": <OCPP transaction id>}`). The
+        command queue with the id of the TxProfile (`{"id": <OCPP transaction id>}`; for an
+        OCPP 2.0.1 charge station `{"chargingProfileId": <id of the limit>}`, see `PUT`). The
         stored limit is removed when the charge station accepts.
       operationId: clearSessionLimit
       x-permission: cpms.connector.command
@@ -2080,7 +2095,10 @@ paths:
             maxLength: 80
         - name: transactionId
           in: path
-          description: The OCPP transaction id, or the id of the transaction in the manager (the id that the transaction list shows)
+          description: |
+            The OCPP transaction id, or the id of the transaction in the manager (the id that
+            the transaction list shows); for an OCPP 2.0.1 charge station the id that it gave
+            the transaction, which is its id in the manager
           required: true
           schema:
             type: string
@@ -2100,7 +2118,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Command'
         '400':
-          description: A transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
+          description: For an OCPP 1.6 charge station, a transaction id that is neither an OCPP 1.6 transaction id nor the id of one in the manager
           content:
             application/json:
               schema:
@@ -2124,7 +2142,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409':
-          description: The transaction has ended or has no connector (error `transaction_not_active`), the charge station is not an OCPP 1.6 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
+          description: The transaction has ended or has no connector (OCPP 1.6) or EVSE (OCPP 2.0.1) (error `transaction_not_active`), the charge station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through the command queue (error `station_version_unsupported`), or the OCPP version of the charge station could not be found when the command was queued (error `station_version_unknown`)
           content:
             application/json:
               schema:
@@ -2239,7 +2257,7 @@ paths:
         Remotely starts a charging transaction on the specified charge station.
         This is an async operation that returns immediately with 202 Accepted.
         For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is connected, and the answer of the charge station is the result of the command.
-        An OCPP 2.0.1 charge station gets a `RequestStartTransaction`: `connectorId` is its EVSE (`evseId`), the token is an `ISO14443` idToken, or a `Central` one for a token of an app user or an ad hoc user of the org, and `remoteStartId` is a new random id (the `requestId` of the command). A charging profile is not sent to an OCPP 2.0.1 charge station yet (409 `station_version_unsupported`).
+        An OCPP 2.0.1 charge station gets a `RequestStartTransaction`: `connectorId` is its EVSE (`evseId`), the token is an `ISO14443` idToken, or a `Central` one for a token of an app user or an ad hoc user of the org, and `remoteStartId` is a new random id (the `requestId` of the command). A charging profile is mapped to the `chargingProfile` of OCPP 2.0.1: `ChargePointMaxProfile` is `ChargingStationMaxProfile`, the schedule is the one schedule of the profile (its `id` is `chargingProfileId`), and `transactionId` is sent as its decimal string.
         A token that has reached an energy limit of a session rule of the org that owns the charge station is refused before anything is queued (409 `session_rule_blocked`).
       operationId: remoteStartTransaction
       x-permission: cpms.connector.command
@@ -2306,8 +2324,7 @@ paths:
             charge because it is pending or decommissioned (error `station_not_active`),
             a session rule refuses the token because it has reached its energy limit
             for the period (error `session_rule_blocked`, followed by the energy used and
-            the limit), or a charging profile is given for an OCPP 2.0.1 charge station
-            (error `station_version_unsupported`)
+            the limit)
           content:
             application/json:
               schema:
@@ -3916,11 +3933,16 @@ paths:
         Sets a charging profile for a specific connector on the charge station.
         Used for smart charging, load balancing, and dynamic pricing.
 
-        For an OCPP 1.6 charge station the request becomes a `SetChargingProfile` command of
-        the command queue (`GET /commands/{commandId}`): it is sent when the charge station is
-        connected, the answer of the charge station is the result of the command, and the
-        profile is stored (and listed) only when the charge station accepts it. Other charge
-        stations get the profile stored at once.
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `SetChargingProfile`
+        command of the command queue (`GET /commands/{commandId}`): it is sent when the charge
+        station is connected, the answer of the charge station is the result of the command,
+        and the profile is stored (and listed) only when the charge station accepts it. Other
+        charge stations get the profile stored at once.
+
+        An OCPP 2.0.1 charge station gets the profile mapped: `connectorId` is its EVSE
+        (`evseId`, 0 for the charge station), `ChargePointMaxProfile` is
+        `ChargingStationMaxProfile`, the schedule is the one schedule of the profile (its `id`
+        is `chargingProfileId`), and `transactionId` is sent as its decimal string.
       operationId: setChargingProfile
       x-permission: cpms.connector.command
       parameters:
@@ -3939,12 +3961,12 @@ paths:
         '202':
           description: |
             Accepted - charging profile request queued.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
-            the body, and `Location` names it. For other charge stations, and when the
-            storage engine of the manager does not keep commands, the body is empty.
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command,
+            which is the body, and `Location` names it. For other charge stations, and when
+            the storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -3953,7 +3975,7 @@ paths:
                 $ref: '#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -3999,8 +4021,12 @@ paths:
         the profiles of `POST /cs/{csId}/charging-profile` and the session limits of
         `PUT /cs/{csId}/transaction/{transactionId}/limit` that the charge station
         accepted, less those that were cleared through the manager. Profiles that were set
-        on the charge station locally or by another system are not listed. A TxProfile of
-        a transaction is removed when the transaction stops.
+        on the charge station locally or by another system are not listed, except those
+        that an OCPP 2.0.1 charge station reported in a `ReportChargingProfiles` (the answer
+        to a `GetChargingProfiles` command). A TxProfile of a transaction is removed when the
+        transaction stops. For an OCPP 2.0.1 charge station `connectorId` is the EVSE, a
+        `ChargingStationMaxProfile` is listed as `ChargePointMaxProfile`, and the
+        transaction of a TxProfile is `ocpp201TransactionId`.
       operationId: getChargingProfiles
       x-permission: cpms.station.read
       parameters:
@@ -4068,11 +4094,15 @@ paths:
         Clears the charging profile with the id, and with the other criteria that are
         given, from the charge station.
 
-        For an OCPP 1.6 charge station the request becomes a `ClearChargingProfile`
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `ClearChargingProfile`
         command of the command queue (`GET /commands/{commandId}`): it is sent when the
         charge station is connected, the answer of the charge station is the result of
         the command, and the profiles are cleared in the manager only when the charge
         station accepts. Other charge stations get them cleared at once.
+
+        An OCPP 2.0.1 charge station gets `chargingProfileId` and, when one of the criteria
+        is given, `chargingProfileCriteria`: `connectorId` is the EVSE (`evseId`) and
+        `ChargePointMaxProfile` is `ChargingStationMaxProfile`.
       operationId: clearChargingProfile
       x-permission: cpms.connector.command
       parameters:
@@ -4112,12 +4142,12 @@ paths:
         '202':
           description: |
             Accepted - clear profile request queued.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
-            the body, and `Location` names it. For other charge stations, and when the
-            storage engine of the manager does not keep commands, the body is empty.
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command,
+            which is the body, and `Location` names it. For other charge stations, and when
+            the storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -4172,8 +4202,12 @@ paths:
           names; its result is the answer of the charge station once it has one.
 
         The schedule is not worked out from the profiles that the manager keeps any more.
-        Only an OCPP 1.6 charge station whose commands go through the command queue is
-        asked; any other charge station gets 409 `station_version_unsupported`.
+        Only an OCPP 1.6 or 2.0.1 charge station whose commands go through the command
+        queue (one that booted) is asked; any other charge station gets 409
+        `station_version_unsupported`. For an OCPP 2.0.1 charge station `connectorId` is
+        the EVSE (`evseId` of the request), and the answer is the `schedule` that it
+        reported: its `evseId` is `connectorId`, its `scheduleStart` is `scheduleStart`,
+        and its `duration`, `chargingRateUnit` and periods are `chargingSchedule`.
       operationId: getCompositeSchedule
       x-permission: cpms.station.read
       parameters:
@@ -4262,7 +4296,7 @@ paths:
           description: |
             The command ended without a schedule (error `command_not_accepted`, followed by
             the id and the status of the command, which `Location` names), the charge
-            station is not an OCPP 1.6 charge station whose commands go through the
+            station is not an OCPP 1.6 or 2.0.1 charge station whose commands go through the
             command queue (error `station_version_unsupported`), or the OCPP version of the
             charge station could not be found when the command was queued (error
             `station_version_unknown`)
@@ -4850,7 +4884,7 @@ paths:
         SignedUpdateFirmware, TriggerMessage, UnlockConnector and UpdateFirmware.
 
         The OCPP 2.0.1 actions are CancelReservation, ChangeAvailability, ClearCache,
-        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, DataTransfer,
+        ClearChargingProfile, ClearDisplayMessage, ClearVariableMonitoring, CustomerInformation, DataTransfer,
         DeleteCertificate, GetBaseReport, GetChargingProfiles, GetCompositeSchedule,
         GetDisplayMessages, GetInstalledCertificateIds, GetLocalListVersion, GetLog,
         GetMonitoringReport, GetReport, GetTransactionStatus, GetVariables,
@@ -4865,10 +4899,16 @@ paths:
         `PublishFirmwareStatusNotification`s with the request id of an accepted OCPP 2.0.1
         UpdateFirmware, GetLog or PublishFirmware become its progress: `progress.state` is
         the last status, and `progress.notifications` keeps each message as it came
-        (`action`, `at`, `payload`).
+        (`action`, `at`, `payload`). The `ReportChargingProfiles` of an accepted
+        GetChargingProfiles and the `NotifyCustomerInformation` of an accepted
+        CustomerInformation are kept in `progress.notifications` in the same way:
+        `progress.state` is `receiving` while the charge station says more follows (`tbc`)
+        and `complete` at the last one; what comes after `complete` is not kept.
 
         The identifiers of tokens in the command that is answered are masked unless the
-        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+        caller has the permission `cpms.message_log.read_sensitive` (`masked`); without it
+        the `data` of each `NotifyCustomerInformation` in `progress.notifications` (what the
+        charge station keeps on a customer) is `"[masked]"`.
 
         The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
         `GetDiagnostics` or `GetLog`, and of an OCPP 2.0.1 `UpdateFirmware`
@@ -5002,8 +5042,9 @@ paths:
       summary: List the commands of a charge station
       description: |
         Lists the commands of the charge station, newest first, with the total number of
-        commands that match the filters. The identifiers of tokens are masked unless the
-        caller has the permission `cpms.message_log.read_sensitive` (`masked`).
+        commands that match the filters. The identifiers of tokens, and the customer data
+        that a CustomerInformation collected, are masked unless the caller has the
+        permission `cpms.message_log.read_sensitive` (`masked`).
       operationId: listChargeStationCommands
       x-permission: cpms.station.read
       parameters:
@@ -5113,7 +5154,8 @@ paths:
       summary: Read a command
       description: |
         The identifiers of tokens in the payload, the result and the progress of the
-        command are masked unless the caller has the permission
+        command, and the `data` of each `NotifyCustomerInformation` in
+        `progress.notifications`, are masked unless the caller has the permission
         `cpms.message_log.read_sensitive` (`masked`).
       operationId: getCommand
       x-permission: cpms.station.read
@@ -8897,7 +8939,9 @@ paths:
         A `type` filter that leaves the calls out then lists nothing.
 
         The identifiers of the tokens of the drivers in the payloads (`idTag`, `idToken`)
-        are masked to their last 4 characters unless the caller has the permission
+        are masked to their last 4 characters, and the `data` of a
+        `NotifyCustomerInformation` (what an OCPP 2.0.1 charge station keeps on a customer)
+        is `"[masked]"`, unless the caller has the permission
         `cpms.message_log.read_sensitive`; `masked` says which.
 
         The log is kept for a limited time and is best effort: a message can be missing.
@@ -11643,10 +11687,16 @@ components:
           type: integer
           format: int32
           minimum: 0
+          description: The connector (0 is the charge station); for an OCPP 2.0.1 charge station the EVSE (`evseId`)
         csChargingProfiles:
           $ref: '#/components/schemas/ChargingProfile'
     ChargingProfile:
       type: object
+      description: |
+        A charging profile with the fields of OCPP 1.6. For an OCPP 2.0.1 charge station it
+        is mapped: `ChargePointMaxProfile` is `ChargingStationMaxProfile`, the schedule is
+        the one schedule of the profile (its `id` is `chargingProfileId`), and
+        `transactionId` is sent as its decimal string.
       required:
         - chargingProfileId
         - stackLevel
@@ -11750,11 +11800,18 @@ components:
             connectorId:
               type: integer
               format: int32
+              description: The connector of the profile; for an OCPP 2.0.1 charge station its EVSE (0 is the charge station)
+            ocpp201TransactionId:
+              type: string
+              description: |
+                The transaction of a TxProfile of an OCPP 2.0.1 charge station, as the charge
+                station names it (`transactionId` is the transaction of an OCPP 1.6 one)
     CompositeSchedule:
       type: object
       description: |
         The composite schedule that the charge station reported. `scheduleStart` and
-        `chargingSchedule` are left out when the charge station did not report them.
+        `chargingSchedule` are left out when the charge station did not report them. For
+        an OCPP 2.0.1 charge station `connectorId` is the EVSE.
       required:
         - connectorId
       properties:
@@ -11811,7 +11868,10 @@ components:
           description: The id of the transaction in the manager (the id that the transaction list shows)
         chargingProfileId:
           type: integer
-          description: The id of the TxProfile, the OCPP transaction id
+          description: |
+            The id of the TxProfile: the OCPP transaction id for an OCPP 1.6 charge station;
+            for an OCPP 2.0.1 charge station, whose transaction ids are strings, the 32-bit
+            FNV-1a hash of the transaction id without its top bit
         limit:
           type: number
           format: double
@@ -12350,8 +12410,9 @@ components:
           type: boolean
           description: |
             The identifiers of the tokens in the payload, the result and the progress are
-            masked to their last 4 characters, because the caller does not have the
-            permission `cpms.message_log.read_sensitive`
+            masked to their last 4 characters, and the `data` of each
+            `NotifyCustomerInformation` in `progress.notifications` is `"[masked]"`, because
+            the caller does not have the permission `cpms.message_log.read_sensitive`
     CommandList:
       type: object
       description: A page of commands
@@ -14971,8 +15032,8 @@ components:
           type: boolean
           description: |
             The identifiers of the tokens in the payload are masked to their last 4
-            characters, because the caller does not have the permission
-            `cpms.message_log.read_sensitive`
+            characters, and the `data` of a `NotifyCustomerInformation` is `"[masked]"`,
+            because the caller does not have the permission `cpms.message_log.read_sensitive`
         traceId:
           type: string
           nullable: true

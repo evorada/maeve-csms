@@ -60,11 +60,9 @@ func (s *Server) queueVersion(ctx context.Context, stationKey string) (transport
 type versionedCommand func(version transport.OcppVersion) (action string, payload any, err error)
 
 // requestError is the error of a request that cannot be made a command for the charge
-// station: it is answered 400, or 409 station_version_unsupported when the request asks
-// for what the OCPP version of the charge station is not sent.
+// station: it is answered 400.
 type requestError struct {
-	err         error
-	unsupported bool
+	err error
 }
 
 func (e requestError) Error() string { return e.err.Error() }
@@ -73,11 +71,6 @@ func (e requestError) Unwrap() error { return e.err }
 // invalidRequest is a requestError answered 400.
 func invalidRequest(format string, args ...any) error {
 	return requestError{err: fmt.Errorf(format, args...)}
-}
-
-// unsupportedRequest is a requestError answered 409 station_version_unsupported.
-func unsupportedRequest(format string, args ...any) error {
-	return requestError{err: fmt.Errorf(format, args...), unsupported: true}
 }
 
 // answerThroughVersionQueue answers an operation that sends one command to the charge
@@ -128,9 +121,6 @@ func (s *Server) enqueueBuilt(w http.ResponseWriter, r *http.Request, csId, perm
 	action, payload, err := build(version)
 	var invalid requestError
 	switch {
-	case errors.As(err, &invalid) && invalid.unsupported:
-		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+err.Error()))
-		return nil
 	case errors.As(err, &invalid):
 		_ = render.Render(w, r, ErrInvalidRequest(err))
 		return nil
@@ -247,16 +237,21 @@ func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId 
 	return version, true
 }
 
-// ocpp16Queue reports whether the commands to the charge station go through the queue
-// (queueFor: an OCPP 1.6 charge station), for an operation that has no other way to the
-// charge station. When they do not, the request is answered (409
-// station_version_unsupported, followed by why) and false is reported.
-func (s *Server) ocpp16Queue(w http.ResponseWriter, r *http.Request, csId, why string) bool {
-	queue, ok := s.useQueue(w, r, csId)
-	if ok && !queue {
-		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
+// versionQueue returns the OCPP version of the charge station when its commands go
+// through the queue (queueVersion: an OCPP 1.6 or 2.0.1 charge station that booted), for
+// an operation that has no other way to the charge station. When they do not, the request
+// is answered (409 station_version_unsupported, followed by why) and false is reported.
+func (s *Server) versionQueue(w http.ResponseWriter, r *http.Request, csId, why string) (transport.OcppVersion, bool) {
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return "", false
 	}
-	return ok && queue
+	if version == "" {
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
+		return "", false
+	}
+	return version, true
 }
 
 // transferProtocol is the protocol of a request, "" when it names none.
@@ -275,32 +270,6 @@ func (s *Server) checkCommandPayload(version transport.OcppVersion, action strin
 		return fmt.Errorf("building the payload of a command: %w", err)
 	}
 	return s.commands.CheckPayload(version, action, raw)
-}
-
-// answerThroughQueue answers an operation that sends one command to the charge station
-// when the commands to the charge station go through the queue (queueFor): it queues
-// the action with the payload on behalf of a caller with the permission
-// cpms.connector.command and answers the command with the status code. It reports
-// whether it answered the request; when it did not, the operation answers in its own
-// way.
-func (s *Server) answerThroughQueue(w http.ResponseWriter, r *http.Request, csId string, code int, action string, payload any) bool {
-	return s.answerThroughQueueWithPermission(w, r, csId, tenancy.PermConnectorCommand, code, action, payload)
-}
-
-// answerThroughQueueWithPermission is answerThroughQueue for an operation whose caller
-// needs another permission (see enqueueWithPermission).
-func (s *Server) answerThroughQueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission string, code int, action string, payload any) bool {
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return true
-	}
-	if !queue {
-		return false
-	}
-	if cmd := s.enqueueWithPermission(w, r, csId, permission, action, payload); cmd != nil {
-		s.renderQueued(w, r, code, cmd)
-	}
-	return true
 }
 
 // refusedUnlessChargingAllowed answers an operation that starts charging, or reserves a
