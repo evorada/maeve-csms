@@ -1194,11 +1194,14 @@ func TestGetChargeStationVariables(t *testing.T) {
 	err = json.Unmarshal(b, &got)
 	require.NoError(t, err)
 
-	// Should return empty array for now (not implemented)
+	// a charge station that never reported its device model has none
 	assert.Empty(t, got.Variables)
+	assert.Equal(t, 0, got.Total)
+	assert.Equal(t, 200, got.Limit)
+	assert.Equal(t, 0, got.Offset)
 }
 
-func TestSetChargeStationVariables(t *testing.T) {
+func TestSetChargeStationVariablesNeedsTheCommandQueue(t *testing.T) {
 	server, r, engine, _ := setupServer(t)
 	defer server.Close()
 	registerStation(t, engine, "cs001")
@@ -1209,18 +1212,9 @@ func TestSetChargeStationVariables(t *testing.T) {
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
 
-	assert.Equal(t, http.StatusAccepted, rr.Result().StatusCode)
-	b, err := io.ReadAll(rr.Result().Body)
-	require.NoError(t, err)
-
-	var got api.VariablesChangeResponse
-	err = json.Unmarshal(b, &got)
-	require.NoError(t, err)
-
-	assert.Len(t, got.Results, 1)
-	assert.Equal(t, "Accepted", string(got.Results[0].AttributeStatus))
-	assert.Equal(t, "OCPPCommCtrlr", got.Results[0].Component.Name)
-	assert.Equal(t, "HeartbeatInterval", got.Results[0].Variable.Name)
+	// nothing is answered Accepted without being sent: the manager keeps no commands
+	assert.Equal(t, http.StatusConflict, rr.Result().StatusCode)
+	assert.Contains(t, rr.Body.String(), "station_version_unsupported")
 }
 
 // getJson sends a GET request and decodes the body of the 200 response into got.

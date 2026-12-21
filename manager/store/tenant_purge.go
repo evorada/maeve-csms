@@ -83,6 +83,8 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	{Table: "issued_station_certificates", Owner: TenantDataOwnerOrg},
 	{Table: "tenant_trust_anchors", Owner: TenantDataOwnerOrg},
 
+	{Table: "device_model_variables", Owner: TenantDataOwnerOrg},
+	{Table: "device_model_report_requests", Owner: TenantDataOwnerOrg},
 	{Table: "connector_presence_days", Owner: TenantDataOwnerOrg},
 	{Table: "connector_status_history", Owner: TenantDataOwnerOrg},
 	{Table: "commands", Owner: TenantDataOwnerOrg},

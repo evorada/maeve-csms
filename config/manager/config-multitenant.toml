@@ -200,9 +200,14 @@ migrations_path = "file:///migrations"
 # most once in the interval, and only when the cost changed by the smallest change or
 # more. These are the defaults. See "The cost of a transaction" in manager/config/README.md.
 #
+# An OCPP 2.0.1 charge station whose device model the manager does not have yet is asked
+# for it (one GetBaseReport FullInventory) after its boot is accepted, unless
+# auto_base_report is false.
+#
 # [ocpp201]
 # cost_updated_interval = "60s"
 # cost_updated_min_delta = 0.01
+# auto_base_report = true
 
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a

@@ -1279,84 +1279,168 @@ components:
           type: string
           format: uuid
           description: The command that changes the key (OCPP 1.6 charge stations)
+    DeviceModelComponent:
+      type: object
+      description: A component of the device model of an OCPP 2.0.1 charge station
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Component name
+        instance:
+          type: string
+          maxLength: 50
+          description: Component instance
+        evse:
+          $ref: '#/components/schemas/DeviceModelEvse'
+    DeviceModelEvse:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: integer
+          minimum: 0
+          description: EVSE identifier
+        connectorId:
+          type: integer
+          minimum: 0
+          description: Connector identifier
+    DeviceModelVariableName:
+      type: object
+      description: A variable of a component of the device model of an OCPP 2.0.1 charge station
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Variable name
+        instance:
+          type: string
+          maxLength: 50
+          description: Variable instance
+    DeviceModelAttributeType:
+      type: string
+      description: An attribute of a variable; Actual when it is not given
+      enum:
+      - Actual
+      - Target
+      - MinSet
+      - MaxSet
+    DeviceModelVariable:
+      type: object
+      description: An attribute of a variable of the device model of an OCPP 2.0.1 charge station
+      required:
+      - component
+      - variable
+      - attributeType
+      - variableAttribute
+      - source
+      - updatedAt
+      properties:
+        component:
+          $ref: '#/components/schemas/DeviceModelComponent'
+        variable:
+          $ref: '#/components/schemas/DeviceModelVariableName'
+        attributeType:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        variableAttribute:
+          type: array
+          description: The attribute of the item (one element)
+          items:
+            $ref: '#/components/schemas/DeviceModelVariableAttribute'
+        dataType:
+          type: string
+          description: The data type of the variable (string, decimal, integer, dateTime, boolean, OptionList, SequenceList, MemberList)
+        unit:
+          type: string
+          description: The unit of the variable
+        minLimit:
+          type: number
+          format: double
+          description: The lowest value of the variable
+        maxLimit:
+          type: number
+          format: double
+          description: The highest value of the variable, or its longest length
+        valuesList:
+          type: string
+          description: The values that the variable may take, comma separated
+        supportsMonitoring:
+          type: boolean
+          description: Whether the variable can be monitored
+        source:
+          type: string
+          enum:
+          - report
+          - get
+          - set
+          description: Where the item last came from (NotifyReport, GetVariables or SetVariables)
+        valueStatus:
+          type: string
+          description: The last status that the charge station gave for the attribute in a GetVariables or SetVariables result
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the item was last written
+    DeviceModelVariableAttribute:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        value:
+          type: string
+          description: Variable value; never given for a WriteOnly attribute
+        mutability:
+          type: string
+          enum:
+          - ReadOnly
+          - WriteOnly
+          - ReadWrite
+          description: Whether the variable can be changed
+        persistent:
+          type: boolean
+          description: Whether the variable persists across reboots
+        constant:
+          type: boolean
+          description: Whether the variable is constant
     VariablesResponse:
       type: object
-      description: Variables response from GetVariables (OCPP 2.0.1)
+      description: A page of the device model of an OCPP 2.0.1 charge station
       required:
       - variables
+      - total
+      - limit
+      - offset
       properties:
         variables:
           type: array
-          description: List of variables with their values
+          description: One item for each attribute of each variable
           items:
-            type: object
-            required:
-            - component
-            - variable
-            - variableAttribute
-            properties:
-              component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
-              variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
-              variableAttribute:
-                type: array
-                description: Variable attributes
-                items:
-                  type: object
-                  properties:
-                    value:
-                      type: string
-                      description: Variable value
-                    mutability:
-                      type: string
-                      enum:
-                      - ReadOnly
-                      - WriteOnly
-                      - ReadWrite
-                      description: Whether the variable can be changed
-                    persistent:
-                      type: boolean
-                      description: Whether the variable persists across reboots
-                    constant:
-                      type: boolean
-                      description: Whether the variable is constant
+            $ref: '#/components/schemas/DeviceModelVariable'
+        total:
+          type: integer
+          description: How many items the filters select in all
+        limit:
+          type: integer
+          description: The most items of the page
+        offset:
+          type: integer
+          description: How many items were skipped
     VariablesChangeRequest:
       type: object
-      description: Request to set variable values (OCPP 2.0.1)
+      description: Variables to set on an OCPP 2.0.1 charge station
       required:
       - variables
       properties:
         variables:
           type: array
-          description: Variables to set
+          description: Variables to set, sent in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
@@ -1365,79 +1449,161 @@ components:
             - attributeValue
             properties:
               component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
               attributeValue:
                 type: string
+                maxLength: 1000
                 description: Value to set
-    VariablesChangeResponse:
+    VariablesGetRequest:
       type: object
-      description: Response from SetVariables (OCPP 2.0.1)
+      description: Variables to read from an OCPP 2.0.1 charge station
       required:
-      - results
+      - variables
       properties:
-        results:
+        variables:
           type: array
-          description: Per-variable change results
+          description: Variables to read, asked in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
             - component
             - variable
-            - attributeStatus
             properties:
               component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-              attributeStatus:
-                type: string
-                enum:
-                - Accepted
-                - Rejected
-                - UnknownComponent
-                - UnknownVariable
-                - NotSupportedAttributeType
-                - RebootRequired
-                description: Result of the variable change
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
+    VariablesQueuedResponse:
+      type: object
+      description: The commands that were queued, in the order of the variables
+      required:
+      - commands
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariablesQueuedCommand'
+    VariablesQueuedCommand:
+      type: object
+      required:
+      - id
+      - variables
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        variables:
+          type: integer
+          description: How many variables the command holds
+    DeviceModelRefreshRequest:
+      type: object
+      description: |
+        The report to ask for: reportBase for a GetBaseReport, or componentVariables and/or
+        componentCriteria for a GetReport. One of the two shapes must be given, not both.
+      properties:
+        reportBase:
+          type: string
+          enum:
+          - FullInventory
+          - ConfigurationInventory
+          - SummaryInventory
+        componentVariables:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required:
+            - component
+            properties:
+              component:
+                $ref: '#/components/schemas/DeviceModelComponent'
+              variable:
+                $ref: '#/components/schemas/DeviceModelVariableName'
+        componentCriteria:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            enum:
+            - Active
+            - Available
+            - Enabled
+            - Problem
+    DeviceModelRefreshResponse:
+      type: object
+      required:
+      - commandId
+      - requestId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The requestId of the report (GET /cs/{csId}/device-model/reports/{requestId})
+    DeviceModelReportRequest:
+      type: object
+      description: A report of its device model that an OCPP 2.0.1 charge station was asked for, or sent without being asked
+      required:
+      - requestId
+      - kind
+      - status
+      - requestedAt
+      - frames
+      properties:
+        requestId:
+          type: integer
+        kind:
+          type: string
+          enum:
+          - base
+          - custom
+          description: base for a GetBaseReport, custom for a GetReport
+        reportBase:
+          type: string
+          description: The report base of a GetBaseReport
+        status:
+          type: string
+          enum:
+          - Requested
+          - Accepted
+          - Rejected
+          - NotSupported
+          - EmptyResultSet
+          - Receiving
+          - Complete
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the report
+        requestedAt:
+          type: string
+          format: date-time
+        generatedAt:
+          type: string
+          format: date-time
+          description: When the charge station made the last part of the report
+        lastSeqNo:
+          type: integer
+          description: The sequence number of the last part of the report
+        frames:
+          type: integer
+          description: How many parts of the report were stored
+        completedAt:
+          type: string
+          format: date-time
     MessagePriorityEnum:
       type: string
       enum:

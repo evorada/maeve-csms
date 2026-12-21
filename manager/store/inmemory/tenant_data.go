@@ -678,6 +678,33 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			}
 		}
 	},
+	"device_model_variables": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, variables := range o.s.deviceModel {
+			for _, v := range variables {
+				if o.is(v.OrgId) {
+					add(tenantDataRow{"org_id": v.OrgId, "station_key": v.StationKey, "component_name": v.ComponentName,
+						"component_instance": v.ComponentInstance, "evse_id": v.EvseId, "connector_id": v.ConnectorId,
+						"variable_name": v.VariableName, "variable_instance": v.VariableInstance, "attribute_type": v.AttributeType,
+						"value": v.Value, "mutability": v.Mutability, "persistent": v.Persistent, "constant": v.Constant,
+						"data_type": v.DataType, "unit": v.Unit, "min_limit": v.MinLimit, "max_limit": v.MaxLimit,
+						"values_list": v.ValuesList, "supports_monitoring": v.SupportsMonitoring, "source": v.Source,
+						"report_request_id": v.ReportRequestId, "value_status": v.ValueStatus, "updated_at": v.UpdatedAt})
+				}
+			}
+		}
+	},
+	"device_model_report_requests": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, requests := range o.s.deviceModelRequests {
+			for _, r := range requests {
+				if o.is(r.OrgId) {
+					add(tenantDataRow{"org_id": r.OrgId, "station_key": r.StationKey, "request_id": r.RequestId,
+						"kind": r.Kind, "report_base": r.ReportBase, "status": r.Status, "command_id": r.CommandId,
+						"requested_at": r.RequestedAt, "generated_at": r.GeneratedAt, "last_seq_no": r.LastSeqNo,
+						"frames": r.Frames, "completed_at": r.CompletedAt})
+				}
+			}
+		}
+	},
 	// the reference to the private key of a CA is never put into a row
 	"trust_anchors": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, a := range o.s.trustAnchors {

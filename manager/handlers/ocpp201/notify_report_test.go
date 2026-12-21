@@ -12,13 +12,14 @@ import (
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
 	"k8s.io/utils/clock"
 )
 
 func TestNotifyReport(t *testing.T) {
 	memStore := inmemory.NewStore(clock.RealClock{})
-	handler := ocpp201.NotifyReportHandler{Store: memStore}
+	handler := ocpp201.NotifyReportHandler{Store: memStore, Orgs: &tenancy.Resolver{Stations: memStore}, Clock: clock.RealClock{}}
 
 	tracer, exporter := testutil.GetTracer()
 
@@ -58,14 +59,20 @@ func TestNotifyReport(t *testing.T) {
 		"notify_report.request_id":   42,
 		"notify_report.seq_no":       1,
 		"notify_report.tbc":          false,
+		"notify_report.items":        1,
 	})
 
 	settings, err := memStore.LookupChargeStationSettings(ctx, "cs001")
 	require.NoError(t, err)
-	require.NotNil(t, settings)
+	assert.Nil(t, settings, "the report is not kept as a setting")
 
-	stored := settings.Settings["ocpp201.notify_report.request.42.seq.1"]
-	require.NotNil(t, stored)
-	assert.Equal(t, store.ChargeStationSettingStatusAccepted, stored.Status)
-	assert.Contains(t, stored.Value, "\"component\":{\"name\":\"SomeCtrlr\"}")
+	variables, total, err := memStore.ListDeviceModelVariables(ctx, "cs001", store.DeviceModelFilter{})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	assert.Equal(t, "SomeCtrlr", variables[0].ComponentName)
+	assert.Equal(t, "SomeVar", variables[0].VariableName)
+	assert.Equal(t, makePtr("19"), variables[0].Value)
+	assert.Equal(t, makePtr("ReadOnly"), variables[0].Mutability)
+	assert.Equal(t, makePtr(true), variables[0].Persistent)
+	assert.Equal(t, makePtr(42), variables[0].ReportRequestId)
 }

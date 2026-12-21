@@ -65,6 +65,7 @@ event_retention = "720h"
 [ocpp201]
 cost_updated_interval = "2m"
 cost_updated_min_delta = 0.05
+auto_base_report = false
 
 [message_log]
 enabled = false

@@ -187,6 +187,7 @@ func TestParseConfig(t *testing.T) {
 		Ocpp201: config.Ocpp201Config{
 			CostUpdatedInterval: "2m",
 			CostUpdatedMinDelta: 0.05,
+			AutoBaseReport:      false,
 		},
 		MessageLog: config.MessageLogConfig{
 			Enabled:         false,

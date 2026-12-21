@@ -112,6 +112,10 @@ type Store struct {
 	statusHistorySeq int64
 	// the rows of the presence ledger by their key
 	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
+	// the device model by station key, then by DeviceModelKey.String()
+	deviceModel map[string]map[string]*store.DeviceModelVariable
+	// the report requests of the device model by station key, then by request id
+	deviceModelRequests map[string]map[int]*store.DeviceModelReportRequest
 	// the station PKI: the issuing CAs and the trust anchors (of every org) by the
 	// canonical text of their id, the issued certificates by org and serial number, and
 	// the lock of the CA of each org (see WithTenantCALock)
@@ -211,6 +215,8 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
 		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
 		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
+		deviceModel:                      make(map[string]map[string]*store.DeviceModelVariable),
+		deviceModelRequests:              make(map[string]map[int]*store.DeviceModelReportRequest),
 		issuingCAs:                       make(map[string]*store.PlatformIssuingCA),
 		trustAnchors:                     make(map[string]*store.TrustAnchor),
 		issuedCertificates:               make(map[issuedCertificateKey]*store.IssuedCertificate),
@@ -417,6 +423,17 @@ func (s *Store) DeleteChargeStationSettings(_ context.Context, chargeStationId s
 	s.Lock()
 	defer s.Unlock()
 	delete(s.chargeStationSettings, chargeStationId)
+	return nil
+}
+
+func (s *Store) DeleteChargeStationSettingKeys(_ context.Context, chargeStationId string, keys []string) error {
+	s.Lock()
+	defer s.Unlock()
+	if set := s.chargeStationSettings[chargeStationId]; set != nil {
+		for _, key := range keys {
+			delete(set.Settings, key)
+		}
+	}
 	return nil
 }
 

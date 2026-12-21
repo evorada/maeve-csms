@@ -363,6 +363,48 @@ type ConnectorStatusHistory struct {
 	RecordedAt       pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
 }
 
+type DeviceModelReportRequest struct {
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey  string             `db:"station_key" json:"station_key"`
+	RequestID   int32              `db:"request_id" json:"request_id"`
+	Kind        string             `db:"kind" json:"kind"`
+	ReportBase  pgtype.Text        `db:"report_base" json:"report_base"`
+	Status      string             `db:"status" json:"status"`
+	CommandID   pgtype.UUID        `db:"command_id" json:"command_id"`
+	RequestedAt pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
+	GeneratedAt pgtype.Timestamptz `db:"generated_at" json:"generated_at"`
+	LastSeqNo   pgtype.Int4        `db:"last_seq_no" json:"last_seq_no"`
+	Frames      int32              `db:"frames" json:"frames"`
+	CompletedAt pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+}
+
+type DeviceModelVariable struct {
+	ID                 int64              `db:"id" json:"id"`
+	OrgID              pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey         string             `db:"station_key" json:"station_key"`
+	ComponentName      string             `db:"component_name" json:"component_name"`
+	ComponentInstance  pgtype.Text        `db:"component_instance" json:"component_instance"`
+	EvseID             pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID        pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	VariableName       string             `db:"variable_name" json:"variable_name"`
+	VariableInstance   pgtype.Text        `db:"variable_instance" json:"variable_instance"`
+	AttributeType      string             `db:"attribute_type" json:"attribute_type"`
+	Value              pgtype.Text        `db:"value" json:"value"`
+	Mutability         pgtype.Text        `db:"mutability" json:"mutability"`
+	Persistent         pgtype.Bool        `db:"persistent" json:"persistent"`
+	Constant           pgtype.Bool        `db:"constant" json:"constant"`
+	DataType           pgtype.Text        `db:"data_type" json:"data_type"`
+	Unit               pgtype.Text        `db:"unit" json:"unit"`
+	MinLimit           pgtype.Float8      `db:"min_limit" json:"min_limit"`
+	MaxLimit           pgtype.Float8      `db:"max_limit" json:"max_limit"`
+	ValuesList         pgtype.Text        `db:"values_list" json:"values_list"`
+	SupportsMonitoring pgtype.Bool        `db:"supports_monitoring" json:"supports_monitoring"`
+	Source             string             `db:"source" json:"source"`
+	ReportRequestID    pgtype.Int4        `db:"report_request_id" json:"report_request_id"`
+	ValueStatus        pgtype.Text        `db:"value_status" json:"value_status"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type DeviceReport struct {
 	ID              int32              `db:"id" json:"id"`
 	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`

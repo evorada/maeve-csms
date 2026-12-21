@@ -12,6 +12,8 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
 
 // Ocpp201Config configures what the manager does for the OCPP 2.0.1 charge stations.
@@ -22,6 +24,9 @@ type Ocpp201Config struct {
 	// CostUpdatedMinDelta is how much the cost so far must have changed since the last
 	// CostUpdated before another one is sent.
 	CostUpdatedMinDelta float64 `mapstructure:"cost_updated_min_delta" toml:"cost_updated_min_delta"`
+	// AutoBaseReport asks a charge station that booted for the FullInventory report of
+	// its device model (GetBaseReport) when the manager has none of it yet.
+	AutoBaseReport bool `mapstructure:"auto_base_report" toml:"auto_base_report"`
 }
 
 // DefaultCostUpdatedInterval and DefaultCostUpdatedMinDelta are the defaults of
@@ -36,6 +41,7 @@ const (
 type ocpp201Settings struct {
 	costUpdatedInterval time.Duration
 	costUpdatedMinDelta float64
+	autoBaseReport      bool
 }
 
 // parseOcpp201Config checks [ocpp201]: cost_updated_interval is a duration of zero or
@@ -49,7 +55,7 @@ func parseOcpp201Config(cfg *Ocpp201Config) (ocpp201Settings, error) {
 	if math.IsNaN(delta) || math.IsInf(delta, 0) || delta < 0 {
 		return ocpp201Settings{}, fmt.Errorf("ocpp201.cost_updated_min_delta must be a number of zero or more: %v", delta)
 	}
-	return ocpp201Settings{costUpdatedInterval: interval, costUpdatedMinDelta: delta}, nil
+	return ocpp201Settings{costUpdatedInterval: interval, costUpdatedMinDelta: delta, autoBaseReport: cfg.AutoBaseReport}, nil
 }
 
 // getCostUpdates creates what sends the cost so far of the OCPP 2.0.1 transactions to
@@ -66,4 +72,18 @@ func getCostUpdates(settings ocpp201Settings, queue *commands.Service) *ocpp201.
 		MinDelta: settings.costUpdatedMinDelta,
 		Clock:    clock.RealClock{},
 	}
+}
+
+// getBaseReports creates what asks the OCPP 2.0.1 charge stations that boot for the report
+// of their device model. It is nil when [ocpp201] auto_base_report is off, and without a
+// command queue (Firestore storage, which keeps no device model either).
+func getBaseReports(settings ocpp201Settings, queue *commands.Service, engine store.Engine, orgs tenancy.StationOrgResolver) *ocpp201.BaseReports {
+	if !settings.autoBaseReport {
+		return nil
+	}
+	if queue == nil {
+		slog.Warn("the OCPP 2.0.1 charge stations are not asked for their device model: there is no command queue")
+		return nil
+	}
+	return &ocpp201.BaseReports{Store: engine, Commands: queue, Orgs: orgs, Clock: clock.RealClock{}}
 }

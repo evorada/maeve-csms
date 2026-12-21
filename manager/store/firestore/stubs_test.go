@@ -588,6 +588,36 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.DeleteConnectorPresenceForOrg(ctx, "org001")
 			return err
 		},
+		"UpsertDeviceModelVariables": func() error {
+			return s.UpsertDeviceModelVariables(ctx, "org001", "cs001", nil)
+		},
+		"ListDeviceModelVariables": func() error {
+			_, _, err := s.ListDeviceModelVariables(ctx, "cs001", store.DeviceModelFilter{})
+			return err
+		},
+		"GetDeviceModelVariable": func() error {
+			_, err := s.GetDeviceModelVariable(ctx, "cs001", store.DeviceModelKey{})
+			return err
+		},
+		"DeleteDeviceModelVariablesNotInReport": func() error {
+			_, err := s.DeleteDeviceModelVariablesNotInReport(ctx, "cs001", 1)
+			return err
+		},
+		"PutDeviceModelReportRequest": func() error {
+			return s.PutDeviceModelReportRequest(ctx, &store.DeviceModelReportRequest{})
+		},
+		"GetDeviceModelReportRequest": func() error {
+			_, err := s.GetDeviceModelReportRequest(ctx, "cs001", 1)
+			return err
+		},
+		"FindOpenDeviceModelReportRequest": func() error {
+			_, err := s.FindOpenDeviceModelReportRequest(ctx, "cs001", time.Now())
+			return err
+		},
+		"DeleteDeviceModelForOrg": func() error {
+			_, err := s.DeleteDeviceModelForOrg(ctx, "org001")
+			return err
+		},
 		"ListConnectedStationKeys": func() error {
 			_, err := s.ListConnectedStationKeys(ctx)
 			return err

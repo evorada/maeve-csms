@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/render"
+	"github.com/thoughtworks/maeve-csms/manager/devicemodel"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -43,23 +45,19 @@ func (s *Server) SetSessionLimit(w http.ResponseWriter, r *http.Request, csId st
 		return
 	}
 
-	// shortcut: an OCPP 2.0.1 charge station is sent the unit as requested, as its
-	// SmartChargingCtrlr.RateUnit is not stored yet (Task 11.4)
-	if limit.version == transport.OcppVersion16 {
-		supported, err := s.unitSupported(r.Context(), csId, req.Unit)
-		if err != nil {
-			renderInternalError(w, r, "reading the charging rate units of a charge station", err)
-			return
-		}
-		if !supported {
-			_ = render.Render(w, r, &ErrResponse{
-				HTTPStatusCode: http.StatusUnprocessableEntity,
-				StatusText:     http.StatusText(http.StatusUnprocessableEntity),
-				ErrorText: fmt.Sprintf("%s: the charge station does not allow %s in its charging schedules (%s)",
-					errorUnitNotSupported, req.Unit, allowedChargingRateUnitKey),
-			})
-			return
-		}
+	supported, unitKey, err := s.unitSupported(r.Context(), csId, limit.version, req.Unit)
+	if err != nil {
+		renderInternalError(w, r, "reading the charging rate units of a charge station", err)
+		return
+	}
+	if !supported {
+		_ = render.Render(w, r, &ErrResponse{
+			HTTPStatusCode: http.StatusUnprocessableEntity,
+			StatusText:     http.StatusText(http.StatusUnprocessableEntity),
+			ErrorText: fmt.Sprintf("%s: the charge station does not allow %s in its charging schedules (%s)",
+				errorUnitNotSupported, req.Unit, unitKey),
+		})
+		return
 	}
 
 	var payload any
@@ -281,30 +279,60 @@ func (s *Server) limitTransaction(w http.ResponseWriter, r *http.Request, csId, 
 	return limit, true
 }
 
-// unitSupported reports whether the charge station takes the unit in its charging
-// schedules, as it reported in ChargingScheduleAllowedChargingRateUnit (GetConfiguration).
-// When that is not known the unit is taken: it is sent as requested.
-func (s *Server) unitSupported(ctx context.Context, csId string, unit SessionLimitRequestUnit) (bool, error) {
+// unitSupported reports whether the charge station allows the unit in its charging
+// schedules, and the configuration that says so: for OCPP 1.6 the key
+// ChargingScheduleAllowedChargingRateUnit ("Current", "Power" or both) that it reported,
+// for OCPP 2.0.1 the variable SmartChargingCtrlr.RateUnit ("A", "W" or both) of its device
+// model. A unit is allowed when the charge station has not said, or its storage engine
+// does not keep what it said.
+func (s *Server) unitSupported(ctx context.Context, csId string, version transport.OcppVersion,
+	unit SessionLimitRequestUnit) (bool, string, error) {
+	if version == transport.OcppVersion201 {
+		const key = "SmartChargingCtrlr.RateUnit"
+		value, known, err := devicemodel.Lookup(ctx, s.store, csId, "SmartChargingCtrlr", "RateUnit", nil)
+		if err != nil || !known {
+			return true, key, ignoreNotImplemented(err)
+		}
+		return listsUnit(*value, string(unit)), key, nil
+	}
+
 	settings, err := s.store.LookupChargeStationSettings(ctx, csId)
 	if err != nil || settings == nil {
-		return true, err
+		return true, allowedChargingRateUnitKey, err
 	}
 	// a value that the charge station has not reported (one that waits to be sent, or
 	// that it refused) is not known
 	setting := settings.Settings[allowedChargingRateUnitKey]
-	if setting == nil || setting.Status != store.ChargeStationSettingStatusAccepted || strings.TrimSpace(setting.Value) == "" {
-		return true, nil
+	if setting == nil || setting.Status != store.ChargeStationSettingStatusAccepted {
+		return true, allowedChargingRateUnitKey, nil
 	}
 	want := "Current"
 	if unit == SessionLimitRequestUnitW {
 		want = "Power"
 	}
-	for _, allowed := range strings.Split(setting.Value, ",") {
-		if strings.EqualFold(strings.TrimSpace(allowed), want) {
-			return true, nil
+	return listsUnit(setting.Value, want), allowedChargingRateUnitKey, nil
+}
+
+// listsUnit reports whether the comma separated list of units has the unit; an empty
+// list says nothing, so every unit is allowed.
+func listsUnit(list, unit string) bool {
+	if strings.TrimSpace(list) == "" {
+		return true
+	}
+	for _, allowed := range strings.Split(list, ",") {
+		if strings.EqualFold(strings.TrimSpace(allowed), unit) {
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+// ignoreNotImplemented is the error, or nil for store.ErrNotImplemented.
+func ignoreNotImplemented(err error) error {
+	if errors.Is(err, store.ErrNotImplemented) {
+		return nil
+	}
+	return err
 }
 
 // Bind takes the request as the spec checked it (ValidationMiddleware): the limit is at

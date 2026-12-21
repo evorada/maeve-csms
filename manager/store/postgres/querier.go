@@ -46,6 +46,7 @@ type Querier interface {
 	CountCommands(ctx context.Context, arg CountCommandsParams) (int64, error)
 	// A row is one connector: (charge station, EVSE, connector) is the primary key.
 	CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error)
+	CountDeviceModelVariables(ctx context.Context, arg CountDeviceModelVariablesParams) (int64, error)
 	CountDeviceReports(ctx context.Context, chargeStationID string) (int64, error)
 	CountInventoryConnectors(ctx context.Context, arg CountInventoryConnectorsParams) (int64, error)
 	CountInventoryLocations(ctx context.Context, orgID pgtype.UUID) (int64, error)
@@ -98,6 +99,9 @@ type Querier interface {
 	DeleteChargeStationChangeAvailability(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationClearCache(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationDataTransfer(ctx context.Context, chargeStationID string) error
+	// Removes the keys from the settings of a charge station and keeps the others. Settings that
+	// are not a JSON object are left alone.
+	DeleteChargeStationSettingKeys(ctx context.Context, arg DeleteChargeStationSettingKeysParams) error
 	DeleteChargeStationSettings(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationTrigger(ctx context.Context, chargeStationID string) error
 	DeleteChargingProfileById(ctx context.Context, arg DeleteChargingProfileByIdParams) (int64, error)
@@ -110,6 +114,9 @@ type Querier interface {
 	// ambiguous without it.
 	DeleteCompletedCommandsBefore(ctx context.Context, arg DeleteCompletedCommandsBeforeParams) (int64, error)
 	DeleteConnectorPresenceForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	// Both tables in one statement.
+	DeleteDeviceModelForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	DeleteDeviceModelVariablesNotInReport(ctx context.Context, arg DeleteDeviceModelVariablesNotInReportParams) (int64, error)
 	DeleteDiagnosticsRequest(ctx context.Context, chargeStationID string) error
 	DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMessageParams) error
 	// The credentials of every org that expired first go first. The subquery has an alias only
@@ -156,6 +163,7 @@ type Querier interface {
 	FindCommandByRequestId(ctx context.Context, arg FindCommandByRequestIdParams) (Command, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
+	FindOpenDeviceModelReportRequest(ctx context.Context, arg FindOpenDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
 	// The group with prefix_match that has the token with the longest UID that the presented
 	// UID starts with, ignoring case. The UID of the token is matched as plain text: %, _ and
 	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
@@ -205,6 +213,8 @@ type Querier interface {
 	GetChargingProfilesByStation(ctx context.Context, chargeStationID string) ([]ChargingProfile, error)
 	GetChargingProfilesByStationAndConnector(ctx context.Context, arg GetChargingProfilesByStationAndConnectorParams) ([]ChargingProfile, error)
 	GetCommand(ctx context.Context, id pgtype.UUID) (Command, error)
+	GetDeviceModelReportRequest(ctx context.Context, arg GetDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
+	GetDeviceModelVariable(ctx context.Context, arg GetDeviceModelVariableParams) (DeviceModelVariable, error)
 	GetDiagnosticsRequest(ctx context.Context, chargeStationID string) (DiagnosticsRequest, error)
 	GetDiagnosticsStatus(ctx context.Context, chargeStationID string) (DiagnosticsStatus, error)
 	GetDisplayMessage(ctx context.Context, arg GetDisplayMessageParams) (DisplayMessage, error)
@@ -339,6 +349,10 @@ type Querier interface {
 	// compare) so that the same rows always come in the same order.
 	ListConnectorPresence(ctx context.Context, arg ListConnectorPresenceParams) ([]ConnectorPresenceDay, error)
 	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ListConnectorStatusesRow, error)
+	// The variables of a charge station that the filter selects, ordered byte by byte (COLLATE
+	// "C", as the other backends compare) by their key; what is missing comes first. A
+	// max_rows of null is every row.
+	ListDeviceModelVariables(ctx context.Context, arg ListDeviceModelVariablesParams) ([]DeviceModelVariable, error)
 	ListDeviceReports(ctx context.Context, arg ListDeviceReportsParams) ([]DeviceReport, error)
 	ListDiagnosticsRequests(ctx context.Context, arg ListDiagnosticsRequestsParams) ([]DiagnosticsRequest, error)
 	ListDisplayMessages(ctx context.Context, chargeStationID string) ([]DisplayMessage, error)
@@ -474,6 +488,7 @@ type Querier interface {
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
 	PurgePublishedOutboxEventsBatch(ctx context.Context, publishedAt pgtype.Timestamptz) (int64, error)
+	PutDeviceModelReportRequest(ctx context.Context, arg PutDeviceModelReportRequestParams) error
 	// The frames of a station in a time range, the newest first, after the cursor when there
 	// is one. An empty array of actions or message types selects all of them. The paired form
 	// (only the Calls, each with its reply) is written by hand in message_log.go: sqlc types
@@ -638,6 +653,11 @@ type Querier interface {
 	// when the charge station is not registered.
 	UpsertChargingProfile(ctx context.Context, arg UpsertChargingProfileParams) error
 	UpsertConnectorStatus(ctx context.Context, arg UpsertConnectorStatusParams) error
+	// The rows come as one JSON array of objects (the columns below, without the org and the
+	// charge station), so that a part of a report is stored in one statement. A field that is
+	// null does not replace what is stored; the report of a row is only replaced by a report;
+	// a WriteOnly attribute never keeps a value. Each key comes at most once in rows.
+	UpsertDeviceModelVariables(ctx context.Context, arg UpsertDeviceModelVariablesParams) error
 	UpsertDiagnosticsRequest(ctx context.Context, arg UpsertDiagnosticsRequestParams) error
 	UpsertDiagnosticsStatus(ctx context.Context, arg UpsertDiagnosticsStatusParams) error
 	UpsertFirmwareUpdateRequest(ctx context.Context, arg UpsertFirmwareUpdateRequestParams) error

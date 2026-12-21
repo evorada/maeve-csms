@@ -26,7 +26,7 @@ import (
 // the stations, the tracker the transactions.
 func (f *fixture) router201(resolver *tenancy.Resolver) transport.MessageHandler {
 	return handlers201.NewRouter(f.emitter, f.clock, f.store, resolver, nil, nil, nil, nil, time.Minute,
-		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, f.tracker, nil, nil)
+		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, f.tracker, nil, nil)
 }
 
 // call201 has the router handle a call of the OCPP 2.0.1 station and returns the payload
@@ -358,5 +358,86 @@ func TestReportsAreCollectedThroughTheRouterOfOcpp201(t *testing.T) {
 		})
 	}
 	require.Len(t, answers[false], 5)
+	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
+}
+
+// A booted OCPP 2.0.1 charge station without a device model is asked for its base report;
+// the parts of its report land on the GetBaseReport, which is complete after the last
+// one, and the variables are in the device model. A charge station whose tenant is
+// suspended boots, reports and charges like any other.
+func TestTheDeviceModelIsReportedThroughTheRouterOfOcpp201(t *testing.T) {
+	answers := map[bool][]string{}
+	for name, suspended := range map[string]bool{"active tenant": false, "suspended tenant": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			resolver := &tenancy.Resolver{Stations: f.store}
+			if suspended {
+				require.NoError(t, f.store.PutTenant(ctx, &store.Tenant{OrgId: testOrgId, Path: store.OrgPathLabel(testOrgId),
+					Slug: "tenant-a", OrgKey: "k7f2", Hostnames: []string{"a.example"}}))
+				found, err := f.store.SetTenantStatus(ctx, testOrgId, store.TenantStatusSuspended)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.store.SetChargeStationAuth(ctx, testStation201, &store.ChargeStationAuth{OrgId: testOrgId}))
+				resolver = &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: f.store, Stations: f.store}
+				f.service.Registry = f.store
+			}
+			baseReports := &handlers201.BaseReports{Store: f.store, Commands: f.service, Orgs: resolver, Clock: f.clock}
+			router := handlers201.NewRouter(f.emitter, f.clock, f.store, resolver, nil, nil, nil, nil, time.Minute,
+				schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, baseReports, f.tracker, nil, nil)
+			call := func(action, messageId, payload string) {
+				answers[suspended] = append(answers[suspended], string(call201(t, f, router, action, messageId, payload)))
+			}
+
+			call("BootNotification", "boot-1", `{"reason":"PowerUp","chargingStation":{"model":"m","vendorName":"v"}}`)
+			var messageId string
+			require.Eventually(t, func() bool {
+				for _, s := range f.emitter.sent() {
+					if s.msg.MessageType == transport.MessageTypeCall && s.msg.Action == "GetBaseReport" {
+						messageId = s.msg.MessageId
+						return true
+					}
+				}
+				return false
+			}, 5*time.Second, 10*time.Millisecond, "the station is asked for its base report")
+			cmd := f.waitStatus(messageId, store.CommandStatusSent)
+			assert.Equal(t, ptr("svc:device-model"), cmd.Actor)
+			require.NotNil(t, cmd.RequestId)
+			requestId := *cmd.RequestId
+			router.Handle(ctx, testStation201, result(cmd, `{"status":"Accepted"}`))
+			f.waitStatus(cmd.Id, store.CommandStatusAccepted)
+
+			variable := func(component, name, value string) string {
+				return fmt.Sprintf(`{"component":{"name":%q},"variable":{"name":%q},"variableAttribute":[{"value":%q,"mutability":"ReadWrite"}],`+
+					`"variableCharacteristics":{"dataType":"integer","supportsMonitoring":true}}`, component, name, value)
+			}
+			call("NotifyReport", "report-0", fmt.Sprintf(`{"requestId":%d,"generatedAt":"2026-11-27T12:00:00Z","seqNo":0,"tbc":true,"reportData":[%s]}`,
+				requestId, variable("OCPPCommCtrlr", "HeartbeatInterval", "300")))
+			assert.Equal(t, commands.ProgressReceiving, f.progress(cmd.Id).State)
+			call("NotifyReport", "report-1", fmt.Sprintf(`{"requestId":%d,"generatedAt":"2026-11-27T12:00:01Z","seqNo":1,"tbc":false,"reportData":[%s]}`,
+				requestId, variable("DeviceDataCtrlr", "ItemsPerMessage", "4")))
+
+			progress := f.progress(cmd.Id)
+			assert.Equal(t, commands.ProgressComplete, progress.State)
+			require.Len(t, progress.Notifications, 2)
+			assert.Equal(t, "NotifyReport", progress.Notifications[1].Action)
+			assert.JSONEq(t, fmt.Sprintf(`{"requestId":%d,"seqNo":1,"tbc":false,"generatedAt":"2026-11-27T12:00:01Z","items":1}`, requestId),
+				string(progress.Notifications[1].Payload))
+
+			req, err := f.store.GetDeviceModelReportRequest(ctx, testStation201, requestId)
+			require.NoError(t, err)
+			assert.Equal(t, store.DeviceModelReportComplete, req.Status)
+			assert.Equal(t, 2, req.Frames)
+			assert.Equal(t, &cmd.Id, req.CommandId)
+			_, total, err := f.store.ListDeviceModelVariables(ctx, testStation201, store.DeviceModelFilter{})
+			require.NoError(t, err)
+			assert.Equal(t, 2, total)
+
+			call("TransactionEvent", "te-1", transactionEvent("Started", 0, "tx-1", nil, ""))
+			transaction, err := f.store.FindTransaction(ctx, testStation201, "tx-1")
+			require.NoError(t, err)
+			assert.NotNil(t, transaction, "the station charges")
+		})
+	}
 	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
 }

@@ -29,6 +29,9 @@ type BootNotificationHandler struct {
 	// TenantConfig gives the heartbeat interval of the tenant of a charge station. It
 	// may be nil.
 	TenantConfig *tenancy.ConfigProvider
+	// BaseReports, when set, asks the accepted station for the report of its device
+	// model when the manager has none (configuration [ocpp201] auto_base_report).
+	BaseReports *BaseReports
 }
 
 func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -88,9 +91,17 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 		}
 	}
 
-	return &types.BootNotificationResponseJson{
+	response := &types.BootNotificationResponseJson{
 		CurrentTime: b.Clock.Now().Format(time.RFC3339),
 		Interval:    int(b.TenantConfig.HeartbeatIntervalForStation(ctx, chargeStationId, time.Duration(b.HeartbeatInterval)*time.Second).Seconds()),
 		Status:      types.RegistrationStatusEnumTypeAccepted,
-	}, nil
+	}
+
+	// the answer does not wait for the report request, and nothing of it changes the answer
+	if b.BaseReports != nil && response.Status == types.RegistrationStatusEnumTypeAccepted {
+		reportCtx := context.WithoutCancel(ctx)
+		go b.BaseReports.RequestIfMissing(reportCtx, chargeStationId)
+	}
+
+	return response, nil
 }

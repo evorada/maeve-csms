@@ -432,19 +432,52 @@ func TestSessionLimitOfAnOcpp201Transaction(t *testing.T) {
 	}
 }
 
-func TestSetSessionLimitOfAnOcpp201TransactionSendsTheUnitAsRequested(t *testing.T) {
-	// the device model of an OCPP 2.0.1 charge station is not read: the unit is sent and
-	// the charge station accepts or rejects it
-	f := newWrappersFixture(t)
-	runningTransaction201(t, f.engine, 2)
-	require.NoError(t, f.engine.UpdateChargeStationSettings(context.Background(), stationOfA201, &store.ChargeStationSettings{
-		ChargeStationId: stationOfA201,
-		Settings: map[string]*store.ChargeStationSetting{"ChargingScheduleAllowedChargingRateUnit": {
-			Value: "Current", Status: store.ChargeStationSettingStatusAccepted}},
-	}))
+func TestSetSessionLimitOfAnOcpp201TransactionChecksTheRateUnitOfTheDeviceModel(t *testing.T) {
+	rateUnit := func(value *string, mutability string) *store.DeviceModelVariable {
+		return &store.DeviceModelVariable{
+			DeviceModelKey: store.DeviceModelKey{ComponentName: "SmartChargingCtrlr", VariableName: "RateUnit"},
+			Value:          value, Mutability: &mutability, Source: store.DeviceModelSourceReport,
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// rateUnit (may be nil) is the SmartChargingCtrlr.RateUnit of stationOfA201
+		rateUnit *store.DeviceModelVariable
+		unit     string
+		sent     bool
+	}{
+		{"W is refused when the charge station takes A only", rateUnit(ptr("A"), "ReadOnly"), "W", false},
+		{"A is sent when the charge station takes A only", rateUnit(ptr("A"), "ReadOnly"), "A", true},
+		{"W is sent when the charge station takes both", rateUnit(ptr("A, W"), "ReadOnly"), "W", true},
+		{"W is sent when the device model has no RateUnit", nil, "W", true},
+		{"W is sent when RateUnit has no value", rateUnit(nil, "ReadOnly"), "W", true},
+		{"W is sent when RateUnit is empty", rateUnit(ptr(""), "ReadOnly"), "W", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWrappersFixture(t)
+			runningTransaction201(t, f.engine, 2)
+			// the OCPP 1.6 key is not read for an OCPP 2.0.1 charge station
+			require.NoError(t, f.engine.UpdateChargeStationSettings(context.Background(), stationOfA201, &store.ChargeStationSettings{
+				ChargeStationId: stationOfA201,
+				Settings: map[string]*store.ChargeStationSetting{"ChargingScheduleAllowedChargingRateUnit": {
+					Value: "Current", Status: store.ChargeStationSettingStatusAccepted}},
+			}))
+			if tc.rateUnit != nil {
+				require.NoError(t, f.engine.UpsertDeviceModelVariables(context.Background(), orgA, stationOfA201,
+					[]*store.DeviceModelVariable{tc.rateUnit}))
+			}
 
-	rr := f.call(commandCaller(), http.MethodPut, limitPath(stationOfA201, limitTransaction201), `{"limit":7400,"unit":"W"}`)
-	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-	require.Len(t, f.sentCalls(), 1)
-	assert.Contains(t, string(f.sentCalls()[0].RequestPayload), `"chargingRateUnit":"W"`)
+			rr := f.call(commandCaller(), http.MethodPut, limitPath(stationOfA201, limitTransaction201), `{"limit":16,"unit":"`+tc.unit+`"}`)
+			if !tc.sent {
+				require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+				assert.Contains(t, rr.Body.String(), "unit_not_supported")
+				assert.Contains(t, rr.Body.String(), "SmartChargingCtrlr.RateUnit")
+				assert.Empty(t, f.sentCalls())
+				return
+			}
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			require.Len(t, f.sentCalls(), 1)
+			assert.Contains(t, string(f.sentCalls()[0].RequestPayload), `"chargingRateUnit":"`+tc.unit+`"`)
+		})
+	}
 }

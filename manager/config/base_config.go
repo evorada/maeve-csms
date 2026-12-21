@@ -204,6 +204,7 @@ var DefaultConfig = BaseConfig{
 	Ocpp201: Ocpp201Config{
 		CostUpdatedInterval: DefaultCostUpdatedInterval.String(),
 		CostUpdatedMinDelta: DefaultCostUpdatedMinDelta,
+		AutoBaseReport:      true,
 	},
 	MessageLog: MessageLogConfig{
 		Enabled:         true,

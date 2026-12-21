@@ -55,6 +55,29 @@ func TestConfigureOcpp201(t *testing.T) {
 		}
 	})
 
+	bootOf := func(t *testing.T, settings *config.Config) ocpp201.BootNotificationHandler {
+		t.Helper()
+		handler, ok := routerOf(t, settings.Ocpp201Handler).CallRoutes["BootNotification"].Handler.(ocpp201.BootNotificationHandler)
+		require.True(t, ok)
+		return handler
+	}
+
+	t.Run("a booted station is asked for its device model by default", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, ""))
+		require.NoError(t, err)
+		reports := bootOf(t, settings).BaseReports
+		require.NotNil(t, reports)
+		assert.Same(t, settings.Commands, reports.Commands)
+		assert.Equal(t, settings.Storage, reports.Store)
+		assert.Equal(t, settings.TenantResolver, reports.Orgs)
+	})
+
+	t.Run("auto_base_report off", func(t *testing.T) {
+		settings, err := config.Configure(context.TODO(), newConfig(t, "[ocpp201]\nauto_base_report = false\n"))
+		require.NoError(t, err)
+		assert.Nil(t, bootOf(t, settings).BaseReports)
+	})
+
 	t.Run("cost_updated_interval and cost_updated_min_delta", func(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newConfig(t, "[ocpp201]\ncost_updated_interval = \"0s\"\ncost_updated_min_delta = 0.0\n"))
 		require.NoError(t, err)

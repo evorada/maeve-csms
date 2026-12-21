@@ -324,7 +324,7 @@ func TestNewRouterGivesTheSessionServiceToTheTransactionEventHandler(t *testing.
 
 	router, ok := handlers.NewRouter(&fakeEmitter{}, clk, engine, &tenancy.Resolver{Stations: engine}, nil,
 		&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{}, 5*time.Minute, schemas.OcppSchemas,
-		nil, nil, nil, service, nil, nil, nil, nil, nil, nil, nil).(*msghandlers.Router)
+		nil, nil, nil, service, nil, nil, nil, nil, nil, nil, nil, nil).(*msghandlers.Router)
 	require.True(t, ok)
 
 	handler, ok := router.CallRoutes["TransactionEvent"].Handler.(handlers.TransactionEventHandler)

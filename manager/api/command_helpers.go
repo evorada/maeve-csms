@@ -40,6 +40,12 @@ func (s *Server) queueVersion(ctx context.Context, stationKey string) (transport
 	if s.commands == nil {
 		return "", nil
 	}
+	return s.bootedVersion(ctx, stationKey)
+}
+
+// bootedVersion returns the OCPP version that the charge station booted with, "" for one
+// that never booted.
+func (s *Server) bootedVersion(ctx context.Context, stationKey string) (transport.OcppVersion, error) {
 	details, err := s.store.LookupChargeStationRuntimeDetails(ctx, stationKey)
 	if err != nil {
 		return "", fmt.Errorf("looking up the OCPP version of %s: %w", stationKey, err)
@@ -158,6 +164,21 @@ func (s *Server) enqueueFor(w http.ResponseWriter, r *http.Request, csId, action
 //
 // Like the command API it never refuses a command because the tenant is suspended.
 func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
+	cmd := s.newCommand(w, r, csId, permission, action, payload)
+	if cmd == nil {
+		return nil
+	}
+	queued, err := s.commands.Enqueue(r.Context(), cmd)
+	if err != nil {
+		renderEnqueueError(w, r, err)
+		return nil
+	}
+	return queued
+}
+
+// newCommand builds the command of enqueueWithPermission without queueing it. When the
+// caller may not queue it the request is answered and nil is returned.
+func (s *Server) newCommand(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
 	orgId, p, ok := s.commandOrg(w, r, csId, permission)
 	if !ok {
 		return nil
@@ -183,12 +204,7 @@ func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, c
 		jti := p.Jti
 		cmd.Jti = &jti
 	}
-	queued, err := s.commands.Enqueue(r.Context(), cmd)
-	if err != nil {
-		renderEnqueueError(w, r, err)
-		return nil
-	}
-	return queued
+	return cmd
 }
 
 // commandOrg returns the org that owns the charge station and the caller, who needs the

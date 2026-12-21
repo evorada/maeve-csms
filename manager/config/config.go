@@ -433,7 +433,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
-	costUpdateSettings, err := parseOcpp201Config(&cfg.Ocpp201)
+	ocpp201Options, err := parseOcpp201Config(&cfg.Ocpp201)
 	if err != nil {
 		return nil, err
 	}
@@ -756,7 +756,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.StatusRecorder,
 			c.Events,
 			c.SessionRules,
-			getCostUpdates(costUpdateSettings, c.Commands),
+			getCostUpdates(ocpp201Options, c.Commands),
+			getBaseReports(ocpp201Options, c.Commands, c.Storage, c.TenantResolver),
 			commandTracker201(c.CommandTracker),
 			nil, // no vendor routes of DataTransfer
 			nil)

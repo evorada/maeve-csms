@@ -73,6 +73,9 @@ type ChargeStationSettingsStore interface {
 	LookupChargeStationSettings(ctx context.Context, chargeStationId string) (*ChargeStationSettings, error)
 	ListChargeStationSettings(ctx context.Context, pageSize int, previousChargeStationId string) ([]*ChargeStationSettings, error)
 	DeleteChargeStationSettings(ctx context.Context, chargeStationId string) error
+	// DeleteChargeStationSettingKeys removes the settings with the keys from the settings
+	// of the charge station and keeps the others. A key that is not there is no error.
+	DeleteChargeStationSettingKeys(ctx context.Context, chargeStationId string, keys []string) error
 }
 
 // ChargeStationRuntimeDetails is what a charge station reported about itself when it

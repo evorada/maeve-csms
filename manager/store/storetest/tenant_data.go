@@ -555,7 +555,8 @@ func (f *tenantDataFixture) secret(name string) string {
 var seededTenantDatasets = []store.TenantDataset{
 	"tenant", "tenant_hostnames", "locations", "evses", "connectors", "stations", "station_settings", "token_groups", "tokens",
 	"tariffs", "tariff_versions", "transactions", "cdrs", "reservations", "charging_profiles", "local_auth_list",
-	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history", "trust_anchors",
+	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
+	"device_model_variables", "device_model_report_requests", "trust_anchors",
 	"files", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
@@ -648,6 +649,25 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 	require.NoError(t, s.AppendStatusHistory(ctx, &store.StatusHistoryEntry{
 		OrgId: orgId, StationKey: f.station, ConnectorId: 1, Kind: store.StatusHistoryKindConnector,
 		Status: "Available", Info: ptr("info " + mark), EffectiveAt: tenantDataT0,
+	}))
+
+	// the password of the charge station is WriteOnly: it is never stored, so never exported
+	require.NoError(t, s.UpsertDeviceModelVariables(ctx, orgId, f.station, []*store.DeviceModelVariable{
+		{
+			DeviceModelKey: store.DeviceModelKey{ComponentName: "OCPPCommCtrlr", VariableName: "HeartbeatInterval"},
+			Value:          ptr("300" + mark), Mutability: ptr("ReadWrite"), DataType: ptr("integer"),
+			Source: store.DeviceModelSourceReport, ReportRequestId: ptr(n), UpdatedAt: tenantDataT0,
+		},
+		{
+			DeviceModelKey: store.DeviceModelKey{ComponentName: "SecurityCtrlr", VariableName: "BasicAuthPassword"},
+			Value:          ptr(f.secret("DEVICE-MODEL-PASSWORD")), Mutability: ptr(store.DeviceModelWriteOnly),
+			Source: store.DeviceModelSourceReport, ReportRequestId: ptr(n), UpdatedAt: tenantDataT0,
+		},
+	}))
+	require.NoError(t, s.PutDeviceModelReportRequest(ctx, &store.DeviceModelReportRequest{
+		OrgId: orgId, StationKey: f.station, RequestId: n, Kind: store.DeviceModelReportBase,
+		ReportBase: ptr(store.DeviceModelFullInventory), Status: store.DeviceModelReportComplete,
+		RequestedAt: tenantDataT0, Frames: 1, LastSeqNo: ptr(0),
 	}))
 
 	_, anchor := pki.newIntermediate(t, orgId, 1)

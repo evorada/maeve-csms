@@ -118,6 +118,25 @@ func (s *Store) DeleteChargeStationSettings(ctx context.Context, chargeStationId
 	return nil
 }
 
+func (s *Store) DeleteChargeStationSettingKeys(ctx context.Context, chargeStationId string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	updates := make([]firestore.Update, len(keys))
+	for i, key := range keys {
+		// a path of one field: the keys hold '/' and ';'
+		updates[i] = firestore.Update{FieldPath: firestore.FieldPath{key}, Value: firestore.Delete}
+	}
+	_, err := s.client.Doc(fmt.Sprintf("ChargeStationSettings/%s", chargeStationId)).Update(ctx, updates)
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete charge station setting keys %s: %w", chargeStationId, err)
+	}
+	return nil
+}
+
 func mapChargeStationSettings(csData map[string]*chargeStationSetting) map[string]*store.ChargeStationSetting {
 	var settings = make(map[string]*store.ChargeStationSetting)
 	for k, v := range csData {

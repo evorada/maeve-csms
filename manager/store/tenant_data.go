@@ -802,6 +802,18 @@ func buildTenantDatasets() []TenantDatasetSpec {
 		{Name: "presence", Table: "connector_presence_days", Owner: TenantDataOwnerOrg,
 			Columns: plain("org_id", "station_key", "evse_id", "connector_id", "subject_key", "day", "first_seen", "last_seen"),
 			OrderBy: []string{"station_key", "evse_id", "connector_id", "day"}},
+		// a WriteOnly attribute, such as the password of the charge station, is stored
+		// without its value
+		{Name: "device_model_variables", Table: "device_model_variables", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "station_key", "component_name", "component_instance", "evse_id", "connector_id",
+				"variable_name", "variable_instance", "attribute_type", "value", "mutability", "persistent", "constant",
+				"data_type", "unit", "min_limit", "max_limit", "values_list", "supports_monitoring", "source",
+				"report_request_id", "value_status", "updated_at"),
+			OrderBy: []string{"id"}},
+		{Name: "device_model_report_requests", Table: "device_model_report_requests", Owner: TenantDataOwnerOrg,
+			Columns: plain("org_id", "station_key", "request_id", "kind", "report_base", "status", "command_id", "requested_at",
+				"generated_at", "last_seq_no", "frames", "completed_at"),
+			OrderBy: []string{"station_key", "request_id"}},
 		{Name: "trust_anchors", Table: "tenant_trust_anchors", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "kind", "label", "certificate_pem", "fingerprint_sha256", "subject", "not_before",
 				"not_after", "issuing_ca_id", "chain_pem", "generation", "signing", "revoked_at", "revocation_reason",

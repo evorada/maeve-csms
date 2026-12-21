@@ -52,6 +52,15 @@ LIMIT $2;
 -- name: DeleteChargeStationSettings :exec
 DELETE FROM charge_station_settings WHERE charge_station_id = $1;
 
+-- Removes the keys from the settings of a charge station and keeps the others. Settings that
+-- are not a JSON object are left alone.
+-- name: DeleteChargeStationSettingKeys :exec
+UPDATE charge_station_settings
+SET settings = settings - sqlc.arg('setting_keys')::text[], updated_at = NOW()
+WHERE charge_station_id = sqlc.arg('charge_station_id')
+  AND jsonb_typeof(settings) = 'object'
+  AND settings ?| sqlc.arg('setting_keys')::text[];
+
 -- Runtime
 -- name: GetChargeStationRuntime :one
 SELECT * FROM charge_station_runtime WHERE charge_station_id = $1;

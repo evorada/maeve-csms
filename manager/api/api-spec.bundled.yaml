@@ -3667,10 +3667,14 @@ paths:
                 $ref: '#/components/schemas/Status'
   /cs/{csId}/variables:
     get:
-      summary: Get charge station variables (OCPP 2.0.1)
+      summary: Get the device model of a charge station (OCPP 2.0.1)
       description: |
-        Retrieves variables from a charge station using OCPP 2.0.1 GetVariables.
-        Optionally filter by component and/or variable name.
+        Lists the device model that the manager keeps of an OCPP 2.0.1 charge station: one
+        item for each attribute (Actual, Target, MinSet, MaxSet) of each variable of each
+        component, as the charge station last reported it (NotifyReport) or answered about
+        it (GetVariables, SetVariables). The value of a WriteOnly attribute, such as the
+        password of the charge station, is never kept. Ordered by component, EVSE,
+        connector, variable and attribute type.
       operationId: getChargeStationVariables
       x-permission: cpms.station.read
       parameters:
@@ -3683,23 +3687,55 @@ paths:
             maxLength: 80
         - name: component
           in: query
-          description: Filter by component name
+          description: Only the variables of the component with this name
           required: false
           schema:
             type: string
+            maxLength: 50
         - name: variable
           in: query
-          description: Filter by variable name
+          description: Only the variables with this name
           required: false
           schema:
             type: string
+            maxLength: 50
+        - name: evseId
+          in: query
+          description: Only the variables of components of this EVSE
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          description: The most items to return
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: offset
+          in: query
+          description: How many items to skip
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         '200':
-          description: Variables response
+          description: A page of the device model
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/VariablesResponse'
+        '400':
+          description: The charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -3718,6 +3754,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep the device model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         default:
           description: Unexpected error
           content:
@@ -3725,10 +3767,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
     patch:
-      summary: Set charge station variables (OCPP 2.0.1)
+      summary: Set variables of a charge station (OCPP 2.0.1)
       description: |
-        Sets variable values on a charge station using OCPP 2.0.1 SetVariables.
-        Returns 202 Accepted with per-variable results.
+        Queues SetVariables commands for an OCPP 2.0.1 charge station: the variables are
+        sent in as few commands as the charge station takes (DeviceDataCtrlr
+        ItemsPerMessage of SetVariables in its device model, 10 when it is not known), in
+        the order given. The results go to the device model as the charge station answers.
+        Every command is checked before the first one is queued.
       operationId: setChargeStationVariables
       x-permission: cpms.station.write
       parameters:
@@ -3747,11 +3792,17 @@ paths:
               $ref: '#/components/schemas/VariablesChangeRequest'
       responses:
         '202':
-          description: Accepted - variable change initiated
+          description: The commands that were queued
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/VariablesChangeResponse'
+                $ref: '#/components/schemas/VariablesQueuedResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -3766,6 +3817,206 @@ paths:
                 $ref: '#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/variables:get:
+    post:
+      summary: Read variables of a charge station (OCPP 2.0.1)
+      description: |
+        Queues GetVariables commands for an OCPP 2.0.1 charge station, in as few commands
+        as the charge station takes (DeviceDataCtrlr ItemsPerMessage of GetVariables, 10
+        when it is not known). The results go to the device model (GET
+        /cs/{csId}/variables) as the charge station answers.
+      operationId: getChargeStationVariablesFromStation
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VariablesGetRequest'
+      responses:
+        '202':
+          description: The commands that were queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VariablesQueuedResponse'
+        '400':
+          description: The request is not valid, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/device-model:refresh:
+    post:
+      summary: Ask a charge station for a report of its device model (OCPP 2.0.1)
+      description: |
+        Queues a GetBaseReport (with reportBase) or a GetReport (with componentVariables
+        and/or componentCriteria) for an OCPP 2.0.1 charge station. The parts of the
+        report go to the device model as they arrive; the progress of the report is at
+        GET /cs/{csId}/device-model/reports/{requestId}.
+      operationId: refreshChargeStationDeviceModel
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceModelRefreshRequest'
+      responses:
+        '202':
+          description: The command that was queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceModelRefreshResponse'
+        '400':
+          description: The request gives both a report base and criteria, or neither, or the charge station is not an OCPP 2.0.1 charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /cs/{csId}/device-model/reports/{requestId}:
+    get:
+      summary: Get a report request of a charge station (OCPP 2.0.1)
+      description: |
+        The progress of a report of the device model of a charge station: Requested until
+        the charge station answers, then its answer (Accepted, Rejected, NotSupported,
+        EmptyResultSet), Receiving while the parts arrive and Complete after the last one.
+      operationId: getChargeStationDeviceModelReport
+      x-permission: cpms.station.read
+      parameters:
+        - name: csId
+          in: path
+          description: The charge station identifier
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - name: requestId
+          in: path
+          description: The requestId of the report
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The report request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceModelReportRequest'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: Unknown charge station, or no report with this requestId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '501':
+          description: The storage engine of the manager does not keep the device model
           content:
             application/json:
               schema:
@@ -11393,84 +11644,168 @@ components:
           type: string
           format: uuid
           description: The command that changes the key (OCPP 1.6 charge stations)
+    DeviceModelComponent:
+      type: object
+      description: A component of the device model of an OCPP 2.0.1 charge station
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Component name
+        instance:
+          type: string
+          maxLength: 50
+          description: Component instance
+        evse:
+          $ref: '#/components/schemas/DeviceModelEvse'
+    DeviceModelEvse:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: integer
+          minimum: 0
+          description: EVSE identifier
+        connectorId:
+          type: integer
+          minimum: 0
+          description: Connector identifier
+    DeviceModelVariableName:
+      type: object
+      description: A variable of a component of the device model of an OCPP 2.0.1 charge station
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Variable name
+        instance:
+          type: string
+          maxLength: 50
+          description: Variable instance
+    DeviceModelAttributeType:
+      type: string
+      description: An attribute of a variable; Actual when it is not given
+      enum:
+        - Actual
+        - Target
+        - MinSet
+        - MaxSet
+    DeviceModelVariable:
+      type: object
+      description: An attribute of a variable of the device model of an OCPP 2.0.1 charge station
+      required:
+        - component
+        - variable
+        - attributeType
+        - variableAttribute
+        - source
+        - updatedAt
+      properties:
+        component:
+          $ref: '#/components/schemas/DeviceModelComponent'
+        variable:
+          $ref: '#/components/schemas/DeviceModelVariableName'
+        attributeType:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        variableAttribute:
+          type: array
+          description: The attribute of the item (one element)
+          items:
+            $ref: '#/components/schemas/DeviceModelVariableAttribute'
+        dataType:
+          type: string
+          description: The data type of the variable (string, decimal, integer, dateTime, boolean, OptionList, SequenceList, MemberList)
+        unit:
+          type: string
+          description: The unit of the variable
+        minLimit:
+          type: number
+          format: double
+          description: The lowest value of the variable
+        maxLimit:
+          type: number
+          format: double
+          description: The highest value of the variable, or its longest length
+        valuesList:
+          type: string
+          description: The values that the variable may take, comma separated
+        supportsMonitoring:
+          type: boolean
+          description: Whether the variable can be monitored
+        source:
+          type: string
+          enum:
+            - report
+            - get
+            - set
+          description: Where the item last came from (NotifyReport, GetVariables or SetVariables)
+        valueStatus:
+          type: string
+          description: The last status that the charge station gave for the attribute in a GetVariables or SetVariables result
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the item was last written
+    DeviceModelVariableAttribute:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        value:
+          type: string
+          description: Variable value; never given for a WriteOnly attribute
+        mutability:
+          type: string
+          enum:
+            - ReadOnly
+            - WriteOnly
+            - ReadWrite
+          description: Whether the variable can be changed
+        persistent:
+          type: boolean
+          description: Whether the variable persists across reboots
+        constant:
+          type: boolean
+          description: Whether the variable is constant
     VariablesResponse:
       type: object
-      description: Variables response from GetVariables (OCPP 2.0.1)
+      description: A page of the device model of an OCPP 2.0.1 charge station
       required:
         - variables
+        - total
+        - limit
+        - offset
       properties:
         variables:
           type: array
-          description: List of variables with their values
+          description: One item for each attribute of each variable
           items:
-            type: object
-            required:
-              - component
-              - variable
-              - variableAttribute
-            properties:
-              component:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
-              variable:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
-              variableAttribute:
-                type: array
-                description: Variable attributes
-                items:
-                  type: object
-                  properties:
-                    value:
-                      type: string
-                      description: Variable value
-                    mutability:
-                      type: string
-                      enum:
-                        - ReadOnly
-                        - WriteOnly
-                        - ReadWrite
-                      description: Whether the variable can be changed
-                    persistent:
-                      type: boolean
-                      description: Whether the variable persists across reboots
-                    constant:
-                      type: boolean
-                      description: Whether the variable is constant
+            $ref: '#/components/schemas/DeviceModelVariable'
+        total:
+          type: integer
+          description: How many items the filters select in all
+        limit:
+          type: integer
+          description: The most items of the page
+        offset:
+          type: integer
+          description: How many items were skipped
     VariablesChangeRequest:
       type: object
-      description: Request to set variable values (OCPP 2.0.1)
+      description: Variables to set on an OCPP 2.0.1 charge station
       required:
         - variables
       properties:
         variables:
           type: array
-          description: Variables to set
+          description: Variables to set, sent in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
@@ -11479,79 +11814,161 @@ components:
               - attributeValue
             properties:
               component:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
               attributeValue:
                 type: string
+                maxLength: 1000
                 description: Value to set
-    VariablesChangeResponse:
+    VariablesGetRequest:
       type: object
-      description: Response from SetVariables (OCPP 2.0.1)
+      description: Variables to read from an OCPP 2.0.1 charge station
       required:
-        - results
+        - variables
       properties:
-        results:
+        variables:
           type: array
-          description: Per-variable change results
+          description: Variables to read, asked in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
               - component
               - variable
-              - attributeStatus
             properties:
               component:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                  - name
-                properties:
-                  name:
-                    type: string
-              attributeStatus:
-                type: string
-                enum:
-                  - Accepted
-                  - Rejected
-                  - UnknownComponent
-                  - UnknownVariable
-                  - NotSupportedAttributeType
-                  - RebootRequired
-                description: Result of the variable change
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
+    VariablesQueuedResponse:
+      type: object
+      description: The commands that were queued, in the order of the variables
+      required:
+        - commands
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariablesQueuedCommand'
+    VariablesQueuedCommand:
+      type: object
+      required:
+        - id
+        - variables
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        variables:
+          type: integer
+          description: How many variables the command holds
+    DeviceModelRefreshRequest:
+      type: object
+      description: |
+        The report to ask for: reportBase for a GetBaseReport, or componentVariables and/or
+        componentCriteria for a GetReport. One of the two shapes must be given, not both.
+      properties:
+        reportBase:
+          type: string
+          enum:
+            - FullInventory
+            - ConfigurationInventory
+            - SummaryInventory
+        componentVariables:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required:
+              - component
+            properties:
+              component:
+                $ref: '#/components/schemas/DeviceModelComponent'
+              variable:
+                $ref: '#/components/schemas/DeviceModelVariableName'
+        componentCriteria:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            enum:
+              - Active
+              - Available
+              - Enabled
+              - Problem
+    DeviceModelRefreshResponse:
+      type: object
+      required:
+        - commandId
+        - requestId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The requestId of the report (GET /cs/{csId}/device-model/reports/{requestId})
+    DeviceModelReportRequest:
+      type: object
+      description: A report of its device model that an OCPP 2.0.1 charge station was asked for, or sent without being asked
+      required:
+        - requestId
+        - kind
+        - status
+        - requestedAt
+        - frames
+      properties:
+        requestId:
+          type: integer
+        kind:
+          type: string
+          enum:
+            - base
+            - custom
+          description: base for a GetBaseReport, custom for a GetReport
+        reportBase:
+          type: string
+          description: The report base of a GetBaseReport
+        status:
+          type: string
+          enum:
+            - Requested
+            - Accepted
+            - Rejected
+            - NotSupported
+            - EmptyResultSet
+            - Receiving
+            - Complete
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the report
+        requestedAt:
+          type: string
+          format: date-time
+        generatedAt:
+          type: string
+          format: date-time
+          description: When the charge station made the last part of the report
+        lastSeqNo:
+          type: integer
+          description: The sequence number of the last part of the report
+        frames:
+          type: integer
+          description: How many parts of the report were stored
+        completedAt:
+          type: string
+          format: date-time
     MessagePriorityEnum:
       type: string
       enum:
