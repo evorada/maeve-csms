@@ -290,6 +290,7 @@ func TestTrustStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 			"no root":          {func(ca *store.PlatformIssuingCA) { ca.RootCertificatePem = "" }, "rootCertificatePem"},
 			"no key reference": {func(ca *store.PlatformIssuingCA) { ca.KeyRef = "" }, "keyRef"},
 			"a key, not a reference": {func(ca *store.PlatformIssuingCA) {
+				//#nosec G101 - no key: a few bytes between the markers of one, which a store must refuse
 				ca.KeyRef = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----\n"
 			}, "keyRef"},
 			"a reference of an unknown scheme": {func(ca *store.PlatformIssuingCA) { ca.KeyRef = "https://vault.example/key" }, "keyRef"},
