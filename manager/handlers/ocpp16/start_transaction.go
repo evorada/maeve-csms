@@ -15,6 +15,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -169,7 +170,7 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 
 		tariff := t.pinTariff(ctx, selection, stored, chargeStationId, transactionUuid)
 
-		return t.Events.Emit(ctx, sessionStartedEvent(chargeStationId, req, transactionId, transactionUuid, details, auth.Status, sessionOrgId(stored), tariff))
+		return t.Events.Emit(ctx, sessionStartedEvent(chargeStationId, req, transactionId, transactionUuid, details, auth.Status, sessions.EventOrgId(stored), tariff))
 	})
 	if err != nil {
 		return nil, err
@@ -236,7 +237,7 @@ func (t StartTransactionHandler) recordTokenGroup(ctx context.Context, chargeSta
 	if t.TokenGroups == nil {
 		return
 	}
-	orgId := sessionOrgId(stored)
+	orgId := sessions.EventOrgId(stored)
 	if orgId == "" {
 		orgId = stationOrgId
 	}
@@ -300,7 +301,7 @@ func (t StartTransactionHandler) pinTariff(ctx context.Context, selection *tarif
 	logAttrs := []any{slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionUuid)}
 	// a transaction of the legacy org, or without an org, belongs to the org of its
 	// charge station
-	if orgId := sessionOrgId(stored); orgId != "" && !strings.EqualFold(orgId, selection.orgId) {
+	if orgId := sessions.EventOrgId(stored); orgId != "" && !strings.EqualFold(orgId, selection.orgId) {
 		selection.otherOrgId = orgId
 		return nil
 	}
@@ -341,48 +342,23 @@ func (t StartTransactionHandler) pinTariffOfOtherOrg(ctx context.Context, select
 
 // sessionStartedEvent is the session.started event of a transaction with the details
 // that were stored for it, and the authorisation status that the station gets. orgId is
-// the org of the stored transaction (sessionOrgId): "" leaves it to the emitter, which
-// takes the org of the charge station. tariff is the tariff that was stored with the
-// transaction, nil when it has none.
+// the org of the stored transaction (sessions.EventOrgId): "" leaves it to the emitter,
+// which takes the org of the charge station. tariff is the tariff that was stored with
+// the transaction, nil when it has none.
 func sessionStartedEvent(chargeStationId string, req *types.StartTransactionJson, transactionId int, transactionUuid string,
 	details *store.TransactionDetails, authStatus, orgId string, tariff *tariffs.Choice) events.Event {
-	var tariffId, tariffSource *string
-	var tariffVersion *int
-	if tariff != nil {
-		source := string(tariff.Source)
-		tariffSource = &source
-		if tariff.TariffId != "" {
-			id, version := tariff.TariffId, tariff.Version
-			tariffId, tariffVersion = &id, &version
-		}
-	}
-	return events.Event{
-		Type:         events.TypeSessionStarted,
-		OrgId:        orgId,
-		StationKey:   chargeStationId,
-		ResourceType: events.ResourceSession,
-		ResourceId:   transactionUuid,
-		Actor:        events.StationActor(chargeStationId),
-		Data: events.SessionStartedData{
-			StationKey:        chargeStationId,
-			StationId:         events.StationId(chargeStationId),
-			TransactionId:     transactionUuid,
-			OcppTransactionId: strconv.Itoa(transactionId),
-			OcppVersion:       string(transport.OcppVersion16),
-			EvseId:            details.EvseId,
-			ConnectorId:       details.ConnectorId,
-			IdToken:           req.IdTag,
-			TokenType:         idTagTokenType,
-			IdTokenGroup:      details.IdTokenGroup,
-			AuthStatus:        authStatus,
-			StartedAt:         details.StartedAt.UTC(),
-			MeterStartWh:      details.MeterStartWh,
-			ReservationId:     details.ReservationId,
-			TariffId:          tariffId,
-			TariffVersion:     tariffVersion,
-			TariffSource:      tariffSource,
-		},
-	}
+	return sessions.StartedEvent(sessions.Started{
+		StationKey:        chargeStationId,
+		TransactionId:     transactionUuid,
+		OcppTransactionId: strconv.Itoa(transactionId),
+		OcppVersion:       string(transport.OcppVersion16),
+		Details:           details,
+		IdToken:           req.IdTag,
+		TokenType:         idTagTokenType,
+		AuthStatus:        authStatus,
+		OrgId:             orgId,
+		Tariff:            tariff,
+	})
 }
 
 // consumeReservation marks the reservation that the station says the transaction

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
@@ -399,11 +398,11 @@ func TestOcpp201EndedEventMakesOneCdr(t *testing.T) {
 	assert.Equal(t, minute(160), cdr.EndDateTime)
 	assert.Equal(t, store.CdrToken{Uid: testToken, Type: "RFID", ContractId: "ES-ABC-C00000001-X", CountryCode: "ES", PartyId: "ABC"}, cdr.Token)
 	assert.Equal(t, ptr("location"), cdr.TariffSource)
-	// the transactions of OCPP 2.0.1 do not keep their EVSE: the location is that of the
-	// charge station
+	// the transaction keeps the EVSE of its events, so the CDR names it as for OCPP 1.6
 	assert.Equal(t, "LOC-1", cdr.Location.Id)
 	assert.Equal(t, ptr("party-a"), cdr.PartyRef)
-	assert.Equal(t, ptr(cdrs.RemarkNoEvse), cdr.Remark)
+	assert.Equal(t, &f.evse.Id, cdr.EvseUid)
+	assert.Nil(t, cdr.Remark)
 	created := f.created(t)
 	require.Len(t, created, 1)
 	assert.Equal(t, cdr.Id, eventstest.Data[events.CdrCreatedData](t, created[0]).CdrId)

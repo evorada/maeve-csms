@@ -104,6 +104,11 @@ func (s *Store) FindActiveTransaction(ctx context.Context, chargeStationId strin
 	return nil, nil
 }
 
+// FindActiveTransactionForEvse is not implemented by the Firestore backend.
+func (s *Store) FindActiveTransactionForEvse(_ context.Context, _ string, _ int) (*store.Transaction, error) {
+	return nil, fmt.Errorf("FindActiveTransactionForEvse: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) UpdateTransaction(ctx context.Context, chargeStationId, transactionId string, meterValue []store.MeterValue) error {
 	transaction, err := s.FindTransaction(ctx, chargeStationId, transactionId)
 	if err != nil {
@@ -244,6 +249,12 @@ func (s *Store) SetTransactionAnalysis(context.Context, string, string, store.Tr
 // transaction (UpdateTransactionCost).
 func (s *Store) SetTransactionCost(context.Context, string, string, store.TransactionCost) error {
 	return fmt.Errorf("SetTransactionCost: %w", store.ErrNotImplemented)
+}
+
+// AdvanceTransactionSeqNo is not implemented for Firestore, which does not keep the last
+// seqNo of a transaction.
+func (s *Store) AdvanceTransactionSeqNo(context.Context, string, string, int) (bool, error) {
+	return false, fmt.Errorf("AdvanceTransactionSeqNo: %w", store.ErrNotImplemented)
 }
 
 // ListOpenTransactions is not implemented for Firestore.

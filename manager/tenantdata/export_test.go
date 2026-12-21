@@ -110,6 +110,17 @@ func TestMaskRow(t *testing.T) {
 		assert.JSONEq(t, `"RemoteStartTransaction"`, string(row["action"]))
 	})
 
+	t.Run("the data that a station reported on a customer", func(t *testing.T) {
+		row := maskRow(t, "commands", `{
+			"payload":{"requestId":55,"report":true,"clear":false,"idToken":{"idToken":"04A1B2C3D4E5F6","type":"ISO14443"}},
+			"progress":{"state":"complete","notifications":[{"action":"NotifyCustomerInformation","at":"2026-02-16T18:20:00Z",
+				"payload":{"data":"Jane Doe, card 04A1B2C3D4E5F6","seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}}]},
+			"action":"CustomerInformation"}`)
+		assert.NotContains(t, string(row["payload"]), "04A1B2C3D4E5F6")
+		assert.JSONEq(t, `{"state":"complete","notifications":[{"action":"NotifyCustomerInformation","at":"2026-02-16T18:20:00Z",`+
+			`"payload":{"data":"[masked]","seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}}]}`, string(row["progress"]))
+	})
+
 	t.Run("a column that is an identifier in some rows only", func(t *testing.T) {
 		row := maskRow(t, "session_rules", `{"scope":"token","scope_ref":"04A1B2C3D4E5F6"}`)
 		assert.JSONEq(t, `"**********E5F6"`, string(row["scope_ref"]))

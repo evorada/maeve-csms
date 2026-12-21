@@ -3,7 +3,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -11,33 +10,39 @@ import (
 
 	"github.com/go-chi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // GetInstalledCertificates asks the charge station which certificates it has installed.
-// For an OCPP 1.6 charge station it queues a GetInstalledCertificateIds command for a
-// type of certificate that OCPP 1.6 knows (see ocpp16CertificateUse) and answers its id
-// as the operation id; the certificates are the result of the command. The caller needs
-// the permission of the operation, as for other charge stations, which get a
-// certificate query in the store and the charge station id as the operation id.
+// For an OCPP 1.6 or 2.0.1 charge station that booted it queues a
+// GetInstalledCertificateIds command and answers its id as the operation id; the
+// certificates are the result of the command. OCPP 1.6 is asked for a type of
+// certificate that it knows (see ocpp16CertificateUse); OCPP 2.0.1 for the type of the
+// request, or for every type when the request names none. The caller needs the
+// permission of the operation, as for other charge stations, which get a certificate
+// query in the store and the charge station id as the operation id.
 func (s *Server) GetInstalledCertificates(w http.ResponseWriter, r *http.Request, csId string, params GetInstalledCertificatesParams) {
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return
-	}
-	if queue {
+	cmd, answered := s.enqueueForVersion(w, r, csId, tenancy.PermStationRead, func(version transport.OcppVersion) (string, any, error) {
+		if version == transport.OcppVersion201 {
+			payload := &ocpp201.GetInstalledCertificateIdsRequestJson{}
+			if params.CertificateType != nil {
+				payload.CertificateType = []ocpp201.GetCertificateIdUseEnumType{ocpp201.GetCertificateIdUseEnumType(*params.CertificateType)}
+			}
+			return "GetInstalledCertificateIds", payload, nil
+		}
 		certificateUse, err := ocpp16CertificateUse(params.CertificateType)
 		if err != nil {
-			_ = render.Render(w, r, ErrInvalidRequest(err))
-			return
+			return "", nil, err
 		}
-		cmd := s.enqueueWithPermission(w, r, csId, tenancy.PermStationRead, "GetInstalledCertificateIds",
-			&ocpp16.GetInstalledCertificateIdsJson{CertificateType: certificateUse})
-		if cmd != nil {
-			renderQueuedOperation(w, r, cmd)
-		}
+		return "GetInstalledCertificateIds", &ocpp16.GetInstalledCertificateIdsJson{CertificateType: certificateUse}, nil
+	})
+	if cmd != nil {
+		renderQueuedOperation(w, r, cmd)
+	}
+	if answered {
 		return
 	}
 
@@ -72,7 +77,7 @@ func (s *Server) GetInstalledCertificates(w http.ResponseWriter, r *http.Request
 // manufacturer: the other types, and no type at all, cannot be asked for.
 func ocpp16CertificateUse(certificateType *GetInstalledCertificatesParamsCertificateType) (ocpp16.CertificateUseEnumType, error) {
 	if certificateType == nil {
-		return "", errors.New("certificateType is required: listing every type is not supported for OCPP 1.6 stations")
+		return "", invalidRequest("certificateType is required: listing every type is not supported for OCPP 1.6 stations")
 	}
 	switch *certificateType {
 	case CSMSRootCertificate:
@@ -80,7 +85,7 @@ func ocpp16CertificateUse(certificateType *GetInstalledCertificatesParamsCertifi
 	case ManufacturerRootCertificate:
 		return ocpp16.CertificateUseEnumTypeManufacturerRootCertificate, nil
 	default:
-		return "", fmt.Errorf("certificateType %s is not supported for OCPP 1.6 stations", *certificateType)
+		return "", invalidRequest("certificateType %s is not supported for OCPP 1.6 stations", *certificateType)
 	}
 }
 
@@ -92,11 +97,11 @@ func ocpp16CertificateUse(certificateType *GetInstalledCertificatesParamsCertifi
 // nativeCertificateMessages) gets its root certificates of the central system and of the
 // manufacturer in InstallCertificate messages instead: one command for each, on behalf of
 // the caller with the permission of the operation, and the answer is the commands (202).
-// Such a certificate is not kept with the charge station, or the sync would send it
-// again in a DataTransfer message. Only what the sync would send is queued: a
-// certificate that the caller gives as installed (Accepted) is kept as before, and so is
-// every certificate of another type. Every certificate is checked before anything is
-// kept or queued.
+// So does an OCPP 2.0.1 charge station that booted, for its root certificates of every
+// type. Such a certificate is not kept with the charge station, or the sync would send
+// it again outside the queue. Only what the sync would send is queued: a certificate that
+// the caller gives as installed (Accepted) is kept as before, and so is every certificate
+// of another type. Every certificate is checked before anything is kept or queued.
 func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(ChargeStationInstallCertificates)
 	if err := render.Bind(r, req); err != nil {
@@ -104,13 +109,13 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 		return
 	}
 
-	native, ok := s.nativeCertificateMessages(w, r, csId)
+	version, ok := s.certificateInstallVersion(w, r, csId)
 	if !ok {
 		return
 	}
 
 	var certs []*store.ChargeStationInstallCertificate
-	var installs []*ocpp16.InstallCertificateJson
+	var installs []any
 	for i, cert := range req.Certificates {
 		certId, err := handlers.GetCertificateId(cert.Certificate)
 		if err != nil {
@@ -123,10 +128,9 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 			status = store.CertificateInstallationStatus(*cert.Status)
 		}
 
-		if native && status != store.CertificateInstallationAccepted {
-			if certificateUse, ok := ocpp16RootCertificateUse(cert.Type); ok {
-				install := &ocpp16.InstallCertificateJson{CertificateType: certificateUse, Certificate: cert.Certificate}
-				if err := s.checkCommandPayload(transport.OcppVersion16, "InstallCertificate", install); err != nil {
+		if version != "" && status != store.CertificateInstallationAccepted {
+			if install, ok := installCertificateOf(version, cert.Type, cert.Certificate); ok {
+				if err := s.checkCommandPayload(version, "InstallCertificate", install); err != nil {
 					renderEnqueueError(w, r, fmt.Errorf("certificate %d: %w", i+1, err))
 					return
 				}
@@ -163,7 +167,7 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 		if cmd == nil {
 			return
 		}
-		queued, err := s.apiCommand(cmd)
+		queued, err := s.apiCommand(r.Context(), cmd)
 		if err != nil {
 			renderCommandStoreError(w, r, "answering with a command", err)
 			return
@@ -175,25 +179,57 @@ func (s *Server) InstallChargeStationCertificates(w http.ResponseWriter, r *http
 	render.JSON(w, r, resp)
 }
 
-// ocpp16RootCertificateUse is the OCPP 1.6 name of a type of certificate that an
-// InstallCertificate message of the security extension installs: the root certificates of
-// the central system and of the manufacturer. OCPP 1.6 installs no other type with it.
-func ocpp16RootCertificateUse(certificateType ChargeStationInstallCertificatesCertificatesType) (ocpp16.CertificateUseEnumType, bool) {
+// certificateInstallVersion returns the OCPP version of the charge station when its root
+// certificates go in InstallCertificate commands through the queue: an OCPP 1.6 charge
+// station that speaks the security extension (nativeCertificateMessages) or an OCPP
+// 2.0.1 charge station that booted. It returns "" when the certificates are kept for the
+// certificate sync. When it cannot be found out the request is answered (500) and ok is
+// false.
+func (s *Server) certificateInstallVersion(w http.ResponseWriter, r *http.Request, csId string) (transport.OcppVersion, bool) {
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return "", false
+	}
+	if version != transport.OcppVersion16 {
+		return version, true
+	}
+	native, ok := s.nativeCertificateMessages(w, r, csId)
+	if !native {
+		return "", ok
+	}
+	return version, true
+}
+
+// installCertificateOf returns the payload of the InstallCertificate command of the OCPP
+// version that installs a certificate of the type, and whether the version installs the
+// type with it: OCPP 1.6 the root certificates of the central system and of the
+// manufacturer, OCPP 2.0.1 every root certificate.
+func installCertificateOf(version transport.OcppVersion, certificateType ChargeStationInstallCertificatesCertificatesType, certificate string) (any, bool) {
+	if version == transport.OcppVersion201 {
+		use, ok := map[ChargeStationInstallCertificatesCertificatesType]ocpp201.InstallCertificateUseEnumType{
+			CSMS: ocpp201.InstallCertificateUseEnumTypeCSMSRootCertificate,
+			MF:   ocpp201.InstallCertificateUseEnumTypeManufacturerRootCertificate,
+			MO:   ocpp201.InstallCertificateUseEnumTypeMORootCertificate,
+			V2G:  ocpp201.InstallCertificateUseEnumTypeV2GRootCertificate,
+		}[certificateType]
+		return &ocpp201.InstallCertificateRequestJson{CertificateType: use, Certificate: certificate}, ok
+	}
 	switch certificateType {
 	case CSMS:
-		return ocpp16.CertificateUseEnumTypeCentralSystemRootCertificate, true
+		return &ocpp16.InstallCertificateJson{CertificateType: ocpp16.CertificateUseEnumTypeCentralSystemRootCertificate, Certificate: certificate}, true
 	case MF:
-		return ocpp16.CertificateUseEnumTypeManufacturerRootCertificate, true
+		return &ocpp16.InstallCertificateJson{CertificateType: ocpp16.CertificateUseEnumTypeManufacturerRootCertificate, Certificate: certificate}, true
 	default:
-		return "", false
+		return nil, false
 	}
 }
 
 // DeleteChargeStationCertificate asks the charge station to delete a certificate. For an
-// OCPP 1.6 charge station it queues a DeleteCertificate command and answers its id as
-// the operation id; the outcome is the result of the command. The caller needs the
-// permission of the operation, as for other charge stations, which get a certificate
-// deletion in the store and the charge station id as the operation id.
+// OCPP 1.6 or 2.0.1 charge station that booted it queues a DeleteCertificate command and
+// answers its id as the operation id; the outcome is the result of the command. The
+// caller needs the permission of the operation, as for other charge stations, which get
+// a certificate deletion in the store and the charge station id as the operation id.
 func (s *Server) DeleteChargeStationCertificate(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(CertificateHashDataRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -201,22 +237,31 @@ func (s *Server) DeleteChargeStationCertificate(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return
-	}
-	if queue {
-		cmd := s.enqueueWithPermission(w, r, csId, tenancy.PermStationWrite, "DeleteCertificate", &ocpp16.DeleteCertificateJson{
-			CertificateHashData: ocpp16.CertificateHashDataType{
-				HashAlgorithm:  ocpp16.HashAlgorithmEnumType(req.CertificateHashData.HashAlgorithm),
-				IssuerNameHash: req.CertificateHashData.IssuerNameHash,
-				IssuerKeyHash:  req.CertificateHashData.IssuerKeyHash,
-				SerialNumber:   req.CertificateHashData.SerialNumber,
-			},
-		})
-		if cmd != nil {
-			renderQueuedOperation(w, r, cmd)
+	hash := req.CertificateHashData
+	cmd, answered := s.enqueueForVersion(w, r, csId, tenancy.PermStationWrite, func(version transport.OcppVersion) (string, any, error) {
+		if version == transport.OcppVersion201 {
+			return "DeleteCertificate", &ocpp201.DeleteCertificateRequestJson{
+				CertificateHashData: ocpp201.CertificateHashDataType{
+					HashAlgorithm:  ocpp201.HashAlgorithmEnumType(hash.HashAlgorithm),
+					IssuerNameHash: hash.IssuerNameHash,
+					IssuerKeyHash:  hash.IssuerKeyHash,
+					SerialNumber:   hash.SerialNumber,
+				},
+			}, nil
 		}
+		return "DeleteCertificate", &ocpp16.DeleteCertificateJson{
+			CertificateHashData: ocpp16.CertificateHashDataType{
+				HashAlgorithm:  ocpp16.HashAlgorithmEnumType(hash.HashAlgorithm),
+				IssuerNameHash: hash.IssuerNameHash,
+				IssuerKeyHash:  hash.IssuerKeyHash,
+				SerialNumber:   hash.SerialNumber,
+			},
+		}, nil
+	})
+	if cmd != nil {
+		renderQueuedOperation(w, r, cmd)
+	}
+	if answered {
 		return
 	}
 

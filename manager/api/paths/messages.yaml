@@ -16,7 +16,9 @@ paths:
         A `type` filter that leaves the calls out then lists nothing.
 
         The identifiers of the tokens of the drivers in the payloads (`idTag`, `idToken`)
-        are masked to their last 4 characters unless the caller has the permission
+        are masked to their last 4 characters, and the `data` of a
+        `NotifyCustomerInformation` (what an OCPP 2.0.1 charge station keeps on a customer)
+        is `"[masked]"`, unless the caller has the permission
         `cpms.message_log.read_sensitive`; `masked` says which.
 
         The log is kept for a limited time and is best effort: a message can be missing.

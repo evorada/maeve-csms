@@ -24,6 +24,9 @@ type ActionSpec struct {
 	// DefaultTTL is how long a command of the action may wait in the queue unless the
 	// configuration or the caller says otherwise; 0 uses the configured default.
 	DefaultTTL time.Duration
+	// Internal says that only the manager sends the action: a caller of the API cannot
+	// queue it (Service.EnqueueRequested).
+	Internal bool
 }
 
 // catalogue holds the actions that can be sent, by OCPP version and action.
@@ -56,12 +59,57 @@ var catalogue = map[transport.OcppVersion]map[string]ActionSpec{
 		ocpp16Action("UnlockConnector", 5*time.Minute, "Unlocked"),
 		ocpp16Action("UpdateFirmware", 24*time.Hour),
 	),
-	// OCPP 2.0.1: only what the onboarding of a station needs so far, its new password
-	// and the BootNotification that follows it
+	// OCPP 2.0.1: every action that the call maker of OCPP 2.0.1 sends. The cost so far of
+	// a transaction is of no use once it is old; it and the certificate of a station are
+	// sent by the manager only.
 	transport.OcppVersion201: actionsOf(
+		ocpp201Action("CancelReservation", 0, "Accepted"),
+		internal(ocpp201Action("CertificateSigned", 0, "Accepted")),
+		ocpp201Action("ChangeAvailability", 0, "Accepted", "Scheduled"),
+		ocpp201Action("ClearCache", 0, "Accepted"),
+		ocpp201Action("ClearChargingProfile", 0, "Accepted"),
+		ocpp201Action("ClearDisplayMessage", 0, "Accepted"),
+		ocpp201Action("ClearVariableMonitoring", 0),
+		internal(ocpp201Action("CostUpdated", 2*time.Minute)),
+		ocpp201Action("CustomerInformation", 0, "Accepted"),
+		ocpp201Action("DataTransfer", 0, "Accepted"),
+		ocpp201Action("DeleteCertificate", 0, "Accepted"),
+		ocpp201Action("GetBaseReport", 0, "Accepted"),
+		ocpp201Action("GetChargingProfiles", 0, "Accepted"),
+		ocpp201Action("GetCompositeSchedule", 0, "Accepted"),
+		ocpp201Action("GetDisplayMessages", 0, "Accepted"),
+		ocpp201Action("GetInstalledCertificateIds", 0, "Accepted"),
+		ocpp201Action("GetLocalListVersion", 0),
+		ocpp201Action("GetLog", 24*time.Hour, "Accepted", "AcceptedCanceled"),
+		ocpp201Action("GetMonitoringReport", 0, "Accepted"),
+		ocpp201Action("GetReport", 0, "Accepted"),
+		ocpp201Action("GetTransactionStatus", 0),
+		ocpp201Action("GetVariables", 0),
+		ocpp201Action("InstallCertificate", 0, "Accepted"),
+		ocpp201Action("PublishFirmware", 24*time.Hour, "Accepted"),
+		ocpp201Action("RequestStartTransaction", 5*time.Minute, "Accepted"),
+		ocpp201Action("RequestStopTransaction", 0, "Accepted"),
+		ocpp201Action("ReserveNow", 0, "Accepted"),
+		ocpp201Action("Reset", 5*time.Minute, "Accepted", "Scheduled"),
+		ocpp201Action("SendLocalList", 0, "Accepted"),
+		ocpp201Action("SetChargingProfile", 0, "Accepted"),
+		ocpp201Action("SetDisplayMessage", 0, "Accepted"),
+		ocpp201Action("SetMonitoringBase", 0, "Accepted"),
+		ocpp201Action("SetMonitoringLevel", 0, "Accepted"),
+		ocpp201Action("SetNetworkProfile", 0, "Accepted"),
+		ocpp201Action("SetVariableMonitoring", 0),
 		ocpp201Action("SetVariables", 0),
 		ocpp201Action("TriggerMessage", 0, "Accepted"),
+		ocpp201Action("UnlockConnector", 5*time.Minute, "Unlocked"),
+		ocpp201Action("UnpublishFirmware", 0, "Unpublished"),
+		ocpp201Action("UpdateFirmware", 24*time.Hour, "Accepted", "AcceptedCanceled"),
 	),
+}
+
+// internal marks an action as one that only the manager sends.
+func internal(spec ActionSpec) ActionSpec {
+	spec.Internal = true
+	return spec
 }
 
 // ocpp16Action returns the spec of an OCPP 1.6 action, whose schemas are named after it.

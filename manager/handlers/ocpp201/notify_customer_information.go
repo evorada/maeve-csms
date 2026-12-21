@@ -4,23 +4,24 @@ package ocpp201
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
-	"github.com/thoughtworks/maeve-csms/manager/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/slog"
 )
 
+// NotifyCustomerInformationHandler takes a part of what a station keeps on a customer,
+// which it reports after a CustomerInformation: the CommandTracker appends it to the
+// CustomerInformation command with its requestId. A part for no command is dropped. The
+// data, personal data, is never logged or traced, and nowhere else stored.
 type NotifyCustomerInformationHandler struct {
-	Store store.ChargeStationSettingsStore
+	// CommandTracker records the parts on their commands. Nil: every part is dropped.
+	CommandTracker CommandTracker
 }
 
-func (h NotifyCustomerInformationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
+func (h NotifyCustomerInformationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
 	req := request.(*ocpp201.NotifyCustomerInformationRequestJson)
 
 	span := trace.SpanFromContext(ctx)
@@ -32,33 +33,10 @@ func (h NotifyCustomerInformationHandler) HandleCall(ctx context.Context, charge
 		attribute.Int("notify_customer_information.data_length", len(req.Data)),
 	)
 
-	payload, err := json.Marshal(map[string]any{
-		"data":        req.Data,
-		"generatedAt": req.GeneratedAt,
-		"tbc":         req.Tbc,
-	})
-	if err != nil {
-		slog.Error("failed to marshal notify customer information payload", "chargeStationId", chargeStationId, "error", err)
-		return &ocpp201.NotifyCustomerInformationResponseJson{}, err
+	if h.CommandTracker == nil {
+		slog.Warn("a report on a customer is dropped: the commands are not followed", "chargeStationId", chargeStationId,
+			"requestId", req.RequestId, "seqNo", req.SeqNo)
 	}
-
-	settingKey := fmt.Sprintf("ocpp201.customer_information.%d.%d", req.RequestId, req.SeqNo)
-	now := time.Now()
-	settings := &store.ChargeStationSettings{
-		ChargeStationId: chargeStationId,
-		Settings: map[string]*store.ChargeStationSetting{
-			settingKey: {
-				Value:     string(payload),
-				Status:    store.ChargeStationSettingStatusAccepted,
-				SendAfter: now,
-			},
-		},
-	}
-
-	if err := h.Store.UpdateChargeStationSettings(ctx, chargeStationId, settings); err != nil {
-		slog.Error("failed to store notify customer information data", "chargeStationId", chargeStationId, "error", err)
-		return &ocpp201.NotifyCustomerInformationResponseJson{}, err
-	}
-
+	trackReport(ctx, h.CommandTracker, chargeStationId, "NotifyCustomerInformation", req)
 	return &ocpp201.NotifyCustomerInformationResponseJson{}, nil
 }

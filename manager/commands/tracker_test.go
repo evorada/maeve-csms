@@ -25,9 +25,15 @@ import (
 // with the response. It returns the command as stored after the answer.
 func (f *fixture) answered(action, payload, response string) *store.Command {
 	f.t.Helper()
-	cmd := f.enqueue(action, payload)
+	return f.answeredFor(testStation, action, payload, response)
+}
+
+// answeredFor is answered for a station.
+func (f *fixture) answeredFor(stationKey, action, payload, response string) *store.Command {
+	f.t.Helper()
+	cmd := f.enqueueFor(stationKey, action, payload)
 	sent := f.waitStatus(cmd.Id, store.CommandStatusSent)
-	require.True(f.t, f.dispatcher.ObserveCallResult(context.Background(), testStation, result(sent, response)))
+	require.True(f.t, f.dispatcher.ObserveCallResult(context.Background(), stationKey, result(sent, response)))
 	return f.get(cmd.Id)
 }
 

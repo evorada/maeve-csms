@@ -7,13 +7,17 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
+	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -21,10 +25,27 @@ import (
 )
 
 // NewRouter returns the handler of the OCPP 2.0.1 messages. observer (may be nil) sees
-// every CallResult and CallError first. tariffSelector (may be nil) selects the tariff
+// every CallResult and CallError first; when it also implements CommandKicker it is asked
+// to send the next queued command of a station after each BootNotification that is not
+// Rejected. tariffSelector (may be nil) selects the tariff
 // that a new transaction is charged with. analyzer (may be nil) works out the idle time
 // of a transaction that ends. sessionService (may be nil) works out what a transaction
-// costs.
+// costs. statusRecorder (may be nil) stores the statuses that the connectors report, with
+// their history; it is the recorder of the OCPP 1.6 router too. Without one the statuses
+// are stored, and no history is kept and no event emitted. domainEvents (may be nil)
+// emits the session events of the transactions and the station.pending event of a
+// pending station. sessionRules (may be nil) applies the
+// session rules to the tokens that the stations present and to the energy of the
+// transactions that run. costUpdates (may be nil) sends the cost so far of the
+// transactions to their stations. tariffDisplay (may be nil) gives the drivers the texts
+// of the tariffs and the costs, and configures the TariffCostCtrlr of the stations after
+// a boot and a base report. commandTracker (may be nil) follows the remote starts
+// and stops of the transactions, the transfers of files that the stations report on
+// (firmware updates and publications, log uploads) and the reports that they send in
+// parts (charging profiles, customer information, display messages, ...). dataTransferCallRoutes and dataTransferResultRoutes
+// (may be nil) are the routes of the DataTransfer messages and results by vendor id and
+// message id: a station's DataTransfer of a vendor without a route is answered
+// UnknownVendorId, the result of one is left alone.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -38,7 +59,46 @@ func NewRouter(emitter transport.Emitter,
 	observer handlers.CallOutcomeObserver,
 	tariffSelector *tariffs.Selector,
 	analyzer *rating.Analyzer,
-	sessionService *sessions.Service) transport.MessageHandler {
+	sessionService *sessions.Service,
+	statusRecorder *status.Recorder,
+	domainEvents events.Emitter,
+	sessionRules *sessionrules.Evaluator,
+	costUpdates *CostUpdates,
+	baseReports *BaseReports,
+	tariffDisplay *tariffdisplay.Service,
+	commandTracker CommandTracker,
+	dataTransferCallRoutes map[string]map[string]handlers.CallRoute,
+	dataTransferResultRoutes map[string]map[string]handlers.CallResultRoute) transport.MessageHandler {
+
+	if statusRecorder == nil {
+		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
+	}
+	if domainEvents == nil {
+		domainEvents = events.NopEmitter{}
+	}
+	// a nil evaluator is no checker at all, not a checker that is nil
+	var ruleChecker services.SessionRuleChecker
+	var energyChecker SessionEnergyChecker
+	if sessionRules != nil {
+		ruleChecker, energyChecker = sessionRules, sessionRules
+	}
+	commandKicker, _ := observer.(CommandKicker)
+	var tariffSync TariffSync
+	if tariffDisplay != nil {
+		tariffSync = tariffDisplay
+	}
+	// the tokens of Authorize and of the transactions are authorised alike: an unknown
+	// token is accepted where the station accepts any token, and the session rules apply
+	tokenAuth := func() *services.OcppTokenAuthService {
+		return &services.OcppTokenAuthService{
+			Clock:         clk,
+			TokenStore:    engine,
+			OrgResolver:   orgResolver,
+			Registry:      engine,
+			AllowAnyToken: true,
+			SessionRules:  ruleChecker,
+		}
+	}
 
 	return &handlers.Router{
 		Emitter:     emitter,
@@ -51,14 +111,9 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/AuthorizeRequest.json",
 				ResponseSchema: "ocpp201/AuthorizeResponse.json",
 				Handler: AuthorizeHandler{
-					// PENDING: inject token auth service
-					TokenAuthService: &services.OcppTokenAuthService{
-						Clock:       clk,
-						TokenStore:  engine,
-						OrgResolver: orgResolver,
-						Registry:    engine,
-					},
+					TokenAuthService:             tokenAuth(),
 					CertificateValidationService: certValidationService,
+					TariffDisplay:                tariffDisplay,
 				},
 			},
 			"BootNotification": {
@@ -70,6 +125,13 @@ func NewRouter(emitter transport.Emitter,
 					HeartbeatInterval:   int(heartbeatInterval.Seconds()),
 					TenantConfig:        tenantConfig,
 					RuntimeDetailsStore: engine,
+					StatusStore:         engine,
+					RegistryStore:       engine,
+					Tx:                  engine,
+					Events:              domainEvents,
+					BaseReports:         baseReports,
+					TariffSync:          tariffSync,
+					CommandKicker:       commandKicker,
 				},
 			},
 			"ClearedChargingLimit": {
@@ -101,14 +163,15 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/ReportChargingProfilesRequest.json",
 				ResponseSchema: "ocpp201/ReportChargingProfilesResponse.json",
 				Handler: ReportChargingProfilesHandler{
-					Store: engine,
+					Store:          engine,
+					CommandTracker: commandTracker,
 				},
 			},
 			"FirmwareStatusNotification": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.FirmwareStatusNotificationRequestJson) },
 				RequestSchema:  "ocpp201/FirmwareStatusNotificationRequest.json",
 				ResponseSchema: "ocpp201/FirmwareStatusNotificationResponse.json",
-				Handler:        FirmwareStatusNotificationHandler{Store: engine},
+				Handler:        FirmwareStatusNotificationHandler{Store: engine, CommandTracker: commandTracker},
 			},
 			"GetCertificateStatus": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetCertificateStatusRequestJson) },
@@ -131,27 +194,38 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/HeartbeatRequest.json",
 				ResponseSchema: "ocpp201/HeartbeatResponse.json",
 				Handler: HeartbeatHandler{
-					Clock: clk,
+					Clock:       clk,
+					StatusStore: engine,
 				},
 			},
 			"LogStatusNotification": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.LogStatusNotificationRequestJson) },
 				RequestSchema:  "ocpp201/LogStatusNotificationRequest.json",
 				ResponseSchema: "ocpp201/LogStatusNotificationResponse.json",
-				Handler:        LogStatusNotificationHandler{Store: engine},
+				Handler:        LogStatusNotificationHandler{Store: engine, CommandTracker: commandTracker},
 			},
 			"MeterValues": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.MeterValuesRequestJson) },
 				RequestSchema:  "ocpp201/MeterValuesRequest.json",
 				ResponseSchema: "ocpp201/MeterValuesResponse.json",
-				Handler:        MeterValuesHandler{},
+				Handler:        MeterValuesHandler{Store: engine, Transactions: engine},
+			},
+			"PublishFirmwareStatusNotification": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.PublishFirmwareStatusNotificationRequestJson) },
+				RequestSchema:  "ocpp201/PublishFirmwareStatusNotificationRequest.json",
+				ResponseSchema: "ocpp201/PublishFirmwareStatusNotificationResponse.json",
+				Handler:        PublishFirmwareStatusNotificationHandler{Store: engine, CommandTracker: commandTracker},
 			},
 			"NotifyReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.NotifyReportRequestJson) },
 				RequestSchema:  "ocpp201/NotifyReportRequest.json",
 				ResponseSchema: "ocpp201/NotifyReportResponse.json",
 				Handler: NotifyReportHandler{
-					Store: engine,
+					Store:          engine,
+					Orgs:           orgResolver,
+					Clock:          clk,
+					CommandTracker: commandTracker,
+					TariffSync:     tariffSync,
 				},
 			},
 			"StatusNotification": {
@@ -159,7 +233,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/StatusNotificationRequest.json",
 				ResponseSchema: "ocpp201/StatusNotificationResponse.json",
 				Handler: StatusNotificationHandler{
-					Store: engine,
+					Recorder: statusRecorder,
 				},
 			},
 			"SignCertificate": {
@@ -185,7 +259,7 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/DataTransferRequest.json",
 				ResponseSchema: "ocpp201/DataTransferResponse.json",
 				Handler: DataTransferHandler{
-					CallRoutes: nil, // Extensible, vendor-specific routes can be added here
+					CallRoutes: dataTransferCallRoutes,
 					SchemaFS:   schemaFS,
 				},
 			},
@@ -194,7 +268,9 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/NotifyEventRequest.json",
 				ResponseSchema: "ocpp201/NotifyEventResponse.json",
 				Handler: NotifyEventHandler{
-					Store: engine,
+					Events:     engine,
+					Monitoring: engine,
+					Clock:      clk,
 				},
 			},
 			"NotifyCustomerInformation": {
@@ -202,7 +278,17 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/NotifyCustomerInformationRequest.json",
 				ResponseSchema: "ocpp201/NotifyCustomerInformationResponse.json",
 				Handler: NotifyCustomerInformationHandler{
-					Store: engine,
+					CommandTracker: commandTracker,
+				},
+			},
+			"NotifyDisplayMessages": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.NotifyDisplayMessagesRequestJson) },
+				RequestSchema:  "ocpp201/NotifyDisplayMessagesRequest.json",
+				ResponseSchema: "ocpp201/NotifyDisplayMessagesResponse.json",
+				Handler: NotifyDisplayMessagesHandler{
+					Store:          engine,
+					Commands:       engine,
+					CommandTracker: commandTracker,
 				},
 			},
 			"NotifyMonitoringReport": {
@@ -210,7 +296,10 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/NotifyMonitoringReportRequest.json",
 				ResponseSchema: "ocpp201/NotifyMonitoringReportResponse.json",
 				Handler: NotifyMonitoringReportHandler{
-					Store: engine,
+					Monitoring:     engine,
+					Reports:        engine,
+					Clock:          clk,
+					CommandTracker: commandTracker,
 				},
 			},
 			"ReservationStatusUpdate": {
@@ -226,18 +315,18 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/TransactionEventRequest.json",
 				ResponseSchema: "ocpp201/TransactionEventResponse.json",
 				Handler: TransactionEventHandler{
-					Store: engine,
-					TokenAuthService: &services.OcppTokenAuthService{
-						Clock:       clk,
-						TokenStore:  engine,
-						OrgResolver: orgResolver,
-						Registry:    engine,
-					},
-					Sessions:       sessionService,
-					TariffSelector: tariffSelector,
-					OrgResolver:    orgResolver,
-					Clock:          clk,
-					Analyzer:       analyzer,
+					Store:            engine,
+					TokenAuthService: tokenAuth(),
+					Sessions:         sessionService,
+					TariffSelector:   tariffSelector,
+					OrgResolver:      orgResolver,
+					Clock:            clk,
+					Analyzer:         analyzer,
+					Events:           domainEvents,
+					CostUpdates:      costUpdates,
+					SessionRules:     energyChecker,
+					CommandTracker:   commandTracker,
+					TariffDisplay:    tariffDisplay,
 				},
 			},
 		},
@@ -260,6 +349,13 @@ func NewRouter(emitter transport.Emitter,
 					Store: engine,
 				},
 			},
+			"CustomerInformation": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.CustomerInformationRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.CustomerInformationResponseJson) },
+				RequestSchema:  "ocpp201/CustomerInformationRequest.json",
+				ResponseSchema: "ocpp201/CustomerInformationResponse.json",
+				Handler:        CustomerInformationResultHandler{},
+			},
 			"CertificateSigned": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.CertificateSignedRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.CertificateSignedResponseJson) },
@@ -267,6 +363,15 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp201/CertificateSignedResponse.json",
 				Handler: CertificateSignedResultHandler{
 					Store: engine,
+				},
+			},
+			"CancelReservation": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.CancelReservationRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.CancelReservationResponseJson) },
+				RequestSchema:  "ocpp201/CancelReservationRequest.json",
+				ResponseSchema: "ocpp201/CancelReservationResponse.json",
+				Handler: CancelReservationResultHandler{
+					ReservationStore: engine,
 				},
 			},
 			"ChangeAvailability": {
@@ -288,35 +393,46 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.ClearDisplayMessageResponseJson) },
 				RequestSchema:  "ocpp201/ClearDisplayMessageRequest.json",
 				ResponseSchema: "ocpp201/ClearDisplayMessageResponse.json",
-				Handler:        ClearDisplayMessageResultHandler{},
+				Handler:        ClearDisplayMessageResultHandler{Store: engine},
+				ErrorHandler:   ClearDisplayMessageResultHandler{Store: engine},
 			},
 			"ClearVariableMonitoring": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.ClearVariableMonitoringRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.ClearVariableMonitoringResponseJson) },
 				RequestSchema:  "ocpp201/ClearVariableMonitoringRequest.json",
 				ResponseSchema: "ocpp201/ClearVariableMonitoringResponse.json",
-				Handler:        ClearVariableMonitoringResultHandler{},
+				Handler:        ClearVariableMonitoringResultHandler{Store: engine},
+			},
+			"DataTransfer": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.DataTransferRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.DataTransferResponseJson) },
+				RequestSchema:  "ocpp201/DataTransferRequest.json",
+				ResponseSchema: "ocpp201/DataTransferResponse.json",
+				Handler: DataTransferResultHandler{
+					SchemaFS:         schemaFS,
+					CallResultRoutes: dataTransferResultRoutes,
+				},
 			},
 			"DeleteCertificate": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.DeleteCertificateRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.DeleteCertificateResponseJson) },
 				RequestSchema:  "ocpp201/DeleteCertificateRequest.json",
 				ResponseSchema: "ocpp201/DeleteCertificateResponse.json",
-				Handler:        DeleteCertificateResultHandler{},
+				Handler:        DeleteCertificateResultHandler{Store: engine},
 			},
 			"GetBaseReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetBaseReportRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetBaseReportResponseJson) },
 				RequestSchema:  "ocpp201/GetBaseReportRequest.json",
 				ResponseSchema: "ocpp201/GetBaseReportResponse.json",
-				Handler:        GetBaseReportResultHandler{},
+				Handler:        GetBaseReportResultHandler{Store: engine, Orgs: orgResolver, Clock: clk},
 			},
 			"GetInstalledCertificateIds": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetInstalledCertificateIdsRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetInstalledCertificateIdsResponseJson) },
 				RequestSchema:  "ocpp201/GetInstalledCertificateIdsRequest.json",
 				ResponseSchema: "ocpp201/GetInstalledCertificateIdsResponse.json",
-				Handler:        GetInstalledCertificateIdsResultHandler{},
+				Handler:        GetInstalledCertificateIdsResultHandler{Store: engine},
 			},
 			"GetChargingProfiles": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetChargingProfilesRequestJson) },
@@ -337,14 +453,14 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetDisplayMessagesResponseJson) },
 				RequestSchema:  "ocpp201/GetDisplayMessagesRequest.json",
 				ResponseSchema: "ocpp201/GetDisplayMessagesResponse.json",
-				Handler:        GetDisplayMessagesResultHandler{},
+				Handler:        GetDisplayMessagesResultHandler{Store: engine},
 			},
 			"GetLog": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetLogRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetLogResponseJson) },
 				RequestSchema:  "ocpp201/GetLogRequest.json",
 				ResponseSchema: "ocpp201/GetLogResponse.json",
-				Handler:        GetLogResultHandler{},
+				Handler:        GetLogResultHandler{Store: engine},
 			},
 			"GetMonitoringReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetMonitoringReportRequestJson) },
@@ -358,14 +474,16 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetLocalListVersionResponseJson) },
 				RequestSchema:  "ocpp201/GetLocalListVersionRequest.json",
 				ResponseSchema: "ocpp201/GetLocalListVersionResponse.json",
-				Handler:        GetLocalListVersionResultHandler{},
+				Handler: GetLocalListVersionResultHandler{
+					Store: engine,
+				},
 			},
 			"GetReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetReportRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetReportResponseJson) },
 				RequestSchema:  "ocpp201/GetReportRequest.json",
 				ResponseSchema: "ocpp201/GetReportResponse.json",
-				Handler:        GetReportResultHandler{},
+				Handler:        GetReportResultHandler{Store: engine, Orgs: orgResolver, Clock: clk},
 			},
 			"GetTransactionStatus": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetTransactionStatusRequestJson) },
@@ -379,7 +497,7 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetVariablesResponseJson) },
 				RequestSchema:  "ocpp201/GetVariablesRequest.json",
 				ResponseSchema: "ocpp201/GetVariablesResponse.json",
-				Handler:        GetVariablesResultHandler{},
+				Handler:        GetVariablesResultHandler{Store: engine, Orgs: orgResolver},
 			},
 			"InstallCertificate": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.InstallCertificateRequestJson) },
@@ -389,6 +507,13 @@ func NewRouter(emitter transport.Emitter,
 				Handler: InstallCertificateResultHandler{
 					Store: engine,
 				},
+			},
+			"PublishFirmware": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.PublishFirmwareRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.PublishFirmwareResponseJson) },
+				RequestSchema:  "ocpp201/PublishFirmwareRequest.json",
+				ResponseSchema: "ocpp201/PublishFirmwareResponse.json",
+				Handler:        PublishFirmwareResultHandler{Store: engine},
 			},
 			"RequestStartTransaction": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.RequestStartTransactionRequestJson) },
@@ -403,6 +528,15 @@ func NewRouter(emitter transport.Emitter,
 				RequestSchema:  "ocpp201/RequestStopTransactionRequest.json",
 				ResponseSchema: "ocpp201/RequestStopTransactionResponse.json",
 				Handler:        RequestStopTransactionResultHandler{},
+			},
+			"ReserveNow": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.ReserveNowRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.ReserveNowResponseJson) },
+				RequestSchema:  "ocpp201/ReserveNowRequest.json",
+				ResponseSchema: "ocpp201/ReserveNowResponse.json",
+				Handler: ReserveNowResultHandler{
+					ReservationStore: engine,
+				},
 			},
 			"Reset": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.ResetRequestJson) },
@@ -441,7 +575,7 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.SetDisplayMessageResponseJson) },
 				RequestSchema:  "ocpp201/SetDisplayMessageRequest.json",
 				ResponseSchema: "ocpp201/SetDisplayMessageResponse.json",
-				Handler:        SetDisplayMessageResultHandler{},
+				Handler:        SetDisplayMessageResultHandler{Store: engine},
 			},
 			"SetMonitoringBase": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.SetMonitoringBaseRequestJson) },
@@ -457,6 +591,13 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp201/SetMonitoringLevelResponse.json",
 				Handler:        SetMonitoringLevelResultHandler{},
 			},
+			"SetVariableMonitoring": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.SetVariableMonitoringRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.SetVariableMonitoringResponseJson) },
+				RequestSchema:  "ocpp201/SetVariableMonitoringRequest.json",
+				ResponseSchema: "ocpp201/SetVariableMonitoringResponse.json",
+				Handler:        SetVariableMonitoringResultHandler{Store: engine},
+			},
 			"SetVariables": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.SetVariablesRequestJson) },
 				NewResponse:    func() ocpp.Response { return new(ocpp201.SetVariablesResponseJson) },
@@ -464,6 +605,7 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp201/SetVariablesResponse.json",
 				Handler: SetVariablesResultHandler{
 					Store: engine,
+					Orgs:  orgResolver,
 				},
 			},
 			"TriggerMessage": {
@@ -482,6 +624,20 @@ func NewRouter(emitter transport.Emitter,
 				ResponseSchema: "ocpp201/UnlockConnectorResponse.json",
 				Handler:        UnlockConnectorResultHandler{},
 			},
+			"UnpublishFirmware": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.UnpublishFirmwareRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.UnpublishFirmwareResponseJson) },
+				RequestSchema:  "ocpp201/UnpublishFirmwareRequest.json",
+				ResponseSchema: "ocpp201/UnpublishFirmwareResponse.json",
+				Handler:        UnpublishFirmwareResultHandler{Store: engine},
+			},
+			"UpdateFirmware": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.UpdateFirmwareRequestJson) },
+				NewResponse:    func() ocpp.Response { return new(ocpp201.UpdateFirmwareResponseJson) },
+				RequestSchema:  "ocpp201/UpdateFirmwareRequest.json",
+				ResponseSchema: "ocpp201/UpdateFirmwareResponse.json",
+				Handler:        UpdateFirmwareResultHandler{Store: engine},
+			},
 		},
 	}
 }
@@ -499,6 +655,7 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp201.ClearDisplayMessageRequestJson{}):        "ClearDisplayMessage",
 			reflect.TypeOf(&ocpp201.ClearVariableMonitoringRequestJson{}):    "ClearVariableMonitoring",
 			reflect.TypeOf(&ocpp201.CostUpdatedRequestJson{}):                "CostUpdated",
+			reflect.TypeOf(&ocpp201.CustomerInformationRequestJson{}):        "CustomerInformation",
 			reflect.TypeOf(&ocpp201.DataTransferRequestJson{}):               "DataTransfer",
 			reflect.TypeOf(&ocpp201.DeleteCertificateRequestJson{}):          "DeleteCertificate",
 			reflect.TypeOf(&ocpp201.GetBaseReportRequestJson{}):              "GetBaseReport",
@@ -513,8 +670,10 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp201.GetTransactionStatusRequestJson{}):       "GetTransactionStatus",
 			reflect.TypeOf(&ocpp201.GetVariablesRequestJson{}):               "GetVariables",
 			reflect.TypeOf(&ocpp201.InstallCertificateRequestJson{}):         "InstallCertificate",
+			reflect.TypeOf(&ocpp201.PublishFirmwareRequestJson{}):            "PublishFirmware",
 			reflect.TypeOf(&ocpp201.RequestStartTransactionRequestJson{}):    "RequestStartTransaction",
 			reflect.TypeOf(&ocpp201.RequestStopTransactionRequestJson{}):     "RequestStopTransaction",
+			reflect.TypeOf(&ocpp201.ReserveNowRequestJson{}):                 "ReserveNow",
 			reflect.TypeOf(&ocpp201.ResetRequestJson{}):                      "Reset",
 			reflect.TypeOf(&ocpp201.SendLocalListRequestJson{}):              "SendLocalList",
 			reflect.TypeOf(&ocpp201.SetChargingProfileRequestJson{}):         "SetChargingProfile",
@@ -522,9 +681,12 @@ func NewCallMaker(e transport.Emitter) *handlers.OcppCallMaker {
 			reflect.TypeOf(&ocpp201.SetMonitoringBaseRequestJson{}):          "SetMonitoringBase",
 			reflect.TypeOf(&ocpp201.SetMonitoringLevelRequestJson{}):         "SetMonitoringLevel",
 			reflect.TypeOf(&ocpp201.SetNetworkProfileRequestJson{}):          "SetNetworkProfile",
+			reflect.TypeOf(&ocpp201.SetVariableMonitoringRequestJson{}):      "SetVariableMonitoring",
 			reflect.TypeOf(&ocpp201.SetVariablesRequestJson{}):               "SetVariables",
 			reflect.TypeOf(&ocpp201.TriggerMessageRequestJson{}):             "TriggerMessage",
 			reflect.TypeOf(&ocpp201.UnlockConnectorRequestJson{}):            "UnlockConnector",
+			reflect.TypeOf(&ocpp201.UnpublishFirmwareRequestJson{}):          "UnpublishFirmware",
+			reflect.TypeOf(&ocpp201.UpdateFirmwareRequestJson{}):             "UpdateFirmware",
 		},
 	}
 }

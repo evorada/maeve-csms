@@ -84,7 +84,7 @@ func parkingTariffVersion(t *testing.T) *store.TariffVersion {
 // answer handles the event and returns the answer.
 func (f *tariffFixture) answer(t *testing.T, req *types.TransactionEventRequestJson) *types.TransactionEventResponseJson {
 	t.Helper()
-	resp, err := f.handler.HandleCall(context.Background(), tariffStation, req)
+	resp, err := f.handler.HandleCall(context.Background(), tariffStation, f.numbered(tariffStation, req))
 	require.NoError(t, err)
 	require.IsType(t, &types.TransactionEventResponseJson{}, resp)
 	return resp.(*types.TransactionEventResponseJson)
@@ -277,7 +277,7 @@ func TestTheFinalCostComesAfterTheEndAndTheAnalysis(t *testing.T) {
 	answer := f.answer(t, ended)
 
 	assert.Equal(t, makePtr(3.3), answer.TotalCost)
-	assert.Equal(t, 2, backend.reads)
+	assert.Equal(t, 3, backend.reads, "the cost of the session.completed event before the end is stored, the final cost after")
 	assert.True(t, backend.ended, "the rating reads the transaction after its end is stored")
 	assert.True(t, backend.analysed, "and after its analysis is")
 	assert.True(t, backend.inTx)
@@ -306,7 +306,7 @@ func TestTransactionEventIsAnsweredWhenTheRatingFails(t *testing.T) {
 			ended := chargeAndPark(t, f, "tx-1")
 			assert.Equal(t, 3, backend.reads, "the cost so far was tried with every Updated event")
 			assert.Equal(t, wantEnded, f.answer(t, ended))
-			assert.Equal(t, 4, backend.reads, "the final cost was tried")
+			assert.Equal(t, 5, backend.reads, "the cost of the session.completed event and the final cost were tried")
 
 			transaction := f.stored(t, "tx-1")
 			assert.Equal(t, 4, transaction.EndedSeqNo, "the end of the transaction is stored")
@@ -324,7 +324,7 @@ func TestNewRouterGivesTheSessionServiceToTheTransactionEventHandler(t *testing.
 
 	router, ok := handlers.NewRouter(&fakeEmitter{}, clk, engine, &tenancy.Resolver{Stations: engine}, nil,
 		&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{}, 5*time.Minute, schemas.OcppSchemas,
-		nil, nil, nil, service).(*msghandlers.Router)
+		nil, nil, nil, service, nil, nil, nil, nil, nil, nil, nil, nil, nil).(*msghandlers.Router)
 	require.True(t, ok)
 
 	handler, ok := router.CallRoutes["TransactionEvent"].Handler.(handlers.TransactionEventHandler)

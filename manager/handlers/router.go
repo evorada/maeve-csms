@@ -131,7 +131,7 @@ func (r Router) route(ctx context.Context, chargeStationId string, message *tran
 		if err != nil {
 			return fmt.Errorf("unmarshalling %s response payload: %v", message.Action, err)
 		}
-		err = route.Handler.HandleCallResult(ctx, chargeStationId, req, resp, message.State)
+		err = route.Handler.HandleCallResult(WithMessageId(ctx, message.MessageId), chargeStationId, req, resp, message.State)
 		if err != nil {
 			return err
 		}
@@ -262,4 +262,18 @@ func schemaValidationError(schemaFile string, err error) error {
 		return transport.NewError(transport.ErrorFormatViolation, err)
 	}
 	return fmt.Errorf("schema %s: %w", schemaFile, err)
+}
+
+type messageIdKey struct{}
+
+// WithMessageId gives the handling of the CallResult of a call the id of the call.
+func WithMessageId(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, messageIdKey{}, id)
+}
+
+// MessageId returns the id of the call whose CallResult is handled, "" outside the
+// handling of one. A command that the command queue sent has its id as the id of its call.
+func MessageId(ctx context.Context) string {
+	id, _ := ctx.Value(messageIdKey{}).(string)
+	return id
 }

@@ -17,6 +17,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
@@ -41,6 +42,7 @@ const maxTTLSeconds = math.MaxInt64 / int64(time.Second)
 // The errors of the answers to a command that cannot be queued start with these codes.
 const (
 	errorUnknownAction         = "unknown_action"
+	errorInternalAction        = "internal_action"
 	errorInvalidPayload        = "invalid_payload"
 	errorInvalidExpiry         = "invalid_expiry"
 	errorStationVersionUnknown = "station_version_unknown"
@@ -143,7 +145,7 @@ func (s *Server) EnqueueCommand(w http.ResponseWriter, r *http.Request, csId str
 		cmd.ExpiresAt = s.clock.Now().Add(time.Duration(*req.TtlSeconds) * time.Second)
 	}
 
-	queued, err := s.commands.Enqueue(r.Context(), cmd)
+	queued, err := s.commands.EnqueueRequested(r.Context(), cmd)
 	if err != nil {
 		renderEnqueueError(w, r, err)
 		return
@@ -228,6 +230,8 @@ func renderEnqueueError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, commands.ErrUnknownAction):
 		_ = render.Render(w, r, ErrInvalidRequest(coded(errorUnknownAction)))
+	case errors.Is(err, commands.ErrInternalAction):
+		_ = render.Render(w, r, ErrInvalidRequest(coded(errorInternalAction)))
 	case errors.Is(err, commands.ErrInvalidPayload):
 		_ = render.Render(w, r, ErrInvalidRequest(coded(errorInvalidPayload)))
 	case errors.Is(err, commands.ErrInvalidExpiry):
@@ -332,7 +336,7 @@ func (s *Server) ListChargeStationCommands(w http.ResponseWriter, r *http.Reques
 	}
 	list := CommandList{Commands: make([]Command, 0, len(found)), Total: total}
 	for _, cmd := range found {
-		c, err := s.apiCommand(cmd)
+		c, err := s.apiCommand(r.Context(), cmd)
 		if err != nil {
 			renderCommandStoreError(w, r, "listing commands", err)
 			return
@@ -442,7 +446,7 @@ func (s *Server) stationOrg(w http.ResponseWriter, r *http.Request, csId string)
 
 // renderCommand answers with the command and the status code.
 func (s *Server) renderCommand(w http.ResponseWriter, r *http.Request, code int, cmd *store.Command) {
-	c, err := s.apiCommand(cmd)
+	c, err := s.apiCommand(r.Context(), cmd)
 	if err != nil {
 		renderCommandStoreError(w, r, "answering with a command", err)
 		return
@@ -453,8 +457,12 @@ func (s *Server) renderCommand(w http.ResponseWriter, r *http.Request, code int,
 
 // apiCommand is the command as the API shows it. Its jti is kept for the audit and not
 // shown, and neither are the secrets of its payload, even before they are replaced in
-// the stored payload.
-func (s *Server) apiCommand(cmd *store.Command) (Command, error) {
+// the stored payload. The identifiers of tokens in its payload, result and progress are
+// masked unless the caller of the request has the permission to read them
+// (tenancy.PermMessageLogReadSensitive), as in the log of the OCPP messages; so is the
+// data of the reports on a customer in its progress (the NotifyCustomerInformation of a
+// CustomerInformation command), which is free text.
+func (s *Server) apiCommand(ctx context.Context, cmd *store.Command) (Command, error) {
 	id, err := uuid.Parse(cmd.Id)
 	if err != nil {
 		return Command{}, fmt.Errorf("command id %q is not a UUID: %w", cmd.Id, err)
@@ -463,6 +471,14 @@ func (s *Server) apiCommand(cmd *store.Command) (Command, error) {
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)
 	}
+	result, progress := cmd.Result, cmd.Progress
+	p, ok := tenancy.FromContext(ctx)
+	masked := !ok || !p.Has(tenancy.PermMessageLogReadSensitive)
+	if masked {
+		payload = privacy.MaskTokenFields(payload)
+		result = privacy.MaskTokenFields(result)
+		progress = privacy.MaskReportedCustomerInformation(privacy.MaskTokenFields(progress))
+	}
 	return Command{
 		Id:               id,
 		ChargeStationId:  s.chargeStationId(cmd.StationKey),
@@ -470,16 +486,18 @@ func (s *Server) apiCommand(cmd *store.Command) (Command, error) {
 		Action:           cmd.Action,
 		Payload:          payload,
 		Status:           CommandStatus(cmd.Status),
-		Result:           optionalJSON(cmd.Result),
+		Result:           optionalJSON(result),
 		ErrorCode:        cmd.ErrorCode,
 		ErrorDescription: cmd.ErrorDescription,
-		Progress:         optionalJSON(cmd.Progress),
+		Progress:         optionalJSON(progress),
 		ProgressAt:       cmd.ProgressAt,
 		Actor:            cmd.Actor,
 		CreatedAt:        cmd.CreatedAt,
 		SentAt:           cmd.SentAt,
 		CompletedAt:      cmd.CompletedAt,
 		ExpiresAt:        cmd.ExpiresAt,
+		RequestId:        cmd.RequestId,
+		Masked:           masked,
 	}, nil
 }
 

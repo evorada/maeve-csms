@@ -307,6 +307,55 @@ func TestEachConnectorHasItsOwnHistory(t *testing.T) {
 	assert.Equal(t, "Preparing", last.PreviousStatus)
 }
 
+// OCPP 2.0.1 numbers the connectors within each EVSE: connector 1 of EVSE 1 and
+// connector 1 of EVSE 2 are two connectors, each with its status, history and events.
+func TestTheConnectorsOfEachEvseHaveTheirOwnStatus(t *testing.T) {
+	f := newFixture()
+	evse := func(evseId, connectorId int, connectorStatus store.ConnectorStatusType) status.ConnectorStatusUpdate {
+		u := update(connectorId, connectorStatus)
+		u.EvseId = evseId
+		return u
+	}
+	for _, u := range []status.ConnectorStatusUpdate{
+		evse(1, 1, store.ConnectorStatusAvailable),
+		evse(2, 1, store.ConnectorStatusAvailable),
+		evse(2, 2, store.ConnectorStatusAvailable),
+		evse(1, 1, store.ConnectorStatusOccupied),
+		evse(2, 1, store.ConnectorStatusAvailable), // no change: EVSE 1 changed, not EVSE 2
+	} {
+		f.clock.SetTime(f.clock.Now().Add(time.Second))
+		f.record(t, u)
+	}
+
+	statuses, err := f.engine.ListConnectorStatuses(context.Background(), stationKey)
+	require.NoError(t, err)
+	got := []string{}
+	for _, s := range statuses {
+		got = append(got, fmt.Sprintf("%d/%d %s", s.EvseId, s.ConnectorId, s.Status))
+	}
+	assert.Equal(t, []string{"1/1 Occupied", "2/1 Available", "2/2 Available"}, got)
+
+	entries := []string{}
+	for _, e := range f.history(t, orgA) {
+		entries = append(entries, fmt.Sprintf("%d/%d %s", e.EvseId, e.ConnectorId, e.Status))
+	}
+	assert.Equal(t, []string{"1/1 Available", "2/1 Available", "2/2 Available", "1/1 Occupied"}, entries)
+
+	evs := f.events.Take(t)
+	require.Len(t, evs, 4)
+	subjects := []string{}
+	for _, ev := range evs {
+		subjects = append(subjects, ev.Subject)
+	}
+	prefix := "urn:cpms:" + orgA + ":connector/" + stationKey
+	assert.Equal(t, []string{prefix + "#1", prefix + "#2", prefix + "#2.2", prefix + "#1"}, subjects)
+	last := eventstest.Data[events.ConnectorStatusChangedData](t, evs[3])
+	assert.Equal(t, 1, last.EvseId)
+	assert.Equal(t, 1, last.ConnectorId)
+	assert.Equal(t, "Occupied", last.Status)
+	assert.Equal(t, "Available", last.PreviousStatus)
+}
+
 func TestTheTimeOfAnEntryIsTheTimeOfTheStationWhenItIsPlausible(t *testing.T) {
 	for name, c := range map[string]struct {
 		stationTime *time.Time

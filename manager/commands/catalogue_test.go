@@ -24,10 +24,101 @@ var ocpp16Actions = []string{
 	"UpdateFirmware",
 }
 
+// ocpp201Actions are the OCPP 2.0.1 actions that the CSMS sends through the queue.
+var ocpp201Actions = []string{
+	"CancelReservation", "CertificateSigned", "ChangeAvailability", "ClearCache", "ClearChargingProfile",
+	"ClearDisplayMessage", "ClearVariableMonitoring", "CostUpdated", "CustomerInformation", "DataTransfer", "DeleteCertificate",
+	"GetBaseReport", "GetChargingProfiles", "GetCompositeSchedule", "GetDisplayMessages",
+	"GetInstalledCertificateIds", "GetLocalListVersion", "GetLog", "GetMonitoringReport", "GetReport",
+	"GetTransactionStatus", "GetVariables", "InstallCertificate", "PublishFirmware", "RequestStartTransaction",
+	"RequestStopTransaction", "ReserveNow", "Reset", "SendLocalList", "SetChargingProfile", "SetDisplayMessage",
+	"SetMonitoringBase", "SetMonitoringLevel", "SetNetworkProfile", "SetVariableMonitoring", "SetVariables", "TriggerMessage",
+	"UnlockConnector", "UnpublishFirmware", "UpdateFirmware",
+}
+
 func TestCatalogueHasTheOcpp16Actions(t *testing.T) {
 	assert.Equal(t, ocpp16Actions, commands.Actions(transport.OcppVersion16))
-	// of OCPP 2.0.1 only what the onboarding of a station sends so far
-	assert.Equal(t, []string{"SetVariables", "TriggerMessage"}, commands.Actions(transport.OcppVersion201))
+}
+
+func TestCatalogueHasTheOcpp201Actions(t *testing.T) {
+	assert.Equal(t, ocpp201Actions, commands.Actions(transport.OcppVersion201))
+	for _, action := range ocpp201Actions {
+		spec, ok := commands.Lookup(transport.OcppVersion201, action)
+		require.True(t, ok, action)
+		assert.Equal(t, transport.OcppVersion201, spec.Version, action)
+		assert.Equal(t, action, spec.Action)
+		assert.Equal(t, "ocpp201/"+action+"Request.json", spec.RequestSchema)
+		assert.Equal(t, "ocpp201/"+action+"Response.json", spec.ResponseSchema)
+		for _, file := range []string{spec.RequestSchema, spec.ResponseSchema} {
+			_, err := schemas.Compile(schemas.OcppSchemas, file)
+			assert.NoError(t, err, file)
+		}
+	}
+}
+
+// Only the manager sends the cost so far of a transaction and a signed certificate of
+// OCPP 2.0.1: its own flows build them. Every action of OCPP 1.6 may be asked for.
+func TestCatalogueInternalActions(t *testing.T) {
+	var internal []string
+	for _, action := range ocpp201Actions {
+		spec, _ := commands.Lookup(transport.OcppVersion201, action)
+		if spec.Internal {
+			internal = append(internal, action)
+		}
+	}
+	assert.Equal(t, []string{"CertificateSigned", "CostUpdated"}, internal)
+	for _, action := range ocpp16Actions {
+		spec, _ := commands.Lookup(transport.OcppVersion16, action)
+		assert.False(t, spec.Internal, action)
+	}
+}
+
+func TestCatalogueOcpp201StatusesAndDefaultTTLs(t *testing.T) {
+	accepted := []string{"Accepted"}
+	for action, want := range map[string]struct {
+		accepted []string
+		ttl      time.Duration
+	}{
+		"CancelReservation":       {accepted: accepted},
+		"ChangeAvailability":      {accepted: []string{"Accepted", "Scheduled"}},
+		"ClearVariableMonitoring": {},
+		"CustomerInformation":     {accepted: accepted},
+		"DataTransfer":            {accepted: accepted},
+		"GetLocalListVersion":     {},
+		"GetLog":                  {accepted: []string{"Accepted", "AcceptedCanceled"}, ttl: 24 * time.Hour},
+		"GetTransactionStatus":    {},
+		"GetVariables":            {},
+		"PublishFirmware":         {accepted: accepted, ttl: 24 * time.Hour},
+		"RequestStartTransaction": {accepted: accepted, ttl: 5 * time.Minute},
+		"RequestStopTransaction":  {accepted: accepted},
+		"ReserveNow":              {accepted: accepted},
+		"Reset":                   {accepted: []string{"Accepted", "Scheduled"}, ttl: 5 * time.Minute},
+		"SendLocalList":           {accepted: accepted},
+		"UnlockConnector":         {accepted: []string{"Unlocked"}, ttl: 5 * time.Minute},
+		"UnpublishFirmware":       {accepted: []string{"Unpublished"}},
+		"UpdateFirmware":          {accepted: []string{"Accepted", "AcceptedCanceled"}, ttl: 24 * time.Hour},
+	} {
+		spec, ok := commands.Lookup(transport.OcppVersion201, action)
+		require.True(t, ok, action)
+		assert.Equal(t, want.accepted, spec.AcceptedStatuses, action)
+		assert.Equal(t, want.ttl, spec.DefaultTTL, action)
+	}
+}
+
+// The cost so far of a transaction expires after 2 minutes: a station that was away
+// longer gets a newer one. Its response has no status.
+func TestCatalogueHasTheCostUpdatedOfOcpp201(t *testing.T) {
+	spec, ok := commands.Lookup(transport.OcppVersion201, "CostUpdated")
+	require.True(t, ok)
+	assert.Equal(t, transport.OcppVersion201, spec.Version)
+	assert.Equal(t, "ocpp201/CostUpdatedRequest.json", spec.RequestSchema)
+	assert.Equal(t, "ocpp201/CostUpdatedResponse.json", spec.ResponseSchema)
+	assert.Empty(t, spec.AcceptedStatuses)
+	assert.Equal(t, 2*time.Minute, spec.DefaultTTL)
+	for _, file := range []string{spec.RequestSchema, spec.ResponseSchema} {
+		_, err := schemas.Compile(schemas.OcppSchemas, file)
+		assert.NoError(t, err, file)
+	}
 }
 
 func TestCatalogueHasTheOcpp201ActionsOfTheOnboarding(t *testing.T) {
@@ -94,7 +185,7 @@ func TestLookupOfAnUnknownAction(t *testing.T) {
 	}{
 		{transport.OcppVersion16, "BootNotification"}, // sent by stations, not by the CSMS
 		{transport.OcppVersion16, "Unknown"},
-		{transport.OcppVersion201, "Reset"},
+		{transport.OcppVersion201, "RemoteStartTransaction"}, // OCPP 1.6 only
 		{"ocpp9", "Reset"},
 	} {
 		_, ok := commands.Lookup(tc.version, tc.action)

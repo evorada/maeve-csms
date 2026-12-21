@@ -7,11 +7,22 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"k8s.io/utils/clock"
 )
 
-type GetBaseReportResultHandler struct{}
+// GetBaseReportResultHandler records the answer of a charge station to a GetBaseReport on
+// its report request: Accepted waits for the parts of the report, Rejected, NotSupported
+// and EmptyResultSet end the request.
+type GetBaseReportResultHandler struct {
+	// Store keeps the report requests; nil records nothing.
+	Store store.DeviceModelStore
+	Orgs  tenancy.StationOrgResolver
+	Clock clock.PassiveClock
+}
 
 func (h GetBaseReportResultHandler) HandleCallResult(ctx context.Context, chargeStationId string, request ocpp.Request, response ocpp.Response, state any) error {
 	req := request.(*types.GetBaseReportRequestJson)
@@ -24,5 +35,7 @@ func (h GetBaseReportResultHandler) HandleCallResult(ctx context.Context, charge
 		attribute.String("get_base_report.report_base", string(req.ReportBase)),
 		attribute.String("get_base_report.status", string(resp.Status)))
 
-	return nil
+	reportBase := string(req.ReportBase)
+	return reportAnswered(ctx, h.Store, h.Orgs, h.Clock, chargeStationId, req.RequestId, store.DeviceModelReportBase, &reportBase,
+		string(resp.Status))
 }

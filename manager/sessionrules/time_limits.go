@@ -96,14 +96,16 @@ func (e *Evaluator) PurgeJob() jobs.Job {
 // its charge station or, when the location has none, that of the org (Resolve: an exempt
 // location has no limit).
 //
-// Only a session whose connector reports Charging is warned or stopped. One whose car is
-// idle (SuspendedEV, SuspendedEVSE), that is Finishing, or whose connector has reported
-// no status is left alone and checked again on the next pass. A session is warned
-// WarnBeforeS before its limit and stopped when it reaches it: each of them is recorded
-// and published once per transaction and, unless the rule is in dry run, the charge
-// station is asked to stop the session. A stop that is recorded in dry run does not keep
-// the session from being stopped once the rule leaves dry run. Only OCPP 1.6 sessions
-// can be stopped yet: the stop of another session is recorded and logged.
+// Only a session that charges is warned or stopped: an OCPP 2.0.1 session whose charging
+// state is Charging, and a session without a charging state (OCPP 1.6) whose connector
+// reports Charging. One whose car is idle (SuspendedEV, SuspendedEVSE, EVConnected,
+// Idle), that is Finishing, or that has reported neither is left alone and checked again
+// on the next pass. A session is warned WarnBeforeS before its limit and stopped when it
+// reaches it: each of them is recorded and published once per transaction and, unless
+// the rule is in dry run, the charge station is asked to stop the session
+// (RemoteStopTransaction for OCPP 1.6, RequestStopTransaction for OCPP 2.0.1). A stop that
+// is recorded in dry run does not keep the session from being stopped once the rule
+// leaves dry run. The stop of a session of another OCPP version is recorded and logged.
 //
 // The time of a session is the time since it started. A rule that does not count idle
 // time takes off the time that the session has been idle since it last charged.
@@ -203,12 +205,9 @@ func (e *Evaluator) checkTimeLimit(ctx context.Context, pass *timeLimitPass, txn
 		return err
 	}
 
-	status, err := e.Connectors.ConnectorStatus(ctx, txn.ChargeStationId, *txn.ConnectorId)
-	if err != nil {
-		return fmt.Errorf("status of connector %d of %s: %w", *txn.ConnectorId, txn.ChargeStationId, err)
-	}
-	if status != store.ConnectorStatusCharging {
-		return nil
+	charging, err := e.charging(ctx, txn)
+	if err != nil || !charging {
+		return err
 	}
 
 	params := limit.params
@@ -264,9 +263,25 @@ func (e *Evaluator) checkTimeLimit(ctx context.Context, pass *timeLimitPass, txn
 	return e.stopOverTimeLimit(ctx, s, limit.rule, evt, figures)
 }
 
+// charging reports whether a session that runs charges: by the charging state that an
+// OCPP 2.0.1 charge station reported for it, else by the status of its connector.
+func (e *Evaluator) charging(ctx context.Context, txn *store.Transaction) (bool, error) {
+	if txn.ChargingState != nil {
+		return *txn.ChargingState == chargingStateCharging, nil
+	}
+	status, err := e.Connectors.ConnectorStatus(ctx, txn.ChargeStationId, *txn.ConnectorId)
+	if err != nil {
+		return false, fmt.Errorf("status of connector %d of %s: %w", *txn.ConnectorId, txn.ChargeStationId, err)
+	}
+	return status == store.ConnectorStatusCharging, nil
+}
+
+// chargingStateCharging is the OCPP 2.0.1 charging state of a transaction that charges.
+const chargingStateCharging = "Charging"
+
 // stopOverTimeLimit asks the charge station to stop a session over its time limit whose
 // stop was just recorded, and records the command with the event. A session that is not
-// one of OCPP 1.6 cannot be stopped yet: that is logged, and is not an error.
+// one of OCPP 1.6 or 2.0.1 cannot be stopped: that is logged, and is not an error.
 func (e *Evaluator) stopOverTimeLimit(ctx context.Context, s SessionRef, rule *store.SessionRule, evt *store.SessionRuleEvent,
 	figures *timeFigures) error {
 	logAttrs := []any{"org_id", s.OrgId, "station_key", s.StationKey, "transaction_id", s.TransactionId,
@@ -285,15 +300,19 @@ func (e *Evaluator) stopOverTimeLimit(ctx context.Context, s SessionRef, rule *s
 	if !ok {
 		return fmt.Errorf("the OCPP version %q of %s is not known", details.OcppVersion, s.StationKey)
 	}
-	if version != transport.OcppVersion16 {
-		slog.Warn("a session reached its time limit, but sessions of its OCPP version cannot be stopped yet",
-			append(logAttrs, "ocpp_version", version)...)
-		return nil
-	}
 	s.OcppVersion = version
 	s.OcppTransactionId = s.TransactionId
-	if n, ok := ocpp16types.ConvertFromUUID(s.TransactionId); ok {
-		s.OcppTransactionId = strconv.Itoa(n)
+	switch version {
+	case transport.OcppVersion16:
+		if n, ok := ocpp16types.ConvertFromUUID(s.TransactionId); ok {
+			s.OcppTransactionId = strconv.Itoa(n)
+		}
+	case transport.OcppVersion201:
+		// the transaction is stored with the id that the charge station gave it
+	default:
+		slog.Warn("a session reached its time limit, but sessions of its OCPP version cannot be stopped",
+			append(logAttrs, "ocpp_version", version)...)
+		return nil
 	}
 	slog.Info("a session reached its time limit, stopping it", logAttrs...)
 

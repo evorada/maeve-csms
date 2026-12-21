@@ -58,6 +58,7 @@ type onboardingFixture struct {
 	router      *chi.Mux
 	location    *store.AssetLocation
 	locationOfB *store.AssetLocation
+	syncs       *recordingTariffSync
 }
 
 func newOnboardingFixture(t *testing.T) *onboardingFixture {
@@ -88,8 +89,9 @@ func newOnboardingFixture(t *testing.T) *onboardingFixture {
 		&onboarding.Approvals{Store: m.engine, Tx: m.engine, Events: domainEvents, Commands: service},
 	}
 	enforcer := &entitlements.Enforcer{Tenants: m.engine, Counter: m.engine, Mode: tenancy.ModeMulti}
+	syncs := &recordingTariffSync{}
 	srv, err := api.NewServer(m.engine, m.clock, nil, domainEvents, api.WithScoper(m.scoper), api.WithCommands(service),
-		api.WithEntitlements(enforcer))
+		api.WithEntitlements(enforcer), api.WithTariffSync(syncs))
 	require.NoError(t, err)
 	router := routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
 		p, _ := tenancy.FromContext(r.Context())
@@ -118,7 +120,7 @@ func newOnboardingFixture(t *testing.T) *onboardingFixture {
 		locations[orgId] = loc
 	}
 	return &onboardingFixture{multiTenant: m, calls: calls, connected: connected, dispatcher: dispatcher, service: service,
-		router: router, location: locations[orgA], locationOfB: locations[orgB]}
+		router: router, location: locations[orgA], locationOfB: locations[orgB], syncs: syncs}
 }
 
 // approvalBody is an approval at the location with one EVSE of two connectors, and the
@@ -341,6 +343,26 @@ func TestApproveSendsTheNewPasswordOfAnOcpp201Station(t *testing.T) {
 	assert.Equal(t, onboarding.PasswordHash(password), f.auth(t, pending201StationOfA).PendingBase64SHA256Password)
 	assert.Equal(t, store.TLSWithBasicAuth, f.station(t, pending201StationOfA).Onboarding.Approval.SecurityProfile,
 		"the profile of the transport it connected with")
+}
+
+// An approval that makes the station active has its TariffCostCtrlr configured (in the
+// background, once its device model is known). A rotation does not: it makes the station
+// active only when the station takes its password, and the Accepted boot that follows
+// configures it.
+func TestAnApprovalConfiguresTheTariffsOfTheStation(t *testing.T) {
+	for mode, want := range map[string][]string{"rotate": nil, "manual": {pending201StationOfA}, "keep_onboarding": {pending201StationOfA}} {
+		t.Run(mode, func(t *testing.T) {
+			f := newOnboardingFixture(t)
+			if mode == "keep_onboarding" {
+				f.setTenantConfig(t, orgA, `{"version":1,"onboarding_password_sha256":"`+onboardingPasswordOfA+`"}`)
+			}
+			rr := f.approve(pending201StationOfA, approvalBody(f.location.Id, `,"password_mode":"`+mode+`"`))
+			require.Less(t, rr.Code, 300, rr.Body.String())
+			stations, orgs := f.syncs.synced()
+			assert.Equal(t, want, stations)
+			assert.Empty(t, orgs)
+		})
+	}
 }
 
 func TestApproveWithAPasswordSetByHand(t *testing.T) {

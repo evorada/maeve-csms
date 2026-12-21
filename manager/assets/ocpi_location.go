@@ -237,9 +237,11 @@ func (r *locationRenderer) connector(ctx context.Context, c *store.AssetConnecto
 	return connector, nil
 }
 
-// connectorStatus returns the status of the connector of the station, or nil when the
-// station has reported none.
-func (r *locationRenderer) connectorStatus(ctx context.Context, stationKey string, connectorId int) (*store.ConnectorStatus, error) {
+// connectorStatus returns the status of a connector of the EVSE of the station (the OCPP
+// 1.6 connector that is the EVSE), or nil when the station has reported none. Of an EVSE
+// with several connectors it is the one that is Occupied, else the first: the other
+// connectors of an EVSE that is in use are Unavailable.
+func (r *locationRenderer) connectorStatus(ctx context.Context, stationKey string, ocppEvseId int) (*store.ConnectorStatus, error) {
 	statuses, found := r.stationStatuses[stationKey]
 	if !found {
 		var err error
@@ -248,12 +250,19 @@ func (r *locationRenderer) connectorStatus(ctx context.Context, stationKey strin
 		}
 		r.stationStatuses[stationKey] = statuses
 	}
+	var first *store.ConnectorStatus
 	for _, status := range statuses {
-		if status.ConnectorId == connectorId {
+		if status.OcppEvseId() != ocppEvseId {
+			continue
+		}
+		if status.Status == store.ConnectorStatusOccupied {
 			return status, nil
 		}
+		if first == nil {
+			first = status
+		}
 	}
-	return nil, nil
+	return first, nil
 }
 
 // evseStatus maps the OCPP status of a connector to the OCPI status of an EVSE.

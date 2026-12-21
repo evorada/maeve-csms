@@ -7,17 +7,22 @@ import (
 	"net/http"
 
 	"github.com/go-chi/render"
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // RequestChargeStationDiagnostics asks the charge station to upload its diagnostics.
 // For an OCPP 1.6 charge station it queues a GetDiagnostics command and answers it: the
 // result handler of GetDiagnostics records that the upload started when the charge
-// station answers. For other charge stations the diagnostics status says at once that
-// the upload started. Without a location an OCPP 1.6 charge station uploads into the
-// file store (uploadFor).
+// station answers. For an OCPP 2.0.1 charge station it queues a GetLog command of its
+// DiagnosticsLog, with a random request id. For other charge stations the diagnostics
+// status says at once that the upload started. Without a location the charge station
+// uploads into the file store (uploadFor).
 func (s *Server) RequestChargeStationDiagnostics(w http.ResponseWriter, r *http.Request, csId string) {
 	req := new(DiagnosticsRequest)
 	if err := render.Bind(r, req); err != nil {
@@ -25,19 +30,35 @@ func (s *Server) RequestChargeStationDiagnostics(w http.ResponseWriter, r *http.
 		return
 	}
 
-	payload := &ocpp16.GetDiagnosticsJson{
-		StartTime:     optionalOcppDateTime(req.StartTime),
-		StopTime:      optionalOcppDateTime(req.StopTime),
-		Retries:       req.Retries,
-		RetryInterval: req.RetryInterval,
+	build := func(location string) versionedCommand {
+		return func(version transport.OcppVersion) (string, any, error) {
+			if version == transport.OcppVersion201 {
+				return "GetLog", &ocpp201.GetLogRequestJson{
+					LogType:   ocpp201.LogEnumTypeDiagnosticsLog,
+					RequestId: commands.RandomRequestId(),
+					Log: ocpp201.LogParametersType{
+						RemoteLocation:  location,
+						OldestTimestamp: optionalOcppDateTime(req.StartTime),
+						LatestTimestamp: optionalOcppDateTime(req.StopTime),
+					},
+					Retries:       req.Retries,
+					RetryInterval: req.RetryInterval,
+				}, nil
+			}
+			return "GetDiagnostics", &ocpp16.GetDiagnosticsJson{
+				Location:      location,
+				StartTime:     optionalOcppDateTime(req.StartTime),
+				StopTime:      optionalOcppDateTime(req.StopTime),
+				Retries:       req.Retries,
+				RetryInterval: req.RetryInterval,
+			}, nil
+		}
 	}
 	if req.Location == nil {
-		payload.Location = files.NewUploadReference(transferProtocol(req.UploadProtocol))
-		s.uploadFor(w, r, csId, "GetDiagnostics", payload)
+		s.uploadFor(w, r, csId, build(files.NewUploadReference(transferProtocol(req.UploadProtocol))))
 		return
 	}
-	payload.Location = *req.Location
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "GetDiagnostics", payload) {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, build(*req.Location)) {
 		return
 	}
 
@@ -56,10 +77,10 @@ func (s *Server) RequestChargeStationDiagnostics(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// RequestChargeStationLogs asks the charge station to upload a log. For an OCPP 1.6
-// charge station it queues a GetLog command and answers it: the log status changes when
-// the charge station reports it (LogStatusNotification). For other charge stations the
-// log status says at once that the upload started. Without a remote location an OCPP 1.6
+// RequestChargeStationLogs asks the charge station to upload a log. For an OCPP 1.6 or
+// 2.0.1 charge station it queues a GetLog command and answers it: the log status changes
+// when the charge station reports it (LogStatusNotification). For other charge stations
+// the log status says at once that the upload started. Without a remote location the
 // charge station uploads into the file store (uploadFor). A request without a requestId
 // gets a random one.
 func (s *Server) RequestChargeStationLogs(w http.ResponseWriter, r *http.Request, csId string) {
@@ -69,27 +90,43 @@ func (s *Server) RequestChargeStationLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	requestId := randomRequestId()
+	requestId := commands.RandomRequestId()
 	if req.RequestId != nil {
 		requestId = *req.RequestId
 	}
-	payload := &ocpp16.GetLogJson{
-		LogType:   ocpp16.LogEnumType(req.LogType),
-		RequestId: requestId,
-		Log: ocpp16.LogParametersType{
-			OldestTimestamp: optionalOcppDateTime(req.Log.OldestTimestamp),
-			LatestTimestamp: optionalOcppDateTime(req.Log.LatestTimestamp),
-		},
-		Retries:       req.Retries,
-		RetryInterval: req.RetryInterval,
+	build := func(location string) versionedCommand {
+		return func(version transport.OcppVersion) (string, any, error) {
+			if version == transport.OcppVersion201 {
+				return "GetLog", &ocpp201.GetLogRequestJson{
+					LogType:   ocpp201.LogEnumType(req.LogType),
+					RequestId: requestId,
+					Log: ocpp201.LogParametersType{
+						RemoteLocation:  location,
+						OldestTimestamp: optionalOcppDateTime(req.Log.OldestTimestamp),
+						LatestTimestamp: optionalOcppDateTime(req.Log.LatestTimestamp),
+					},
+					Retries:       req.Retries,
+					RetryInterval: req.RetryInterval,
+				}, nil
+			}
+			return "GetLog", &ocpp16.GetLogJson{
+				LogType:   ocpp16.LogEnumType(req.LogType),
+				RequestId: requestId,
+				Log: ocpp16.LogParametersType{
+					RemoteLocation:  location,
+					OldestTimestamp: optionalOcppDateTime(req.Log.OldestTimestamp),
+					LatestTimestamp: optionalOcppDateTime(req.Log.LatestTimestamp),
+				},
+				Retries:       req.Retries,
+				RetryInterval: req.RetryInterval,
+			}, nil
+		}
 	}
 	if req.Log.RemoteLocation == nil {
-		payload.Log.RemoteLocation = files.NewUploadReference(transferProtocol(req.UploadProtocol))
-		s.uploadFor(w, r, csId, "GetLog", payload)
+		s.uploadFor(w, r, csId, build(files.NewUploadReference(transferProtocol(req.UploadProtocol))))
 		return
 	}
-	payload.Log.RemoteLocation = *req.Log.RemoteLocation
-	if s.answerThroughQueue(w, r, csId, http.StatusAccepted, "GetLog", payload) {
+	if s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, build(*req.Log.RemoteLocation)) {
 		return
 	}
 
@@ -108,14 +145,15 @@ func (s *Server) RequestChargeStationLogs(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// uploadFor queues a command that asks an OCPP 1.6 charge station to upload into the file
-// store (payload names the upload with files.NewUploadReference) and answers it: the
-// command creates the file, whose id is the fileId of its progress.
-func (s *Server) uploadFor(w http.ResponseWriter, r *http.Request, csId, action string, payload any) {
-	if !s.fileTransferQueue(w, r, csId) {
+// uploadFor queues the command of build that asks the charge station to upload into the
+// file store (its payload names the upload with files.NewUploadReference) and answers it:
+// the command creates the file, whose id is the fileId of its progress.
+func (s *Server) uploadFor(w http.ResponseWriter, r *http.Request, csId string, build versionedCommand) {
+	version, ok := s.fileTransferQueue(w, r, csId)
+	if !ok {
 		return
 	}
-	if cmd := s.enqueueFor(w, r, csId, action, payload); cmd != nil {
+	if cmd := s.enqueueBuilt(w, r, csId, tenancy.PermConnectorCommand, version, build); cmd != nil {
 		s.renderQueued(w, r, http.StatusAccepted, cmd)
 	}
 }

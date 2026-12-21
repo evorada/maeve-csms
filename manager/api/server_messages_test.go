@@ -617,6 +617,36 @@ func TestMessageLogMasksTheTokensOfTheDrivers(t *testing.T) {
 	})
 }
 
+func TestMessageLogMasksTheDataOfACustomer(t *testing.T) {
+	f := newMessagesFixture(t)
+	entry := logEntry(f.start.Add(5*time.Minute), orgA, stationOfA, store.MessageDirectionIn, store.MessageLogTypeCall,
+		"NotifyCustomerInformation", "m-customer",
+		`{"data":"Jane Doe, card 04A2B3C4D5","tbc":false,"seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}`)
+	entry.OcppVersion = "2.0.1"
+	require.NoError(t, f.engine.AppendMessageLog(context.Background(), []*store.MessageLogEntry{entry}))
+
+	t.Run("a caller that may read the charge stations", func(t *testing.T) {
+		page := f.list(t, stationReader(), stationOfA, "?action=NotifyCustomerInformation")
+		require.Len(t, page.Items, 1)
+		assert.True(t, page.Items[0].Masked)
+		require.NotNil(t, page.Items[0].Payload)
+		assert.JSONEq(t, `{"data":"[masked]","tbc":false,"seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}`,
+			string(*page.Items[0].Payload))
+
+		rr := serve(f.router, as(stationReader(), http.MethodGet, "/cs/"+stationOfA+"/messages/m-customer", ""))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.NotContains(t, rr.Body.String(), "Jane")
+		assert.Contains(t, rr.Body.String(), "[masked]")
+	})
+
+	t.Run("a caller that may read the tokens in the log", func(t *testing.T) {
+		page := f.list(t, sensitiveReader(), stationOfA, "?action=NotifyCustomerInformation")
+		require.Len(t, page.Items, 1)
+		assert.False(t, page.Items[0].Masked)
+		assert.Contains(t, string(*page.Items[0].Payload), "Jane Doe, card 04A2B3C4D5")
+	})
+}
+
 func TestMessageLogOfAPayloadThatWasCut(t *testing.T) {
 	f := newMessagesFixture(t)
 	cut := logEntry(f.start.Add(6*time.Minute), orgA, stationOfA, store.MessageDirectionIn, store.MessageLogTypeCall, "DataTransfer", "big",

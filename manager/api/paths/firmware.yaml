@@ -7,24 +7,30 @@ paths:
         and signed firmware updates. The charge station will download and install the
         firmware from the provided location.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command queue
-        (`GET /commands/{commandId}`): `UpdateFirmware`, or `SignedUpdateFirmware` when both
-        `signature` and `signingCertificate` are given (only one of them is refused). Without
-        `retrieveDate` the firmware is retrieved at once. The command is sent when the charge
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
+        queue (`GET /commands/{commandId}`). An OCPP 1.6 charge station gets `UpdateFirmware`,
+        or `SignedUpdateFirmware` when both `signature` and `signingCertificate` are given
+        (only one of them is refused). An OCPP 2.0.1 charge station gets `UpdateFirmware`
+        with `firmware.location`, `firmware.retrieveDateTime`, `firmware.installDateTime`
+        (`installDate`) and the `signature` and `signingCertificate` that the request has,
+        either or both. Without `retrieveDate` the firmware is retrieved at once. A command
+        with a request id (`SignedUpdateFirmware`, OCPP 2.0.1 `UpdateFirmware`) has the
+        `requestId` of the request, or a random one. The command is sent when the charge
         station is connected, and the answer of the charge station is the result of the
         command.
 
-        With `fileId` in place of `location` an OCPP 1.6 charge station downloads a firmware
-        image of the file store (`/files`) that its org owns or inherits from an org above
-        it. The command names the image by the reference
+        With `fileId` in place of `location` an OCPP 1.6 or 2.0.1 charge station downloads a
+        firmware image of the file store (`/files`) that its org owns or inherits from an org
+        above it. The command names the image by the reference
         `cpms-file://{fileId}?protocol={protocol}` (`downloadProtocol`, or the default of
         the manager for the action); the URL that the charge station gets, with its
-        credential, is made each time the command is sent and is never stored. A signed
-        update takes `signature` and `signingCertificate` from the metadata of the image
-        (its fields `signature` and `signingCertificate`) when the request leaves them out.
-        `progress.fileId` names the image, and `progress.state` follows the
+        credential, is made each time the command is sent and is never stored. An update
+        with a signature takes `signature` and `signingCertificate` from the metadata of the
+        image (its fields `signature` and `signingCertificate`) when the request leaves them
+        out. `progress.fileId` names the image, and `progress.state` follows the
         `FirmwareStatusNotification`s (`SignedFirmwareStatusNotification`s) of the charge
-        station.
+        station; for an OCPP 2.0.1 charge station those with the request id of the command,
+        which `progress.notifications` keeps as they came.
       operationId: updateChargeStationFirmware
       x-permission: cpms.connector.command
       parameters:
@@ -44,12 +50,12 @@ paths:
         '202':
           description: |
             Accepted - firmware update initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
-            the body, and `Location` names it. For other charge stations, and when the
-            storage engine of the manager does not keep commands, the body is empty.
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command,
+            which is the body, and `Location` names it. For other charge stations, and when
+            the storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -59,10 +65,10 @@ paths:
         '400':
           description: |
             The request is not valid: it needs exactly one of `location` and `fileId`, and
-            `downloadProtocol` goes with `fileId` only. For an OCPP 1.6 charge station: only
-            one of `signature` and `signingCertificate` is given, or the error starts with
-            `invalid_payload` (followed by the schema error) when the request does not make a
-            valid OCPP call. With `fileId` the error starts with `file_not_usable` when the
+            `downloadProtocol` goes with `fileId` only. For an OCPP 1.6 charge station only
+            one of `signature` and `signingCertificate` is given. For an OCPP 1.6 or 2.0.1
+            charge station the error starts with `invalid_payload` (followed by the schema
+            error) when the request does not make a valid OCPP call. With `fileId` the error starts with `file_not_usable` when the
             file is not an available firmware image that the charge station may use,
             `files_disabled` when the manager keeps no files, and `protocol_unavailable` for
             `ftp` or `ftps` while the FTP ingress of the manager is off.
@@ -92,7 +98,7 @@ paths:
           description: |
             The OCPP version of the charge station could not be found when the command
             was queued (error `station_version_unknown`), or `fileId` is given for a charge
-            station that is not an OCPP 1.6 charge station (error
+            station that is not an OCPP 1.6 or 2.0.1 charge station that booted (error
             `station_version_unsupported`)
           content:
             application/json:

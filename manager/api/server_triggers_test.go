@@ -118,18 +118,30 @@ func TestTriggerOfAStationWithTheSecurityExtension(t *testing.T) {
 		}
 	})
 
-	t.Run("an OCPP 2.0.1 charge station gets its trigger from the store", func(t *testing.T) {
+	t.Run("an OCPP 2.0.1 charge station gets its own TriggerMessage", func(t *testing.T) {
 		f := newWrappersFixture(t)
 		f.speaksSecurityExtension(t, stationOfA201, &yes)
 
 		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/trigger", `{"trigger":"SignChargingStationCertificate"}`)
 
 		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-		assert.Zero(t, f.storedCommands(t))
+		got := decodeCommand(t, rr)
+		assert.Equal(t, "TriggerMessage", got.Action)
+		assert.JSONEq(t, `{"requestedMessage":"SignChargingStationCertificate"}`, string(got.Payload))
 		trigger, err := f.engine.LookupChargeStationTriggerMessage(context.Background(), stationOfA201)
 		require.NoError(t, err)
-		require.NotNil(t, trigger)
-		assert.Equal(t, store.TriggerMessage("SignChargingStationCertificate"), trigger.TriggerMessage)
+		assert.Nil(t, trigger)
+	})
+
+	t.Run("an OCPP 2.0.1 charge station is asked for its log status", func(t *testing.T) {
+		f := newWrappersFixture(t)
+		rr := f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/trigger", `{"trigger":"DiagnosticsStatusNotification","connectorId":0}`)
+		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"requestedMessage":"LogStatusNotification"}`, string(decodeCommand(t, rr).Payload))
+
+		rr = f.call(commandCaller(), http.MethodPost, "/cs/"+stationOfA201+"/trigger", `{"trigger":"NotifyReport"}`)
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "invalid_payload")
 	})
 }
 

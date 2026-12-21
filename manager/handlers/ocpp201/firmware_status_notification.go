@@ -15,9 +15,11 @@ import (
 
 // FirmwareStatusNotificationHandler handles FirmwareStatusNotification messages
 // sent by the Charging Station to report progress of a firmware update.
-// It persists the status in the store for tracking and audit.
+// It persists the status in the store for tracking and audit, and tells CommandTracker
+// (may be nil), which records it on the UpdateFirmware command of its requestId.
 type FirmwareStatusNotificationHandler struct {
-	Store store.FirmwareStore
+	Store          store.FirmwareStore
+	CommandTracker CommandTracker
 }
 
 func (h FirmwareStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -41,6 +43,7 @@ func (h FirmwareStatusNotificationHandler) HandleCall(ctx context.Context, charg
 			return nil, err
 		}
 	}
+	trackTransfer(ctx, h.CommandTracker, chargeStationId, "FirmwareStatusNotification", req)
 
 	return &ocpp201.FirmwareStatusNotificationResponseJson{}, nil
 }

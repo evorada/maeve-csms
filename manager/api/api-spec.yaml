@@ -101,6 +101,12 @@ paths:
     $ref: 'paths/configuration.yaml#/paths/~1cs~1{csId}~1configuration'
   /cs/{csId}/variables:
     $ref: 'paths/configuration.yaml#/paths/~1cs~1{csId}~1variables'
+  /cs/{csId}/variables:get:
+    $ref: 'paths/configuration.yaml#/paths/~1cs~1{csId}~1variables:get'
+  /cs/{csId}/device-model:refresh:
+    $ref: 'paths/configuration.yaml#/paths/~1cs~1{csId}~1device-model:refresh'
+  /cs/{csId}/device-model/reports/{requestId}:
+    $ref: 'paths/configuration.yaml#/paths/~1cs~1{csId}~1device-model~1reports~1{requestId}'
   /cs/{csId}/display-message:
     $ref: 'paths/display_messages.yaml#/paths/~1cs~1{csId}~1display-message'
   /cs/{csId}/display-message/{messageId}:
@@ -310,12 +316,34 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/ConfigurationChangeResponse'
     ConfigurationChangeResult:
       $ref: 'schemas/schemas.yaml#/components/schemas/ConfigurationChangeResult'
+    DeviceModelComponent:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelComponent'
+    DeviceModelEvse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelEvse'
+    DeviceModelVariableName:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelVariableName'
+    DeviceModelAttributeType:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelAttributeType'
+    DeviceModelVariable:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelVariable'
+    DeviceModelVariableAttribute:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelVariableAttribute'
     VariablesResponse:
       $ref: 'schemas/schemas.yaml#/components/schemas/VariablesResponse'
     VariablesChangeRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/VariablesChangeRequest'
-    VariablesChangeResponse:
-      $ref: 'schemas/schemas.yaml#/components/schemas/VariablesChangeResponse'
+    VariablesGetRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/VariablesGetRequest'
+    VariablesQueuedResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/VariablesQueuedResponse'
+    VariablesQueuedCommand:
+      $ref: 'schemas/schemas.yaml#/components/schemas/VariablesQueuedCommand'
+    DeviceModelRefreshRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelRefreshRequest'
+    DeviceModelRefreshResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelRefreshResponse'
+    DeviceModelReportRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DeviceModelReportRequest'
     MessagePriorityEnum:
       $ref: 'schemas/schemas.yaml#/components/schemas/MessagePriorityEnum'
     MessageStateEnum:
@@ -328,6 +356,14 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessage'
     SetDisplayMessageRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetDisplayMessageRequest'
+    SetDisplayMessageResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SetDisplayMessageResponse'
+    DisplayMessageCommandResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessageCommandResponse'
+    StationDisplayMessage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/StationDisplayMessage'
+    DisplayMessagesResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessagesResponse'
     ResetRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/ResetRequest'
     UnlockConnectorRequest:
@@ -366,6 +402,14 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/VariableMonitoring'
     SetVariableMonitoringResponse:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetVariableMonitoringResponse'
+    MonitoringQueuedCommand:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitoringQueuedCommand'
+    MonitoringCommandResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitoringCommandResponse'
+    MonitorsResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/MonitorsResponse'
+    VariableMonitor:
+      $ref: 'schemas/schemas.yaml#/components/schemas/VariableMonitor'
     SetMonitoringBaseRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetMonitoringBaseRequest'
     SetMonitoringLevelRequest:

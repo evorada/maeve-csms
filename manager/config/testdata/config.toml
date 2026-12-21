@@ -62,6 +62,14 @@ stop_command_ttl = "30m"
 time_limit_interval = "2m"
 event_retention = "720h"
 
+[ocpp201]
+cost_updated_interval = "2m"
+cost_updated_min_delta = 0.05
+auto_base_report = false
+total_cost_fallback_message = "Ask for your receipt."
+tariff_display_message = true
+tariff_display_message_id = 42
+
 [message_log]
 enabled = false
 max_payload_bytes = 65536

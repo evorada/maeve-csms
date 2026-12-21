@@ -111,3 +111,18 @@ func TestCostUpdatedResultHandler_ZeroCost(t *testing.T) {
 	require.NotNil(t, transaction.LastCost)
 	assert.InDelta(t, 0.0, *transaction.LastCost, 0.001)
 }
+
+// A station that acknowledges a cost so far after the transaction got its final cost
+// does not replace the final cost.
+func TestCostUpdatedResultHandler_KeepsTheFinalCost(t *testing.T) {
+	f := newCostFixture(t)
+	f.answer(t, chargeAndPark(t, f, "tx-1"))
+	require.Equal(t, makePtr(3.3), f.stored(t, "tx-1").LastCost)
+
+	handler := ocpp201.CostUpdatedResultHandler{Store: f.engine}
+	err := handler.HandleCallResult(context.Background(), tariffStation,
+		&types.CostUpdatedRequestJson{TransactionId: "tx-1", TotalCost: 1.65}, &types.CostUpdatedResponseJson{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, makePtr(3.3), f.stored(t, "tx-1").LastCost)
+}

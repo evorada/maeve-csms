@@ -25,7 +25,7 @@ func RemoteStartOf(ctx context.Context, s store.CommandStore, stationKey, transa
 	}
 	started, _, err := s.ListCommands(ctx, store.CommandFilter{
 		StationKey:       stationKey,
-		Actions:          []string{actionRemoteStart},
+		Actions:          []string{actionRemoteStart, actionRequestStart},
 		ProgressContains: progress,
 		Limit:            1,
 	})

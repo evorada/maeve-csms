@@ -156,7 +156,7 @@ components:
         connectorId:
           type: integer
           description: Optional connector ID. Required for some message types (StatusNotification,
-            MeterValues)
+            MeterValues). For an OCPP 2.0.1 charge station it is the EVSE id (none for 0).
           minimum: 0
     TransferProtocol:
       type: string
@@ -484,7 +484,8 @@ components:
         connectorId:
           type: integer
           minimum: 1
-          description: Optional connector ID to start charging on
+          description: Optional connector ID to start charging on. For an OCPP 2.0.1
+            charge station it is the EVSE id (evseId of RequestStartTransaction).
         chargingProfile:
           $ref: '#/components/schemas/ChargingProfile'
     RemoteStopTransactionRequest:
@@ -703,7 +704,8 @@ components:
         connectorId:
           type: integer
           format: int32
-          description: The connector ID to reserve
+          description: The connector ID to reserve. For an OCPP 2.0.1 charge station it
+            is the EVSE id (evseId of ReserveNow; none for 0).
         expiryDate:
           type: string
           format: date-time
@@ -1277,84 +1279,168 @@ components:
           type: string
           format: uuid
           description: The command that changes the key (OCPP 1.6 charge stations)
+    DeviceModelComponent:
+      type: object
+      description: A component of the device model of an OCPP 2.0.1 charge station
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Component name
+        instance:
+          type: string
+          maxLength: 50
+          description: Component instance
+        evse:
+          $ref: '#/components/schemas/DeviceModelEvse'
+    DeviceModelEvse:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: integer
+          minimum: 0
+          description: EVSE identifier
+        connectorId:
+          type: integer
+          minimum: 0
+          description: Connector identifier
+    DeviceModelVariableName:
+      type: object
+      description: A variable of a component of the device model of an OCPP 2.0.1 charge station
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 50
+          description: Variable name
+        instance:
+          type: string
+          maxLength: 50
+          description: Variable instance
+    DeviceModelAttributeType:
+      type: string
+      description: An attribute of a variable; Actual when it is not given
+      enum:
+      - Actual
+      - Target
+      - MinSet
+      - MaxSet
+    DeviceModelVariable:
+      type: object
+      description: An attribute of a variable of the device model of an OCPP 2.0.1 charge station
+      required:
+      - component
+      - variable
+      - attributeType
+      - variableAttribute
+      - source
+      - updatedAt
+      properties:
+        component:
+          $ref: '#/components/schemas/DeviceModelComponent'
+        variable:
+          $ref: '#/components/schemas/DeviceModelVariableName'
+        attributeType:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        variableAttribute:
+          type: array
+          description: The attribute of the item (one element)
+          items:
+            $ref: '#/components/schemas/DeviceModelVariableAttribute'
+        dataType:
+          type: string
+          description: The data type of the variable (string, decimal, integer, dateTime, boolean, OptionList, SequenceList, MemberList)
+        unit:
+          type: string
+          description: The unit of the variable
+        minLimit:
+          type: number
+          format: double
+          description: The lowest value of the variable
+        maxLimit:
+          type: number
+          format: double
+          description: The highest value of the variable, or its longest length
+        valuesList:
+          type: string
+          description: The values that the variable may take, comma separated
+        supportsMonitoring:
+          type: boolean
+          description: Whether the variable can be monitored
+        source:
+          type: string
+          enum:
+          - report
+          - get
+          - set
+          description: Where the item last came from (NotifyReport, GetVariables or SetVariables)
+        valueStatus:
+          type: string
+          description: The last status that the charge station gave for the attribute in a GetVariables or SetVariables result
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the item was last written
+    DeviceModelVariableAttribute:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/DeviceModelAttributeType'
+        value:
+          type: string
+          description: Variable value; never given for a WriteOnly attribute
+        mutability:
+          type: string
+          enum:
+          - ReadOnly
+          - WriteOnly
+          - ReadWrite
+          description: Whether the variable can be changed
+        persistent:
+          type: boolean
+          description: Whether the variable persists across reboots
+        constant:
+          type: boolean
+          description: Whether the variable is constant
     VariablesResponse:
       type: object
-      description: Variables response from GetVariables (OCPP 2.0.1)
+      description: A page of the device model of an OCPP 2.0.1 charge station
       required:
       - variables
+      - total
+      - limit
+      - offset
       properties:
         variables:
           type: array
-          description: List of variables with their values
+          description: One item for each attribute of each variable
           items:
-            type: object
-            required:
-            - component
-            - variable
-            - variableAttribute
-            properties:
-              component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
-              variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
-              variableAttribute:
-                type: array
-                description: Variable attributes
-                items:
-                  type: object
-                  properties:
-                    value:
-                      type: string
-                      description: Variable value
-                    mutability:
-                      type: string
-                      enum:
-                      - ReadOnly
-                      - WriteOnly
-                      - ReadWrite
-                      description: Whether the variable can be changed
-                    persistent:
-                      type: boolean
-                      description: Whether the variable persists across reboots
-                    constant:
-                      type: boolean
-                      description: Whether the variable is constant
+            $ref: '#/components/schemas/DeviceModelVariable'
+        total:
+          type: integer
+          description: How many items the filters select in all
+        limit:
+          type: integer
+          description: The most items of the page
+        offset:
+          type: integer
+          description: How many items were skipped
     VariablesChangeRequest:
       type: object
-      description: Request to set variable values (OCPP 2.0.1)
+      description: Variables to set on an OCPP 2.0.1 charge station
       required:
       - variables
       properties:
         variables:
           type: array
-          description: Variables to set
+          description: Variables to set, sent in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
@@ -1363,79 +1449,161 @@ components:
             - attributeValue
             properties:
               component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Component name
-                  instance:
-                    type: string
-                    description: Component instance
-                  evse:
-                    type: object
-                    properties:
-                      id:
-                        type: integer
-                        description: EVSE identifier
-                      connectorId:
-                        type: integer
-                        description: Connector identifier
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-                    description: Variable name
-                  instance:
-                    type: string
-                    description: Variable instance
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
               attributeValue:
                 type: string
+                maxLength: 1000
                 description: Value to set
-    VariablesChangeResponse:
+    VariablesGetRequest:
       type: object
-      description: Response from SetVariables (OCPP 2.0.1)
+      description: Variables to read from an OCPP 2.0.1 charge station
       required:
-      - results
+      - variables
       properties:
-        results:
+        variables:
           type: array
-          description: Per-variable change results
+          description: Variables to read, asked in this order
+          minItems: 1
+          maxItems: 1000
           items:
             type: object
             required:
             - component
             - variable
-            - attributeStatus
             properties:
               component:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
+                $ref: '#/components/schemas/DeviceModelComponent'
               variable:
-                type: object
-                required:
-                - name
-                properties:
-                  name:
-                    type: string
-              attributeStatus:
-                type: string
-                enum:
-                - Accepted
-                - Rejected
-                - UnknownComponent
-                - UnknownVariable
-                - NotSupportedAttributeType
-                - RebootRequired
-                description: Result of the variable change
+                $ref: '#/components/schemas/DeviceModelVariableName'
+              attributeType:
+                $ref: '#/components/schemas/DeviceModelAttributeType'
+    VariablesQueuedResponse:
+      type: object
+      description: The commands that were queued, in the order of the variables
+      required:
+      - commands
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariablesQueuedCommand'
+    VariablesQueuedCommand:
+      type: object
+      required:
+      - id
+      - variables
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        variables:
+          type: integer
+          description: How many variables the command holds
+    DeviceModelRefreshRequest:
+      type: object
+      description: |
+        The report to ask for: reportBase for a GetBaseReport, or componentVariables and/or
+        componentCriteria for a GetReport. One of the two shapes must be given, not both.
+      properties:
+        reportBase:
+          type: string
+          enum:
+          - FullInventory
+          - ConfigurationInventory
+          - SummaryInventory
+        componentVariables:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required:
+            - component
+            properties:
+              component:
+                $ref: '#/components/schemas/DeviceModelComponent'
+              variable:
+                $ref: '#/components/schemas/DeviceModelVariableName'
+        componentCriteria:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            enum:
+            - Active
+            - Available
+            - Enabled
+            - Problem
+    DeviceModelRefreshResponse:
+      type: object
+      required:
+      - commandId
+      - requestId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The requestId of the report (GET /cs/{csId}/device-model/reports/{requestId})
+    DeviceModelReportRequest:
+      type: object
+      description: A report of its device model that an OCPP 2.0.1 charge station was asked for, or sent without being asked
+      required:
+      - requestId
+      - kind
+      - status
+      - requestedAt
+      - frames
+      properties:
+        requestId:
+          type: integer
+        kind:
+          type: string
+          enum:
+          - base
+          - custom
+          description: base for a GetBaseReport, custom for a GetReport
+        reportBase:
+          type: string
+          description: The report base of a GetBaseReport
+        status:
+          type: string
+          enum:
+          - Requested
+          - Accepted
+          - Rejected
+          - NotSupported
+          - EmptyResultSet
+          - Receiving
+          - Complete
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the report
+        requestedAt:
+          type: string
+          format: date-time
+        generatedAt:
+          type: string
+          format: date-time
+          description: When the charge station made the last part of the report
+        lastSeqNo:
+          type: integer
+          description: The sequence number of the last part of the report
+        frames:
+          type: integer
+          description: How many parts of the report were stored
+        completedAt:
+          type: string
+          format: date-time
     MessagePriorityEnum:
       type: string
       enum:
@@ -1475,6 +1643,7 @@ components:
       - ASCII
       - HTML
       - URI
+      - UTF8
       description: 'Message content format:
 
         * `ASCII` - Plain text
@@ -1482,6 +1651,8 @@ components:
         * `HTML` - Rich text formatting
 
         * `URI` - URL to display (image, webpage)
+
+        * `UTF8` - Plain text in UTF-8
 
         '
     MessageContent:
@@ -1504,14 +1675,15 @@ components:
     DisplayMessage:
       type: object
       required:
-      - id
       - priority
       - message
       properties:
         id:
           type: integer
           minimum: 0
-          description: Unique message identifier
+          description: The id of the message on the charge station. 0 or left out, the manager
+            chooses the next free id of the charge station; a message with the id of a stored
+            message replaces it
         priority:
           $ref: '#/components/schemas/MessagePriorityEnum'
         state:
@@ -1530,6 +1702,8 @@ components:
           description: Only show message during this transaction (optional)
         message:
           $ref: '#/components/schemas/MessageContent'
+        display:
+          $ref: '#/components/schemas/DeviceModelComponent'
     SetDisplayMessageRequest:
       type: object
       required:
@@ -1537,6 +1711,118 @@ components:
       properties:
         message:
           $ref: '#/components/schemas/DisplayMessage'
+    SetDisplayMessageResponse:
+      type: object
+      description: A display message that was stored as pending and the SetDisplayMessage command that sends it
+      required:
+      - messageId
+      - commandId
+      properties:
+        messageId:
+          type: integer
+          description: The id of the message on the charge station
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+    DisplayMessageCommandResponse:
+      type: object
+      description: A command on the display messages of a charge station that was queued
+      required:
+      - commandId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+    StationDisplayMessage:
+      type: object
+      description: A display message of a charge station, with what the charge station did with it
+      required:
+      - id
+      - priority
+      - message
+      - syncStatus
+      - source
+      - missingOnStation
+      properties:
+        id:
+          type: integer
+          description: The id of the message on the charge station
+        priority:
+          $ref: '#/components/schemas/MessagePriorityEnum'
+        state:
+          $ref: '#/components/schemas/MessageStateEnum'
+        startDateTime:
+          type: string
+          format: date-time
+        endDateTime:
+          type: string
+          format: date-time
+        transactionId:
+          type: string
+        message:
+          $ref: '#/components/schemas/MessageContent'
+        display:
+          $ref: '#/components/schemas/DeviceModelComponent'
+        syncStatus:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+          - clearing
+          - reported
+          description: '* `pending` - the charge station has not answered the SetDisplayMessage
+            (`commandId`) yet
+
+            * `accepted` - the charge station accepted the message
+
+            * `rejected` - the charge station did not accept it: `syncError` has its answer
+
+            * `clearing` - the charge station has not answered the ClearDisplayMessage
+            (`commandId`) yet
+
+            * `reported` - a message that the charge station reported and the manager did
+            not set (`source` `station`)
+
+            '
+        syncError:
+          type: string
+          description: The answer of the charge station to a message that it rejected
+            (`NotSupportedPriority`, `NotSupportedState`, `NotSupportedMessageFormat`,
+            `UnknownTransaction`, `Rejected`)
+        source:
+          type: string
+          enum:
+          - csms
+          - station
+          description: '`csms` for a message set through the manager, `station` for one
+            that only a report of the charge station named'
+        missingOnStation:
+          type: boolean
+          description: The last report of every message of the charge station (a refresh
+            without a filter) did not name this message of the manager
+        commandId:
+          type: string
+          format: uuid
+          description: The last command that set or clears the message
+    DisplayMessagesResponse:
+      type: object
+      required:
+      - messages
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/StationDisplayMessage'
+        commandId:
+          type: string
+          format: uuid
+          description: The GetDisplayMessages command of a refresh (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The request id of the GetDisplayMessages of a refresh
     ResetRequest:
       type: object
       required:
@@ -1547,7 +1833,15 @@ components:
           enum:
           - Soft
           - Hard
-          description: Type of reset to perform
+          description: |
+            Type of reset to perform. An OCPP 2.0.1 charge station gets `OnIdle` for
+            `Soft` (it resets once its transactions end) and `Immediate` for `Hard`.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE to reset instead of the whole charge station. Not
+            used for an OCPP 1.6 charge station.
     UnlockConnectorRequest:
       type: object
       required:
@@ -1555,7 +1849,17 @@ components:
       properties:
         connectorId:
           type: integer
-          description: ID of the connector to unlock
+          description: |
+            ID of the connector to unlock. For an OCPP 2.0.1 charge station the id of the
+            connector within its EVSE.
+        evseId:
+          type: integer
+          minimum: 1
+          description: |
+            OCPP 2.0.1 only: the EVSE of the connector. When it is left out, the EVSE of
+            the asset model of the charge station that has the connector is used; when
+            no single EVSE has it the request is refused (400). Not used for an OCPP 1.6
+            charge station.
     SetChargingProfileRequest:
       type: object
       required:
@@ -1566,10 +1870,16 @@ components:
           type: integer
           format: int32
           minimum: 0
+          description: The connector (0 is the charge station); for an OCPP 2.0.1 charge station the EVSE (`evseId`)
         csChargingProfiles:
           $ref: '#/components/schemas/ChargingProfile'
     ChargingProfile:
       type: object
+      description: |
+        A charging profile with the fields of OCPP 1.6. For an OCPP 2.0.1 charge station it
+        is mapped: `ChargePointMaxProfile` is `ChargingStationMaxProfile`, the schedule is
+        the one schedule of the profile (its `id` is `chargingProfileId`), and
+        `transactionId` is sent as its decimal string.
       required:
       - chargingProfileId
       - stackLevel
@@ -1673,11 +1983,18 @@ components:
           connectorId:
             type: integer
             format: int32
+            description: The connector of the profile; for an OCPP 2.0.1 charge station its EVSE (0 is the charge station)
+          ocpp201TransactionId:
+            type: string
+            description: |
+              The transaction of a TxProfile of an OCPP 2.0.1 charge station, as the charge
+              station names it (`transactionId` is the transaction of an OCPP 1.6 one)
     CompositeSchedule:
       type: object
       description: |
         The composite schedule that the charge station reported. `scheduleStart` and
-        `chargingSchedule` are left out when the charge station did not report them.
+        `chargingSchedule` are left out when the charge station did not report them. For
+        an OCPP 2.0.1 charge station `connectorId` is the EVSE.
       required:
       - connectorId
       properties:
@@ -1734,7 +2051,10 @@ components:
           description: The id of the transaction in the manager (the id that the transaction list shows)
         chargingProfileId:
           type: integer
-          description: The id of the TxProfile, the OCPP transaction id
+          description: |
+            The id of the TxProfile: the OCPP transaction id for an OCPP 1.6 charge station;
+            for an OCPP 2.0.1 charge station, whose transaction ids are strings, the 32-bit
+            FNV-1a hash of the transaction id without its top bit
         limit:
           type: number
           format: double
@@ -1830,14 +2150,20 @@ components:
       type: object
       description: Current status of a connector
       required:
+      - evseId
       - connectorId
       - status
       - errorCode
       properties:
+        evseId:
+          type: integer
+          format: int32
+          description: The EVSE of the connector (OCPP 2.0.1); 0 for a charge station
+            of OCPP 1.6, whose connectors have no EVSE
         connectorId:
           type: integer
           format: int32
-          description: The connector ID
+          description: The connector ID; with OCPP 2.0.1 the connector of the EVSE
         status:
           type: string
           enum:
@@ -1845,12 +2171,15 @@ components:
           - Charging
           - Faulted
           - Finishing
+          - Occupied
           - Preparing
           - Reserved
           - SuspendedEV
           - SuspendedEVSE
           - Unavailable
-          description: Current status of the connector
+          description: Current status of the connector; Occupied is a status of OCPP
+            2.0.1 only, the others but Available, Faulted, Reserved and Unavailable are
+            of OCPP 1.6 only
         errorCode:
           type: string
           enum:
@@ -1944,13 +2273,15 @@ components:
       properties:
         id:
           type: integer
-          description: Monitor ID (optional for new monitors, required for updates)
+          description: |
+            The monitor id of a monitor of the charge station that this one replaces; left
+            out for a new monitor
         transaction:
           type: boolean
           description: Whether monitoring is transaction-specific
         value:
           type: number
-          format: float
+          format: double
           description: Threshold value or monitoring parameter
         type:
           type: string
@@ -1968,32 +2299,107 @@ components:
           description: Severity level (0 = most critical, 9 = least critical)
     SetVariableMonitoringResponse:
       type: object
+      description: The commands that were queued, in the order of the monitors
       required:
-      - results
+      - commands
       properties:
-        results:
+        commands:
           type: array
           items:
-            type: object
-            required:
-            - status
-            properties:
-              id:
-                type: integer
-                description: Monitor ID assigned by the charge station
-              status:
-                type: string
-                enum:
-                - Accepted
-                - UnknownComponent
-                - UnknownVariable
-                - UnsupportedMonitorType
-                - Rejected
-                - Duplicate
-                description: Status of the monitoring request
-              statusInfo:
-                type: string
-                description: Additional status information
+            $ref: '#/components/schemas/MonitoringQueuedCommand'
+    MonitoringQueuedCommand:
+      type: object
+      required:
+      - id
+      - monitors
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        monitors:
+          type: integer
+          description: How many monitors the command holds
+    MonitoringCommandResponse:
+      type: object
+      description: A command that was queued
+      required:
+      - commandId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The request id of the report that the command asks for (GetMonitoringReport only)
+    MonitorsResponse:
+      type: object
+      required:
+      - monitors
+      properties:
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariableMonitor'
+    VariableMonitor:
+      type: object
+      description: A monitor of a charge station
+      required:
+      - component
+      - variable
+      - type
+      - value
+      - severity
+      - transaction
+      - status
+      - source
+      - updatedAt
+      properties:
+        monitorId:
+          type: integer
+          description: The monitor id that the charge station gave the monitor; left out until it accepts it
+        component:
+          $ref: '#/components/schemas/Component'
+        variable:
+          $ref: '#/components/schemas/Variable'
+        type:
+          type: string
+          enum:
+          - UpperThreshold
+          - LowerThreshold
+          - Delta
+          - Periodic
+          - PeriodicClockAligned
+        value:
+          type: number
+          format: double
+        severity:
+          type: integer
+          minimum: 0
+          maximum: 9
+        transaction:
+          type: boolean
+        status:
+          type: string
+          description: |
+            `Pending` until the charge station answers, `Accepted` when it has the monitor,
+            `Clearing` while it is asked to remove it, or the status with which it did not
+            accept it (`Rejected`, `UnknownComponent`, `UnknownVariable`,
+            `UnsupportedMonitorType`, `Duplicate`)
+        source:
+          type: string
+          enum:
+          - csms
+          - report
+          description: '`csms` for a monitor that was asked for, `report` for one that the last monitoring report named'
+        commandId:
+          type: string
+          format: uuid
+          description: The command that asked for the monitor
+        updatedAt:
+          type: string
+          format: date-time
     SetMonitoringBaseRequest:
       type: object
       required:
@@ -2018,12 +2424,19 @@ components:
           description: Severity level threshold (0 = most critical, 9 = least critical)
     GetMonitoringReportRequest:
       type: object
-      required:
-      - requestId
       properties:
         requestId:
           type: integer
-          description: Unique request identifier for tracking the report
+          description: The request id of the report; left out or 0, the manager gives one
+        monitoringCriteria:
+          type: array
+          description: Only the monitors of these kinds
+          items:
+            type: string
+            enum:
+            - ThresholdMonitoring
+            - DeltaMonitoring
+            - PeriodicMonitoring
         componentVariable:
           type: array
           description: Optional list of specific components/variables to report on
@@ -2092,15 +2505,42 @@ components:
           description: Additional event details
         componentId:
           type: string
-          description: Component that generated the event
+          description: Component that generated the event (`name`, or `name;instance`)
         variableId:
           type: string
-          description: Variable associated with the event
+          description: Variable associated with the event (`name`, or `name;instance`)
         severity:
           type: integer
           minimum: 0
           maximum: 9
-          description: Event severity (0 = critical, 9 = informational)
+          description: |
+            Event severity (0 = critical, 9 = informational): the severity of the monitor that
+            raised a NotifyEvent event, when the manager knows the monitor
+        cleared:
+          type: boolean
+          description: The problem that a NotifyEvent event reported has gone
+        eventId:
+          type: integer
+          description: The id that the charge station gave a NotifyEvent event
+        trigger:
+          type: string
+          description: What raised a NotifyEvent event (Alerting, Delta, Periodic)
+        notificationType:
+          type: string
+          description: The kind of monitor of a NotifyEvent event (HardWiredNotification, HardWiredMonitor, PreconfiguredMonitor, CustomMonitor)
+        actualValue:
+          type: string
+          description: The value of the variable when a NotifyEvent event was raised
+        evseId:
+          type: integer
+        connectorId:
+          type: integer
+        transactionId:
+          type: string
+          description: The transaction that a NotifyEvent event is about
+        variableMonitoringId:
+          type: integer
+          description: The monitor id of the monitor that raised a NotifyEvent event
     ReportsResponse:
       type: object
       required:
@@ -2193,11 +2633,17 @@ components:
       properties:
         action:
           type: string
-          description: OCPP action name, e.g. Reset
+          description: |
+            OCPP action name of the OCPP version of the charge station, e.g. Reset. The
+            actions that only the manager sends (OCPP 2.0.1 CostUpdated and
+            CertificateSigned) are refused with `internal_action`.
         payload:
           type: object
           additionalProperties: true
-          description: OCPP request payload
+          description: |
+            OCPP request payload. For an OCPP 2.0.1 action with a request id
+            (`requestId`, or `remoteStartId` of RequestStartTransaction) a missing or 0 id
+            is given one by the manager; the command answers with it as `requestId`.
           x-go-type: json.RawMessage
         expiresAt:
           type: string
@@ -2219,6 +2665,7 @@ components:
       - status
       - createdAt
       - expiresAt
+      - masked
       properties:
         id:
           type: string
@@ -2284,6 +2731,20 @@ components:
           type: string
           format: date-time
           description: The command is not sent after this time
+        requestId:
+          type: integer
+          nullable: true
+          description: |
+            OCPP 2.0.1: the id by which the charge station names the command in what it
+            reports later (the `requestId` of the payload, the `remoteStartId` of a
+            RequestStartTransaction, the `id` of a ReserveNow)
+        masked:
+          type: boolean
+          description: |
+            The identifiers of the tokens in the payload, the result and the progress are
+            masked to their last 4 characters, and the `data` of each
+            `NotifyCustomerInformation` in `progress.notifications` is `"[masked]"`, because
+            the caller does not have the permission `cpms.message_log.read_sensitive`
     CommandList:
       type: object
       description: A page of commands
@@ -4794,8 +5255,8 @@ components:
           type: boolean
           description: |
             The identifiers of the tokens in the payload are masked to their last 4
-            characters, because the caller does not have the permission
-            `cpms.message_log.read_sensitive`
+            characters, and the `data` of a `NotifyCustomerInformation` is `"[masked]"`,
+            because the caller does not have the permission `cpms.message_log.read_sensitive`
         traceId:
           type: string
           nullable: true

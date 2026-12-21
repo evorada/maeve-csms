@@ -16,6 +16,11 @@ paths:
         `SignChargingStationCertificate` with an `ExtendedTriggerMessage` for
         `SignChargePointCertificate` instead: it then asks for its certificate with a
         `SignCertificate` call and gets it in a `CertificateSigned` command.
+
+        An OCPP 2.0.1 charge station gets its own `TriggerMessage`: `connectorId` is the
+        EVSE (`evse.id`, none for 0), and `DiagnosticsStatusNotification` is asked for as
+        `LogStatusNotification`. A message that OCPP 2.0.1 cannot trigger (`NotifyReport`,
+        `NotifyMonitoringReport`) is refused with 400 `invalid_payload`.
       operationId: triggerChargeStation
       x-permission: cpms.connector.command
       parameters:
@@ -35,12 +40,12 @@ paths:
         '201':
           description: |
             The message is requested.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -49,7 +54,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:

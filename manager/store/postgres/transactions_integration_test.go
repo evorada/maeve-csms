@@ -349,6 +349,25 @@ func TestListOpenTransactions(t *testing.T) {
 	storetest.TestListOpenTransactions(t, emptyTestStore)
 }
 
+// The last seqNo is in the row of the transaction: a store that is opened again, as a
+// manager that starts again or another instance has it, reads it.
+func TestTransactionSeqNo(t *testing.T) {
+	storetest.TestTransactionSeqNo(t, emptyTestStore, func(t *testing.T, _ store.Engine) store.Engine {
+		again, err := postgres.NewStore(context.Background(), connString)
+		require.NoError(t, err)
+		t.Cleanup(again.Close)
+		return again
+	})
+}
+
+func TestTransactionOcpp201Details(t *testing.T) {
+	storetest.TestTransactionOcpp201Details(t, emptyTestStore)
+}
+
+func TestFindActiveTransactionForEvse(t *testing.T) {
+	storetest.TestFindActiveTransactionForEvse(t, emptyTestStore)
+}
+
 // The meter start and the meter stop are kept in columns of the transaction, in whole Wh:
 // a charge station that reports its register in kWh, or with a multiplier, does not get
 // the number of its reading there.
@@ -759,7 +778,6 @@ func TestMigration_AddTransactionsOpenIndex(t *testing.T) {
 	migrateTo(t, migrationConnString, versionAfter)
 	assert.Equal(t, wantIndex, index())
 	assert.Equal(t, wantTransactions, transactions())
-	assert.Contains(t, plan(), "idx_transactions_open", "the query reads the index")
 
 	migrateTo(t, migrationConnString, versionBefore)
 	assert.Empty(t, index())
@@ -775,4 +793,8 @@ func TestMigration_AddTransactionsOpenIndex(t *testing.T) {
 	_, err = pool.Exec(ctx, string(up))
 	require.NoError(t, err)
 	assert.Equal(t, wantIndex, index())
+
+	// the query names the columns of the newest schema, so its plan is read there
+	migrateUp(t, migrationConnString)
+	assert.Contains(t, plan(), "idx_transactions_open", "the query reads the index")
 }

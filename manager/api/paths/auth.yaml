@@ -56,7 +56,7 @@ paths:
         The next authorization request will query the CSMS. Supports both OCPP 1.6 and
         OCPP 2.0.1.
 
-        For an OCPP 1.6 charge station the request becomes a command of the command
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a command of the command
         queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
       operationId: clearAuthorizationCache
@@ -72,12 +72,12 @@ paths:
         '202':
           description: |
             Accepted - cache clear request submitted.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -169,11 +169,14 @@ paths:
         Updates the local authorization list on the specified charge station.
         Supports both full replacement and differential updates.
 
-        For an OCPP 1.6 charge station the request becomes a `SendLocalList` command of the
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `SendLocalList` command of the
         command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, the answer of the charge station is the result of the command, and the
         list and its version change in the manager only when the charge station accepts the
-        update. Other charge stations get the list changed at once.
+        update. An OCPP 2.0.1 charge station gets each idTag as an `ISO14443` idToken
+        (`Central` for a token of an app user or an ad hoc user of the org), `expiryDate` as
+        `cacheExpiryDateTime` and `parentIdTag` as a `Central` `groupIdToken`. Other charge
+        stations get the list changed at once.
       operationId: updateLocalAuthorizationList
       x-permission: cpms.token.write
       parameters:
@@ -193,12 +196,12 @@ paths:
         '202':
           description: |
             Accepted - operation queued.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -207,7 +210,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:

@@ -983,6 +983,15 @@ func (s *Store) TransferChargeStation(ctx context.Context, p store.TransferParam
 	if err := q.TransferChargingProfiles(ctx, TransferChargingProfilesParams{ToOrgID: to, ChargeStationID: p.StationKey}); err != nil {
 		return nil, fmt.Errorf("%s: charging profiles: %w", what, err)
 	}
+	if err := q.TransferVariableMonitoring(ctx, TransferVariableMonitoringParams{ToOrgID: to, ChargeStationID: p.StationKey}); err != nil {
+		return nil, fmt.Errorf("%s: monitors: %w", what, err)
+	}
+	if err := q.TransferChargeStationEvents(ctx, TransferChargeStationEventsParams{ToOrgID: to, ChargeStationID: p.StationKey}); err != nil {
+		return nil, fmt.Errorf("%s: events: %w", what, err)
+	}
+	if err := q.TransferDisplayMessages(ctx, TransferDisplayMessagesParams{ToOrgID: to, ChargeStationID: p.StationKey}); err != nil {
+		return nil, fmt.Errorf("%s: display messages: %w", what, err)
+	}
 
 	connectors, err := q.LockStationConnectors(ctx, p.StationKey)
 	if err != nil {

@@ -2,12 +2,18 @@
 INSERT INTO commands (
     id, org_id, station_key, ocpp_version, action, payload, status, result,
     error_code, error_description, progress, progress_at, actor, jti,
-    created_at, sent_at, completed_at, expires_at, redact_paths
+    created_at, sent_at, completed_at, expires_at, redact_paths, request_id
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20);
 
 -- name: GetCommand :one
 SELECT * FROM commands WHERE id = $1;
+
+-- name: FindCommandByRequestId :one
+SELECT * FROM commands
+WHERE station_key = $1 AND action = $2 AND request_id = $3
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
 
 -- name: ListCommands :many
 SELECT * FROM commands

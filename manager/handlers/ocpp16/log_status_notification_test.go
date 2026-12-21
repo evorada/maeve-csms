@@ -189,7 +189,7 @@ func TestLogStatusNotificationHandlerStoresStatusAndEvent(t *testing.T) {
 		UpdatedAt:       now,
 	}, logStatus)
 
-	events, total, err := engine.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, total, err := engine.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
 	require.Len(t, events, 1)
@@ -212,7 +212,7 @@ func TestLogStatusNotificationHandlerStoresStatusAndEvent(t *testing.T) {
 	require.NotNil(t, logStatus)
 	assert.Equal(t, store.LogStatusUploaded, logStatus.Status)
 
-	events, total, err = engine.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, total, err = engine.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, 2, total)
 	var payloads []string
@@ -239,7 +239,7 @@ func TestLogStatusNotificationHandlerWithoutRequestIdStoresZero(t *testing.T) {
 	assert.Equal(t, store.LogStatusIdle, logStatus.Status)
 	assert.Equal(t, 0, logStatus.RequestId)
 
-	events, _, err := engine.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, _, err := engine.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	require.NotNil(t, events[0].EventData)
@@ -264,7 +264,7 @@ func TestLogStatusNotificationHandlerReturnsStoreErrors(t *testing.T) {
 		assert.Nil(t, resp)
 
 		// no history without the status it belongs to
-		_, total, err := engine.ListChargeStationEvents(context.Background(), "cs001", 0, 10)
+		_, total, err := engine.ListChargeStationEvents(context.Background(), "cs001", store.ChargeStationEventFilter{}, 0, 10)
 		require.NoError(t, err)
 		assert.Equal(t, 0, total)
 	})

@@ -63,7 +63,7 @@ type Store struct {
 	unlockConnectorRequests          map[string]*store.UnlockConnectorRequest
 	diagnosticsRequests              map[string]*store.DiagnosticsRequest
 	logRequests                      map[string]*store.LogRequest
-	connectorStatuses                map[string]map[int]*store.ConnectorStatus
+	connectorStatuses                map[string]map[evseConnector]*store.ConnectorStatus
 	chargeStationStatuses            map[string]*store.ChargeStationStatus
 	variableMonitoring               map[string]map[int]*store.VariableMonitoringConfig
 	variableMonitoringNextId         int
@@ -112,6 +112,10 @@ type Store struct {
 	statusHistorySeq int64
 	// the rows of the presence ledger by their key
 	connectorPresence map[presenceKey]*store.ConnectorPresenceDay
+	// the device model by station key, then by DeviceModelKey.String()
+	deviceModel map[string]map[string]*store.DeviceModelVariable
+	// the report requests of the device model by station key, then by request id
+	deviceModelRequests map[string]map[int]*store.DeviceModelReportRequest
 	// the station PKI: the issuing CAs and the trust anchors (of every org) by the
 	// canonical text of their id, the issued certificates by org and serial number, and
 	// the lock of the CA of each org (see WithTenantCALock)
@@ -184,7 +188,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		unlockConnectorRequests:          make(map[string]*store.UnlockConnectorRequest),
 		diagnosticsRequests:              make(map[string]*store.DiagnosticsRequest),
 		logRequests:                      make(map[string]*store.LogRequest),
-		connectorStatuses:                make(map[string]map[int]*store.ConnectorStatus),
+		connectorStatuses:                make(map[string]map[evseConnector]*store.ConnectorStatus),
 		chargeStationStatuses:            make(map[string]*store.ChargeStationStatus),
 		variableMonitoring:               make(map[string]map[int]*store.VariableMonitoringConfig),
 		variableMonitoringNextId:         1,
@@ -211,6 +215,8 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		messageLog:                       messageLogRing{capacity: DefaultMessageLogCapacity},
 		statusHistory:                    make(map[string][]*store.StatusHistoryEntry),
 		connectorPresence:                make(map[presenceKey]*store.ConnectorPresenceDay),
+		deviceModel:                      make(map[string]map[string]*store.DeviceModelVariable),
+		deviceModelRequests:              make(map[string]map[int]*store.DeviceModelReportRequest),
 		issuingCAs:                       make(map[string]*store.PlatformIssuingCA),
 		trustAnchors:                     make(map[string]*store.TrustAnchor),
 		issuedCertificates:               make(map[issuedCertificateKey]*store.IssuedCertificate),
@@ -417,6 +423,17 @@ func (s *Store) DeleteChargeStationSettings(_ context.Context, chargeStationId s
 	s.Lock()
 	defer s.Unlock()
 	delete(s.chargeStationSettings, chargeStationId)
+	return nil
+}
+
+func (s *Store) DeleteChargeStationSettingKeys(_ context.Context, chargeStationId string, keys []string) error {
+	s.Lock()
+	defer s.Unlock()
+	if set := s.chargeStationSettings[chargeStationId]; set != nil {
+		for _, key := range keys {
+			delete(set.Settings, key)
+		}
+	}
 	return nil
 }
 
@@ -751,6 +768,35 @@ func (s *Store) FindActiveTransaction(_ context.Context, chargeStationId string)
 	return nil, nil
 }
 
+// FindActiveTransactionForEvse returns the transaction that runs on the EVSE of the charge
+// station, without its meter values: of those with the EVSE that have not ended, the one
+// that started last (one whose start is not known counts as the oldest).
+func (s *Store) FindActiveTransactionForEvse(_ context.Context, chargeStationId string, evseId int) (*store.Transaction, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	var found *store.Transaction
+	var foundStart time.Time
+	for _, transaction := range s.transactions {
+		if transaction.ChargeStationId != chargeStationId || transaction.EvseId == nil || *transaction.EvseId != evseId {
+			continue
+		}
+		if _, ended := transactionEnd(transaction); ended || transaction.EndedSeqNo > 0 {
+			continue
+		}
+		start, _ := transactionStart(transaction)
+		if found == nil || start.After(foundStart) || (start.Equal(foundStart) && transaction.TransactionId > found.TransactionId) {
+			found, foundStart = transaction, start
+		}
+	}
+	if found == nil {
+		return nil, nil
+	}
+	summary := *found
+	summary.MeterValues = nil
+	return &summary, nil
+}
+
 func (s *Store) CreateTransaction(_ context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValues []store.MeterValue, seqNo int, offline bool) error {
 	s.Lock()
 	defer s.Unlock()
@@ -896,7 +942,38 @@ func (s *Store) UpdateTransactionDetails(_ context.Context, chargeStationId, tra
 	if tokenGroupId != nil {
 		transaction.TokenGroupId = tokenGroupId
 	}
+	if details.IdToken != nil {
+		transaction.IdToken = *details.IdToken
+	}
+	if details.TokenType != nil {
+		transaction.TokenType = *details.TokenType
+	}
+	if details.RemoteStartId != nil {
+		transaction.RemoteStartId = copyOf(details.RemoteStartId)
+	}
+	if details.ChargingState != nil {
+		transaction.ChargingState = copyOf(details.ChargingState)
+	}
 	return nil
+}
+
+// AdvanceTransactionSeqNo stores the seqNo as the last seqNo of the transaction when it
+// is above the one stored.
+func (s *Store) AdvanceTransactionSeqNo(_ context.Context, chargeStationId, transactionId string, seqNo int) (bool, error) {
+	if seqNo < 0 {
+		return false, fmt.Errorf("advance the seqNo of transaction %s/%s: %d is not a seqNo", chargeStationId, transactionId, seqNo)
+	}
+	s.Lock()
+	defer s.Unlock()
+	transaction := s.getTransaction(chargeStationId, transactionId)
+	if transaction == nil {
+		return false, fmt.Errorf("transaction %s/%s: %w", chargeStationId, transactionId, store.ErrNotFound)
+	}
+	if transaction.LastSeqNo != nil && *transaction.LastSeqNo >= seqNo {
+		return false, nil
+	}
+	transaction.LastSeqNo = &seqNo
+	return true, nil
 }
 
 // SetTransactionTariff stores the tariff version and the tariff source of a transaction
@@ -1567,43 +1644,63 @@ func (s *Store) DeleteChargeStationChangeAvailability(_ context.Context, chargeS
 func (s *Store) SetDisplayMessage(_ context.Context, message *store.DisplayMessage) error {
 	s.Lock()
 	defer s.Unlock()
-
-	if s.displayMessages[message.ChargeStationId] == nil {
-		s.displayMessages[message.ChargeStationId] = make(map[int]*store.DisplayMessage)
+	m := message.Normalized()
+	now := s.clock.Now()
+	m.CreatedAt = now
+	if old := s.displayMessages[m.ChargeStationId][m.Id]; old != nil {
+		m.CreatedAt = old.CreatedAt
 	}
-
-	s.displayMessages[message.ChargeStationId][message.Id] = message
+	m.UpdatedAt = now
+	s.putDisplayMessage(&m)
 	return nil
+}
+
+// putDisplayMessage stores a copy of the message with the org of its charge station. The
+// caller holds the lock.
+func (s *Store) putDisplayMessage(m *store.DisplayMessage) {
+	if s.displayMessages[m.ChargeStationId] == nil {
+		s.displayMessages[m.ChargeStationId] = make(map[int]*store.DisplayMessage)
+	}
+	stored := copyDisplayMessage(m)
+	stored.OrgId = s.orgIdForStation(m.ChargeStationId)
+	s.displayMessages[m.ChargeStationId][m.Id] = stored
+}
+
+// copyDisplayMessage returns a copy of the message that shares nothing with it.
+func copyDisplayMessage(m *store.DisplayMessage) *store.DisplayMessage {
+	c := *m
+	c.State = clonePtr(m.State)
+	c.StartDateTime = clonePtr(m.StartDateTime)
+	c.EndDateTime = clonePtr(m.EndDateTime)
+	c.TransactionId = clonePtr(m.TransactionId)
+	c.Message.Language = clonePtr(m.Message.Language)
+	c.Display = slices.Clone(m.Display)
+	c.SyncError = clonePtr(m.SyncError)
+	c.CommandId = clonePtr(m.CommandId)
+	c.ReportedRequestId = clonePtr(m.ReportedRequestId)
+	return &c
 }
 
 func (s *Store) GetDisplayMessage(_ context.Context, chargeStationId string, messageId int) (*store.DisplayMessage, error) {
 	s.Lock()
 	defer s.Unlock()
-
-	csMessages, ok := s.displayMessages[chargeStationId]
-	if !ok {
+	message := s.displayMessages[chargeStationId][messageId]
+	if message == nil {
 		return nil, nil
 	}
-
-	message, ok := csMessages[messageId]
-	if !ok {
-		return nil, nil
-	}
-
-	return message, nil
+	return copyDisplayMessage(message), nil
 }
 
 func (s *Store) ListDisplayMessages(_ context.Context, chargeStationId string, state *store.MessageState, priority *store.MessagePriority) ([]*store.DisplayMessage, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	csMessages, ok := s.displayMessages[chargeStationId]
-	if !ok {
-		return []*store.DisplayMessage{}, nil
-	}
-
+	csMessages := s.displayMessages[chargeStationId]
+	ids := maps.Keys(csMessages)
+	sort.Ints(ids)
 	result := make([]*store.DisplayMessage, 0)
-	for _, msg := range csMessages {
+	for _, id := range ids {
+		msg := csMessages[id]
 		// Apply filters if provided
 		if state != nil && (msg.State == nil || *msg.State != *state) {
 			continue
@@ -1611,13 +1708,8 @@ func (s *Store) ListDisplayMessages(_ context.Context, chargeStationId string, s
 		if priority != nil && msg.Priority != *priority {
 			continue
 		}
-		result = append(result, msg)
+		result = append(result, copyDisplayMessage(msg))
 	}
-
-	if result == nil {
-		result = make([]*store.DisplayMessage, 0)
-	}
-
 	return result, nil
 }
 
@@ -1646,6 +1738,65 @@ func (s *Store) DeleteAllDisplayMessages(_ context.Context, chargeStationId stri
 
 	delete(s.displayMessages, chargeStationId)
 	return nil
+}
+
+func (s *Store) NextDisplayMessageId(_ context.Context, stationKey string) (int, error) {
+	s.Lock()
+	defer s.Unlock()
+	next := 1
+	for id := range s.displayMessages[stationKey] {
+		next = max(next, id+1)
+	}
+	return next, nil
+}
+
+func (s *Store) UpsertStationReportedDisplayMessages(_ context.Context, stationKey string, requestId int, reported []*store.DisplayMessage) error {
+	s.Lock()
+	defer s.Unlock()
+	s.upsertStationReportedDisplayMessages(stationKey, requestId, reported)
+	return nil
+}
+
+func (s *Store) ReplaceStationReportedDisplayMessages(_ context.Context, stationKey string, reported []*store.DisplayMessage, requestId int) error {
+	s.Lock()
+	defer s.Unlock()
+	s.upsertStationReportedDisplayMessages(stationKey, requestId, reported)
+	for id, m := range s.displayMessages[stationKey] {
+		if m.ReportedRequestId != nil && *m.ReportedRequestId == requestId {
+			continue
+		}
+		if m.Source == store.DisplayMessageSourceStation {
+			delete(s.displayMessages[stationKey], id)
+			continue
+		}
+		m.MissingOnStation = true
+	}
+	return nil
+}
+
+// upsertStationReportedDisplayMessages is UpsertStationReportedDisplayMessages. The caller
+// holds the lock.
+func (s *Store) upsertStationReportedDisplayMessages(stationKey string, requestId int, reported []*store.DisplayMessage) {
+	now := s.clock.Now()
+	for _, r := range reported {
+		old := s.displayMessages[stationKey][r.Id]
+		if old != nil && old.Source != store.DisplayMessageSourceStation {
+			old.MissingOnStation = false
+			old.ReportedRequestId = &requestId
+			continue
+		}
+		m := *r
+		m.ChargeStationId = stationKey
+		m.SyncStatus, m.SyncError, m.CommandId = store.DisplayMessageReported, nil, nil
+		m.Source = store.DisplayMessageSourceStation
+		m.MissingOnStation = false
+		m.ReportedRequestId = &requestId
+		m.CreatedAt, m.UpdatedAt = now, now
+		if old != nil {
+			m.CreatedAt = old.CreatedAt
+		}
+		s.putDisplayMessage(&m)
+	}
 }
 
 func (s *Store) SetResetRequest(_ context.Context, chargeStationId string, request *store.ResetRequest) error {
@@ -1859,33 +2010,37 @@ func (s *Store) ListLogRequests(_ context.Context, pageSize int, previousChargeS
 	}
 	return requests, nil
 }
+
+// evseConnector is a connector of an EVSE; the EVSE is 0 for OCPP 1.6.
+type evseConnector struct{ evseId, connectorId int }
+
 func (s *Store) SetConnectorStatus(_ context.Context, chargeStationId string, connectorId int, status *store.ConnectorStatus) error {
 	s.Lock()
 	defer s.Unlock()
 
 	if _, ok := s.connectorStatuses[chargeStationId]; !ok {
-		s.connectorStatuses[chargeStationId] = make(map[int]*store.ConnectorStatus)
+		s.connectorStatuses[chargeStationId] = make(map[evseConnector]*store.ConnectorStatus)
 	}
 
 	statusCopy := *status
+	statusCopy.ConnectorId = connectorId
 	statusCopy.UpdatedAt = time.Now()
-	s.connectorStatuses[chargeStationId][connectorId] = &statusCopy
+	s.connectorStatuses[chargeStationId][evseConnector{status.EvseId, connectorId}] = &statusCopy
 
 	return nil
 }
 
-func (s *Store) GetConnectorStatus(_ context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
+func (s *Store) GetConnectorStatus(ctx context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
+	return s.GetEvseConnectorStatus(ctx, chargeStationId, 0, connectorId)
+}
+
+func (s *Store) GetEvseConnectorStatus(_ context.Context, chargeStationId string, evseId, connectorId int) (*store.ConnectorStatus, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	connectors, ok := s.connectorStatuses[chargeStationId]
+	status, ok := s.connectorStatuses[chargeStationId][evseConnector{evseId, connectorId}]
 	if !ok {
-		return nil, fmt.Errorf("charge station %s not found", chargeStationId)
-	}
-
-	status, ok := connectors[connectorId]
-	if !ok {
-		return nil, fmt.Errorf("connector %d on charge station %s not found", connectorId, chargeStationId)
+		return nil, fmt.Errorf("connector %d of EVSE %d on charge station %s: %w", connectorId, evseId, chargeStationId, store.ErrNotFound)
 	}
 
 	statusCopy := *status
@@ -1896,27 +2051,25 @@ func (s *Store) ListConnectorStatuses(_ context.Context, chargeStationId string)
 	s.Lock()
 	defer s.Unlock()
 
-	connectors, ok := s.connectorStatuses[chargeStationId]
-	if !ok {
-		return []*store.ConnectorStatus{}, nil
-	}
-
+	connectors := s.connectorStatuses[chargeStationId]
 	statuses := make([]*store.ConnectorStatus, 0, len(connectors))
 	for _, status := range connectors {
 		statusCopy := *status
 		statuses = append(statuses, &statusCopy)
 	}
 
-	// Sort by connector ID for consistent ordering
 	sort.Slice(statuses, func(i, j int) bool {
+		if statuses[i].EvseId != statuses[j].EvseId {
+			return statuses[i].EvseId < statuses[j].EvseId
+		}
 		return statuses[i].ConnectorId < statuses[j].ConnectorId
 	})
 
 	return statuses, nil
 }
 
-// CountConnectorsForOrgs counts the connectors (connector id above 0) that the
-// registered charge stations of the given orgs have reported a status for.
+// CountConnectorsForOrgs counts the connectors (connector id above 0, of any EVSE) that
+// the registered charge stations of the given orgs have reported a status for.
 func (s *Store) CountConnectorsForOrgs(_ context.Context, orgIds []string) (int, error) {
 	s.Lock()
 	defer s.Unlock()
@@ -1936,8 +2089,8 @@ func (s *Store) CountConnectorsForOrgs(_ context.Context, orgIds []string) (int,
 		if registered := s.chargeStations[chargeStationId]; registered != nil && registered.State != store.StationStateActive {
 			continue
 		}
-		for connectorId := range connectors {
-			if connectorId > 0 {
+		for connector := range connectors {
+			if connector.connectorId > 0 {
 				count++
 			}
 		}
@@ -2012,31 +2165,119 @@ func (s *Store) SetVariableMonitoring(_ context.Context, chargeStationId string,
 	s.Lock()
 	defer s.Unlock()
 
+	monitors := s.variableMonitoring[chargeStationId]
+	now := s.clock.Now()
+	if config.Id != 0 {
+		old := monitors[config.Id]
+		if old == nil {
+			return fmt.Errorf("variable monitoring %d of %s: %w", config.Id, chargeStationId, store.ErrNotFound)
+		}
+		config.CreatedAt = old.CreatedAt
+	} else {
+		config.Id = s.variableMonitoringNextId
+		s.variableMonitoringNextId++
+		config.CreatedAt = now
+	}
+	if config.MonitorId != nil {
+		for id, other := range monitors {
+			if id != config.Id && other.MonitorId != nil && *other.MonitorId == *config.MonitorId {
+				return fmt.Errorf("monitor %d of %s: %w", *config.MonitorId, chargeStationId, store.ErrAlreadyExists)
+			}
+		}
+	}
+	config.ChargeStationId = chargeStationId
+	config.UpdatedAt = now
+	s.putVariableMonitoring(chargeStationId, config)
+	return nil
+}
+
+// putVariableMonitoring stores a copy of the monitor, with the org of its charge station
+// and the defaults of its status and source. The caller holds the lock.
+func (s *Store) putVariableMonitoring(chargeStationId string, config *store.VariableMonitoringConfig) {
 	if s.variableMonitoring[chargeStationId] == nil {
 		s.variableMonitoring[chargeStationId] = make(map[int]*store.VariableMonitoringConfig)
 	}
-
-	if config.Id == 0 {
-		config.Id = s.variableMonitoringNextId
-		s.variableMonitoringNextId++
-	}
-	config.ChargeStationId = chargeStationId
-	config.CreatedAt = s.clock.Now()
-
-	configCopy := *config
-	s.variableMonitoring[chargeStationId][config.Id] = &configCopy
-	return nil
+	c := config.Normalized()
+	c.OrgId = s.orgIdForStation(chargeStationId)
+	config.OrgId = c.OrgId
+	s.variableMonitoring[chargeStationId][c.Id] = &c
 }
 
 func (s *Store) GetVariableMonitoring(_ context.Context, chargeStationId string, monitorId int) (*store.VariableMonitoringConfig, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	monitors := s.variableMonitoring[chargeStationId]
-	if monitors == nil {
-		return nil, nil
+	if m := s.variableMonitoring[chargeStationId][monitorId]; m != nil {
+		c := *m
+		return &c, nil
 	}
-	return monitors[monitorId], nil
+	return nil, nil
+}
+
+func (s *Store) GetVariableMonitoringByMonitorId(_ context.Context, stationKey string, monitorId int) (*store.VariableMonitoringConfig, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	if m := s.monitorById(stationKey, monitorId); m != nil {
+		c := *m
+		return &c, nil
+	}
+	return nil, fmt.Errorf("monitor %d of %s: %w", monitorId, stationKey, store.ErrNotFound)
+}
+
+// monitorById returns the monitor of the charge station with the monitor id, nil when
+// there is none. The caller holds the lock.
+func (s *Store) monitorById(stationKey string, monitorId int) *store.VariableMonitoringConfig {
+	for _, m := range s.variableMonitoring[stationKey] {
+		if m.MonitorId != nil && *m.MonitorId == monitorId {
+			return m
+		}
+	}
+	return nil
+}
+
+func (s *Store) UpsertReportedVariableMonitoring(_ context.Context, stationKey string, configs []*store.VariableMonitoringConfig) error {
+	s.Lock()
+	defer s.Unlock()
+
+	for _, config := range configs {
+		if config.MonitorId == nil {
+			return fmt.Errorf("upsert monitors of %s: a monitor without a monitor id", stationKey)
+		}
+	}
+	now := s.clock.Now()
+	for _, config := range configs {
+		if pending := s.variableMonitoring[stationKey][config.Id]; config.Id != 0 && pending != nil && pending.MonitorId == nil {
+			delete(s.variableMonitoring[stationKey], config.Id)
+		}
+		config.ChargeStationId, config.CreatedAt, config.UpdatedAt = stationKey, now, now
+		if old := s.monitorById(stationKey, *config.MonitorId); old != nil {
+			config.Id, config.CreatedAt = old.Id, old.CreatedAt
+			if config.CommandId == nil {
+				config.CommandId = old.CommandId
+			}
+		} else {
+			config.Id = s.variableMonitoringNextId
+			s.variableMonitoringNextId++
+		}
+		s.putVariableMonitoring(stationKey, config)
+	}
+	return nil
+}
+
+func (s *Store) ListVariableMonitoringByCommand(_ context.Context, stationKey, commandId string) ([]*store.VariableMonitoringConfig, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	result := []*store.VariableMonitoringConfig{}
+	for _, m := range s.variableMonitoring[stationKey] {
+		if m.CommandId != nil && *m.CommandId == commandId {
+			c := *m
+			result = append(result, &c)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Id < result[j].Id })
+	return result, nil
 }
 
 func (s *Store) DeleteVariableMonitoring(_ context.Context, chargeStationId string, monitorId int) error {
@@ -2055,14 +2296,10 @@ func (s *Store) ListVariableMonitoring(_ context.Context, chargeStationId string
 	defer s.Unlock()
 
 	monitors := s.variableMonitoring[chargeStationId]
-	if monitors == nil {
-		return []*store.VariableMonitoringConfig{}, nil
-	}
-
 	ids := maps.Keys(monitors)
 	sort.Ints(ids)
 
-	var result []*store.VariableMonitoringConfig
+	result := []*store.VariableMonitoringConfig{}
 	for i, id := range ids {
 		if i < offset {
 			continue
@@ -2070,11 +2307,8 @@ func (s *Store) ListVariableMonitoring(_ context.Context, chargeStationId string
 		if len(result) >= limit {
 			break
 		}
-		result = append(result, monitors[id])
-	}
-
-	if result == nil {
-		return []*store.VariableMonitoringConfig{}, nil
+		c := *monitors[id]
+		result = append(result, &c)
 	}
 	return result, nil
 }
@@ -2088,6 +2322,7 @@ func (s *Store) AddChargeStationEvent(_ context.Context, chargeStationId string,
 	event.Id = s.chargeStationEventNextId
 	s.chargeStationEventNextId++
 	event.ChargeStationId = chargeStationId
+	event.OrgId = s.orgIdForStation(chargeStationId)
 	event.CreatedAt = s.clock.Now()
 
 	eventCopy := *event
@@ -2098,11 +2333,23 @@ func (s *Store) AddChargeStationEvent(_ context.Context, chargeStationId string,
 	return nil
 }
 
-func (s *Store) ListChargeStationEvents(_ context.Context, chargeStationId string, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+func (s *Store) ListChargeStationEvents(_ context.Context, chargeStationId string, filter store.ChargeStationEventFilter, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	events := s.chargeStationEvents[chargeStationId]
+	var events []*store.ChargeStationEvent
+	for _, e := range s.chargeStationEvents[chargeStationId] {
+		if filter.Takes(e) {
+			events = append(events, e)
+		}
+	}
+	// the newest first, as the PostgreSQL store lists them
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].Timestamp.Equal(events[j].Timestamp) {
+			return events[i].Timestamp.After(events[j].Timestamp)
+		}
+		return events[i].Id > events[j].Id
+	})
 	total := len(events)
 
 	if offset >= total {

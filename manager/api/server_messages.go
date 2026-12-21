@@ -195,9 +195,13 @@ func messageLogTypeOf(messageType int) MessageLogType {
 	}
 }
 
+// notifyCustomerInformation is the OCPP 2.0.1 message in which a station reports what it
+// keeps on a customer, as free text.
+const notifyCustomerInformation = "NotifyCustomerInformation"
+
 // apiMessageLogEntry is an entry of the message log as the API shows it, with the answer
-// that it was paired with. The identifiers of the tokens in the payloads are masked
-// unless the caller may read them (sensitive).
+// that it was paired with. The identifiers of the tokens in the payloads, and the data of
+// a NotifyCustomerInformation, are masked unless the caller may read them (sensitive).
 func apiMessageLogEntry(entry *store.MessageLogEntry, sensitive bool) MessageLogEntry {
 	e := MessageLogEntry{
 		Id:               strconv.FormatInt(entry.Id, 10),
@@ -218,6 +222,9 @@ func apiMessageLogEntry(entry *store.MessageLogEntry, sensitive bool) MessageLog
 		payload := entry.Payload
 		if !sensitive {
 			payload = privacy.MaskTokenFields(payload)
+			if entry.Action == notifyCustomerInformation {
+				payload = privacy.MaskCustomerInformation(payload)
+			}
 		}
 		e.Payload = &payload
 	}

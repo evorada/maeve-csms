@@ -146,7 +146,8 @@ This operation does not require authentication
 
 For an OCPP 1.6 charge station that speaks the security extension of OCPP 1.6, the root
 certificates of the central system (`CSMS`) and of the manufacturer (`MF`) are queued as
-`InstallCertificate` commands and the answer is 202 with the commands; every other
+`InstallCertificate` commands and the answer is 202 with the commands; so are the root
+certificates of every type for an OCPP 2.0.1 charge station that booted. Every other
 certificate is kept with the charge station and sent later, as for every other charge
 station. See `api-spec.yaml` for the full description.
 

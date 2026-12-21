@@ -14,8 +14,12 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/exp/slog"
 )
 
+// DataTransferResultHandler handles the result of a DataTransfer that the CSMS sent with
+// the route of its vendor and message id. A result of a vendor or message without a route
+// is logged and left alone.
 type DataTransferResultHandler struct {
 	SchemaFS         fs.FS
 	CallResultRoutes map[string]map[string]handlers.CallResultRoute
@@ -37,13 +41,13 @@ func (d DataTransferResultHandler) HandleCallResult(ctx context.Context, chargeS
 	}
 	span.SetAttributes(attribute.String("data_transfer.status", string(resp.Status)))
 
-	vendorMap, ok := d.CallResultRoutes[req.VendorId]
+	route, ok := d.CallResultRoutes[req.VendorId][messageID]
 	if !ok {
-		return fmt.Errorf("unknown data transfer result vendor: %s", req.VendorId)
-	}
-	route, ok := vendorMap[messageID]
-	if !ok {
-		return fmt.Errorf("unknown data transfer result message id: %s", messageID)
+		// a DataTransfer that a caller sent through the queue has its result in the
+		// command already: there is nothing more to do with it
+		slog.Info("data transfer result without a vendor route", "chargeStationId", chargeStationId,
+			"vendorId", req.VendorId, "messageId", messageID, "status", resp.Status)
+		return nil
 	}
 
 	var dataTransferRequest ocpp.Request

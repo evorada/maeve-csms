@@ -151,7 +151,7 @@ func TestChargeStationEventStore_AddAndList(t *testing.T) {
 		assert.NotZero(t, event.Id)
 	}
 
-	events, total, err := db.store.ListChargeStationEvents(ctx, "CS001", 0, 10)
+	events, total, err := db.store.ListChargeStationEvents(ctx, "CS001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	assert.Len(t, events, 3)
@@ -175,12 +175,12 @@ func TestChargeStationEventStore_Pagination(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	events, total, err := db.store.ListChargeStationEvents(ctx, "CS001", 0, 2)
+	events, total, err := db.store.ListChargeStationEvents(ctx, "CS001", store.ChargeStationEventFilter{}, 0, 2)
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, events, 2)
 
-	events, total, err = db.store.ListChargeStationEvents(ctx, "CS001", 4, 10)
+	events, total, err = db.store.ListChargeStationEvents(ctx, "CS001", store.ChargeStationEventFilter{}, 4, 10)
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, events, 1)
@@ -192,7 +192,7 @@ func TestChargeStationEventStore_Empty(t *testing.T) {
 
 	ctx := context.Background()
 
-	events, total, err := db.store.ListChargeStationEvents(ctx, "CS999", 0, 10)
+	events, total, err := db.store.ListChargeStationEvents(ctx, "CS999", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, 0, total)
 	assert.Empty(t, events)
