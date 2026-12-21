@@ -16,6 +16,8 @@ import (
 
 type FirmwareStatusNotificationHandler struct {
 	FirmwareStore store.FirmwareStore
+	// CommandTracker (may be nil) records the status on the UpdateFirmware command
+	CommandTracker CommandTracker
 }
 
 func (h FirmwareStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -57,6 +59,10 @@ func (h FirmwareStatusNotificationHandler) HandleCall(ctx context.Context, charg
 			"error", err)
 		return &types.FirmwareStatusNotificationResponseJson{}, err
 	}
+
+	trackCommand(ctx, h.CommandTracker, chargeStationId, "FirmwareStatusNotification", func(t CommandTracker) {
+		t.OnFirmwareStatus(ctx, chargeStationId, string(req.Status), nil)
+	})
 
 	slog.Info("firmware status notification received",
 		"chargeStationId", chargeStationId,

@@ -92,5 +92,7 @@ type ChargingProfileStore interface {
 	ClearChargingProfile(ctx context.Context, chargeStationId string, profileId *int, connectorId *int, purpose *ChargingProfilePurpose, stackLevel *int) (int, error)
 
 	// GetCompositeSchedule calculates the composite charging schedule for a connector.
+	//
+	// Deprecated: computed locally; the API asks the station.
 	GetCompositeSchedule(ctx context.Context, chargeStationId string, connectorId int, duration int, chargingRateUnit *ChargingRateUnit) (*ChargingSchedule, error)
 }

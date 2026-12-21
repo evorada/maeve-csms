@@ -22,6 +22,16 @@ type CommandTracker interface {
 	// OnConnectorStatus is told about the status (OCPP 1.6 ChargePointStatus) of a
 	// connector of a station.
 	OnConnectorStatus(ctx context.Context, stationKey string, connectorId int, status string)
+	// OnFirmwareStatus is told about the status of a firmware update of a station:
+	// requestId is nil for a FirmwareStatusNotification, the requestId of a
+	// SignedFirmwareStatusNotification otherwise.
+	OnFirmwareStatus(ctx context.Context, stationKey, status string, requestId *int)
+	// OnDiagnosticsStatus is told about the status of the upload of the diagnostics of a
+	// station.
+	OnDiagnosticsStatus(ctx context.Context, stationKey, status string)
+	// OnLogStatus is told about the status of the upload of a log of a station, with the
+	// requestId of its GetLog when the station gave it.
+	OnLogStatus(ctx context.Context, stationKey, status string, requestId *int)
 }
 
 // trackCommand tells the tracker, when there is one, about what a station did, once

@@ -84,6 +84,13 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
     get:
       summary: Get charging profiles
+      description: |
+        Lists the charging profiles that the charge station accepted through the manager:
+        the profiles of `POST /cs/{csId}/charging-profile` and the session limits of
+        `PUT /cs/{csId}/transaction/{transactionId}/limit` that the charge station
+        accepted, less those that were cleared through the manager. Profiles that were set
+        on the charge station locally or by another system are not listed. A TxProfile of
+        a transaction is removed when the transaction stops.
       operationId: getChargingProfiles
       x-permission: cpms.station.read
       parameters:
@@ -242,6 +249,21 @@ paths:
   /cs/{csId}/composite-schedule:
     get:
       summary: Get composite schedule
+      description: |
+        Asks the charge station for the composite schedule of a connector: a
+        `GetCompositeSchedule` command of the command queue (`GET /commands/{commandId}`)
+        with `connectorId`, `duration` and, when given, `chargingRateUnit` (without it the
+        charge station answers in a unit of its choice). The request waits at most
+        `waitSeconds` for the answer of the charge station:
+
+        - the charge station answered `Accepted`: 200 with the schedule that it reported;
+        - the command ended otherwise (`rejected`, `failed`, `timeout`, `cancelled`): 409;
+        - no final status yet, or `waitSeconds` is 0: 202 with the command, which `Location`
+          names; its result is the answer of the charge station once it has one.
+
+        The schedule is not worked out from the profiles that the manager keeps any more.
+        Only an OCPP 1.6 charge station whose commands go through the command queue is
+        asked; any other charge station gets 409 `station_version_unsupported`.
       operationId: getCompositeSchedule
       x-permission: cpms.station.read
       parameters:
@@ -258,6 +280,7 @@ paths:
           minimum: 0
       - name: duration
         in: query
+        description: The length of the schedule, in seconds
         required: false
         schema:
           type: integer
@@ -265,20 +288,48 @@ paths:
           default: 3600
       - name: chargingRateUnit
         in: query
+        description: The unit of the schedule; without it the charge station chooses
         required: false
         schema:
           type: string
           enum:
           - W
           - A
-          default: A
+      - name: waitSeconds
+        in: query
+        description: How long to wait for the answer of the charge station, in seconds
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 30
+          default: 10
       responses:
         '200':
-          description: Composite schedule
+          description: The composite schedule that the charge station reported
           content:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/CompositeSchedule'
+        '202':
+          description: |
+            The charge station has not answered within `waitSeconds`: the body is the
+            command, and `Location` names it
+          headers:
+            Location:
+              description: Where the command can be read
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Command'
+        '400':
+          description: The request is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -293,6 +344,18 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '404':
           description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: |
+            The command ended without a schedule (error `command_not_accepted`, followed by
+            the id and the status of the command, which `Location` names), the charge
+            station is not an OCPP 1.6 charge station whose commands go through the
+            command queue (error `station_version_unsupported`), or the OCPP version of the
+            charge station could not be found when the command was queued (error
+            `station_version_unknown`)
           content:
             application/json:
               schema:

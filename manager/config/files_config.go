@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,10 @@ type FilesConfig struct {
 	// PublicBaseURL is the URL under which the charge stations and the operators reach
 	// the file endpoints of the manager, without a slash at its end.
 	PublicBaseURL string `mapstructure:"public_base_url" toml:"public_base_url"`
+	// HttpAddr is the address of the listener of the file endpoints (GET /d/{token},
+	// PUT and POST /u/{token}): plain HTTP, behind an ingress that ends TLS for the
+	// public host of PublicBaseURL. Empty starts no listener.
+	HttpAddr string `mapstructure:"http_addr" toml:"http_addr"`
 	// SigningKey is the reference to the key that signs the tokens in the URLs of the
 	// file endpoints: at least 32 bytes.
 	SigningKey string `mapstructure:"signing_key" toml:"signing_key"`
@@ -54,8 +60,23 @@ type FilesConfig struct {
 	OperatorURLTTL string `mapstructure:"operator_url_ttl" toml:"operator_url_ttl"`
 	// Retention says how long the files are kept.
 	Retention FilesRetentionConfig `mapstructure:"retention" toml:"retention"`
+	// FirmwareURLTTL is how long the URL of a firmware image that a command hands to a
+	// charge station is valid after the time from which the charge station downloads it,
+	// and UploadURLTTL how long the URL to which a command has a charge station upload
+	// its diagnostics or a log is valid before the retries of the charge station. Neither
+	// is longer than 168h; a URL that would be is cut to it.
+	FirmwareURLTTL string `mapstructure:"firmware_url_ttl" toml:"firmware_url_ttl"`
+	UploadURLTTL   string `mapstructure:"upload_url_ttl" toml:"upload_url_ttl"`
+	// DefaultUploadProtocol and DefaultDownloadProtocol are the protocols of the
+	// transfers of the commands that name none, by OCPP action: "https", "ftp" or "ftps"
+	// (these two need files.ftp.enabled).
+	DefaultUploadProtocol   FilesUploadProtocolConfig   `mapstructure:"default_upload_protocol" toml:"default_upload_protocol"`
+	DefaultDownloadProtocol FilesDownloadProtocolConfig `mapstructure:"default_download_protocol" toml:"default_download_protocol"`
 	// S3 is the object store of the backend "s3".
 	S3 FilesS3Config `mapstructure:"s3" toml:"s3"`
+	// FTP is the FTP ingress (manager ftp), through which the charge stations that cannot
+	// use HTTPS upload and download files.
+	FTP FilesFTPConfig `mapstructure:"ftp" toml:"ftp"`
 }
 
 // FilesMaxUploadBytesConfig are the size limits of the files, in bytes.
@@ -74,6 +95,21 @@ type FilesRetentionConfig struct {
 	Log         string `mapstructure:"log" toml:"log"`
 	Firmware    string `mapstructure:"firmware" toml:"firmware"`
 	Pending     string `mapstructure:"pending" toml:"pending"`
+}
+
+// FilesUploadProtocolConfig are the protocols of the uploads of the OCPP 1.6 commands that
+// name none. Empty is the default: for GetDiagnostics ftp when files.ftp.enabled is on and
+// https otherwise, https for GetLog.
+type FilesUploadProtocolConfig struct {
+	GetDiagnostics string `mapstructure:"GetDiagnostics" toml:"GetDiagnostics"`
+	GetLog         string `mapstructure:"GetLog" toml:"GetLog"`
+}
+
+// FilesDownloadProtocolConfig are the protocols of the firmware downloads of the OCPP 1.6
+// commands that name none. Empty is https.
+type FilesDownloadProtocolConfig struct {
+	UpdateFirmware       string `mapstructure:"UpdateFirmware" toml:"UpdateFirmware"`
+	SignedUpdateFirmware string `mapstructure:"SignedUpdateFirmware" toml:"SignedUpdateFirmware"`
 }
 
 // FilesS3Config says where the bucket of the files is. The manager never creates the
@@ -132,6 +168,9 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 		return parsed, errors.New("files.public_base_url must not end with a slash")
 	}
 	parsed.PublicBaseURL = cfg.PublicBaseURL
+	if err = validListenAddr(cfg.HttpAddr); err != nil {
+		return parsed, fmt.Errorf(`files.http_addr must be empty or a host and a port, e.g. ":9413": %w`, err)
+	}
 
 	for _, limit := range []struct {
 		key   string
@@ -176,6 +215,21 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 			return parsed, err
 		}
 	}
+	for _, ttl := range []struct {
+		key   string
+		value string
+		into  *time.Duration
+	}{
+		{"files.firmware_url_ttl", cfg.FirmwareURLTTL, &parsed.FirmwareURLTTL},
+		{"files.upload_url_ttl", cfg.UploadURLTTL, &parsed.UploadURLTTL},
+	} {
+		if *ttl.into, err = parsePositiveDuration(ttl.key, ttl.value, false); err != nil {
+			return parsed, err
+		}
+		if *ttl.into > files.MaxURLLifetime {
+			return parsed, fmt.Errorf("%s must be %s at most: %s", ttl.key, files.MaxURLLifetime, ttl.value)
+		}
+	}
 	if parsed.OperatorURLTTL > parsed.Retention.Pending {
 		return parsed, fmt.Errorf("files.operator_url_ttl (%s) must not be longer than files.retention.pending (%s): an upload URL would outlive its file",
 			cfg.OperatorURLTTL, cfg.Retention.Pending)
@@ -185,6 +239,39 @@ func parseFilesConfig(cfg *FilesConfig) (files.Config, error) {
 		return parsed, fmt.Errorf(`files.s3.key_prefix must be empty or path segments of letters, digits, ".", "_" and "-" that each end with a slash, e.g. "maeve/": %q`, cfg.S3.KeyPrefix)
 	}
 	parsed.KeyPrefix = cfg.S3.KeyPrefix
+
+	// the manager hands out FTP URLs only when there is an FTP ingress; off, nothing of
+	// [files.ftp] is read
+	if cfg.FTP.Enabled {
+		if _, err = parseFilesFTPConfig(&cfg.FTP); err != nil {
+			return parsed, err
+		}
+		parsed.FTPPublicHostName = cfg.FTP.PublicHostName
+	}
+
+	parsed.UploadProtocols = map[string]store.TransferProtocol{}
+	parsed.DownloadProtocols = map[string]store.TransferProtocol{}
+	for _, protocol := range []struct {
+		key, action, value string
+		into               map[string]store.TransferProtocol
+	}{
+		{"files.default_upload_protocol.GetDiagnostics", "GetDiagnostics", cfg.DefaultUploadProtocol.GetDiagnostics, parsed.UploadProtocols},
+		{"files.default_upload_protocol.GetLog", "GetLog", cfg.DefaultUploadProtocol.GetLog, parsed.UploadProtocols},
+		{"files.default_download_protocol.UpdateFirmware", "UpdateFirmware", cfg.DefaultDownloadProtocol.UpdateFirmware, parsed.DownloadProtocols},
+		{"files.default_download_protocol.SignedUpdateFirmware", "SignedUpdateFirmware", cfg.DefaultDownloadProtocol.SignedUpdateFirmware, parsed.DownloadProtocols},
+	} {
+		if protocol.value == "" {
+			continue
+		}
+		value := store.TransferProtocol(protocol.value)
+		switch {
+		case !value.Valid():
+			return parsed, fmt.Errorf(`%s must be "https", "ftp" or "ftps": %q`, protocol.key, protocol.value)
+		case value != store.TransferProtocolHTTPS && !cfg.FTP.Enabled:
+			return parsed, fmt.Errorf(`%s is %q, which needs the FTP ingress: turn files.ftp.enabled on, or take "https"`, protocol.key, protocol.value)
+		}
+		protocol.into[protocol.action] = value
+	}
 	return parsed, nil
 }
 
@@ -344,8 +431,9 @@ func getFilesObjectStore(ctx context.Context, cfg *FilesConfig, vault *pki.Vault
 
 // buildFilesService makes the file service from a section that was checked: it reads the
 // signing key and the access key of the object store, and asks the object store for the
-// bucket. It can be called again when Vault did not give a secret.
-func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Config, engine store.Engine, vault *pki.VaultClient) (*files.Service, error) {
+// bucket. It can be called again when Vault did not give a secret. uploads, when not nil,
+// is told about the uploads of the charge stations for commands.
+func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Config, engine store.Engine, vault *pki.VaultClient, uploads files.UploadListener) (*files.Service, error) {
 	var err error
 	settings.SigningKey, err = resolveFilesSecret(ctx, "files.signing_key", cfg.SigningKey, vault)
 	if err != nil {
@@ -358,7 +446,12 @@ func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Con
 	if err != nil {
 		return nil, err
 	}
-	return files.NewService(engine, objects, engine, clock.RealClock{}, settings)
+	service, err := files.NewService(engine, objects, engine, clock.RealClock{}, settings)
+	if err != nil {
+		return nil, err
+	}
+	service.Uploads = uploads
+	return service, nil
 }
 
 // getFilesService creates the provider of the file service, or none when [files] is not
@@ -376,8 +469,9 @@ func buildFilesService(ctx context.Context, cfg *FilesConfig, settings files.Con
 //
 // exportRetention is how long the exports of the data of a tenant are kept
 // ([tenant_data] export_retention): the file service keeps them, and its retention
-// deletes them.
-func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time.Duration, storageType string, engine store.Engine, vault *pki.VaultClient) (*files.Provider, error) {
+// deletes them. uploads, when not nil, is told about the uploads of the charge stations
+// for commands.
+func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time.Duration, storageType string, engine store.Engine, vault *pki.VaultClient, uploads files.UploadListener) (*files.Provider, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -407,7 +501,7 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time
 	}
 
 	build := func(ctx context.Context) (*files.Service, error) {
-		return buildFilesService(ctx, cfg, settings, engine, vault)
+		return buildFilesService(ctx, cfg, settings, engine, vault, uploads)
 	}
 	service, err := build(ctx)
 	var notGiven *filesVaultSecretError
@@ -425,4 +519,20 @@ func getFilesService(ctx context.Context, cfg *FilesConfig, exportRetention time
 	default:
 		return nil, err
 	}
+}
+
+// validListenAddr reports why an address cannot be listened on: it must be a host, which
+// may be empty, and a port of 0 to 65535. The empty address is valid: nothing listens.
+func validListenAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("the port %q is not a number of 0 to 65535", port)
+	}
+	return nil
 }

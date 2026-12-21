@@ -17,8 +17,9 @@ import (
 	"k8s.io/utils/clock"
 )
 
-// CertificateReloadInterval is how often at most the internal listener reads its
-// certificate and key again to see whether they changed.
+// CertificateReloadInterval is how often at most a listener with TLS (the internal
+// listener, the FTP ingress) reads its certificate and key again to see whether they
+// changed.
 const CertificateReloadInterval = time.Minute
 
 // NewInternalTLSConfig loads the server cert/key and client CAs. Certificates are re-read from disk
@@ -34,7 +35,7 @@ func NewInternalTLSConfig(cfg config.InternalTLSSettings) (*tls.Config, error) {
 }
 
 func newInternalTLSConfig(cfg config.InternalTLSSettings, clk clock.PassiveClock, interval time.Duration) (*tls.Config, error) {
-	certs, err := newCertificateReloader(cfg.CertFile, cfg.KeyFile, clk, interval)
+	certs, err := newCertificateReloader(cfg.CertFile, cfg.KeyFile, "the internal listener", "[api.internal_tls] cert_file and key_file", clk, interval)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +47,22 @@ func newInternalTLSConfig(cfg config.InternalTLSSettings, clk clock.PassiveClock
 		MinVersion:     tls.VersionTLS12,
 		ClientAuth:     tls.VerifyClientCertIfGiven,
 		ClientCAs:      clientCAs,
+		GetCertificate: certs.GetCertificate,
+	}, nil
+}
+
+// NewReloadingTLSConfig returns the TLS configuration of a listener that serves the
+// certificate of two PEM files, read again when they change (checked at most once a
+// minute), so that cert-manager rotations need no restart. listener names the listener in
+// the log, e.g. "the FTP ingress", and keys the settings of the files in an error. A pair
+// that cannot be read or used is an error here.
+func NewReloadingTLSConfig(certFile, keyFile, listener, keys string) (*tls.Config, error) {
+	certs, err := newCertificateReloader(certFile, keyFile, listener, keys, clock.RealClock{}, CertificateReloadInterval)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
 		GetCertificate: certs.GetCertificate,
 	}, nil
 }
@@ -79,6 +96,9 @@ func loadClientCAs(files []string) (*x509.CertPool, error) {
 type certificateReloader struct {
 	certFile string
 	keyFile  string
+	// listener names the listener in the log, keys the settings of the files
+	listener string
+	keys     string
 	clock    clock.PassiveClock
 	interval time.Duration
 
@@ -93,18 +113,18 @@ type certificateReloader struct {
 
 // newCertificateReloader reads the pair for the first time: a pair that cannot be read
 // or used is an error.
-func newCertificateReloader(certFile, keyFile string, clk clock.PassiveClock, interval time.Duration) (*certificateReloader, error) {
-	r := &certificateReloader{certFile: certFile, keyFile: keyFile, clock: clk, interval: interval}
+func newCertificateReloader(certFile, keyFile, listener, keys string, clk clock.PassiveClock, interval time.Duration) (*certificateReloader, error) {
+	r := &certificateReloader{certFile: certFile, keyFile: keyFile, listener: listener, keys: keys, clock: clk, interval: interval}
 	certPEM, keyPEM, cert, err := r.load()
 	if err != nil {
-		return nil, fmt.Errorf("[api.internal_tls] cert_file and key_file: %w", err)
+		return nil, fmt.Errorf("%s: %w", keys, err)
 	}
 	r.cert, r.certPEM, r.keyPEM = cert, certPEM, keyPEM
 	r.checkedAt = clk.Now()
 	return r, nil
 }
 
-// GetCertificate is the tls.Config.GetCertificate of the internal listener.
+// GetCertificate is the tls.Config.GetCertificate of the listener.
 func (r *certificateReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -121,7 +141,7 @@ func (r *certificateReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 func (r *certificateReloader) reload() {
 	certPEM, keyPEM, err := r.read()
 	if err != nil {
-		slog.Warn("reading the certificate of the internal listener again failed: the last certificate is served",
+		slog.Warn("reading the certificate of "+r.listener+" again failed: the last certificate is served",
 			"cert_file", r.certFile, "key_file", r.keyFile, "err", err)
 		return
 	}
@@ -132,12 +152,12 @@ func (r *certificateReloader) reload() {
 	if err != nil {
 		// e.g. the files are being replaced and only one of them is new yet: the next
 		// check reads them again
-		slog.Warn("the certificate of the internal listener changed but cannot be used: the last certificate is served",
+		slog.Warn("the certificate of "+r.listener+" changed but cannot be used: the last certificate is served",
 			"cert_file", r.certFile, "key_file", r.keyFile, "err", err)
 		return
 	}
 	r.cert, r.certPEM, r.keyPEM = cert, certPEM, keyPEM
-	slog.Info("serving the renewed certificate of the internal listener",
+	slog.Info("serving the renewed certificate of "+r.listener,
 		"cert_file", r.certFile, "not_after", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
 }
 

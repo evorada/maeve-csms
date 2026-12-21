@@ -55,6 +55,46 @@ type Config struct {
 	// which the charge stations reach the FTP ingress. Empty when there is none: no FTP
 	// URL is handed out then.
 	FTPPublicHostName string
+	// FirmwareURLTTL is the least time that the URL of a firmware image in a command is
+	// valid, and UploadURLTTL that of the upload URL in a command that asks a charge
+	// station for a file (see CommandHooks); 0 is DefaultCommandURLTTL.
+	FirmwareURLTTL time.Duration
+	UploadURLTTL   time.Duration
+	// DownloadProtocols are the protocols of the firmware downloads of a command that
+	// names none, by OCPP action (UpdateFirmware, SignedUpdateFirmware), and
+	// UploadProtocols those of the uploads (GetDiagnostics, GetLog). An action that is
+	// not there takes https, but GetDiagnostics takes ftp when there is an FTP ingress.
+	DownloadProtocols map[string]store.TransferProtocol
+	UploadProtocols   map[string]store.TransferProtocol
+}
+
+// DefaultCommandURLTTL is the least lifetime of the URLs of the commands that move a file
+// when the configuration names none.
+const DefaultCommandURLTTL = 24 * time.Hour
+
+// commandURLTTL is ttl, or DefaultCommandURLTTL when it is 0.
+func commandURLTTL(ttl time.Duration) time.Duration {
+	if ttl == 0 {
+		return DefaultCommandURLTTL
+	}
+	return ttl
+}
+
+// defaultProtocol returns the protocol of a transfer of a command of the action that
+// names none.
+func (c Config) defaultProtocol(action string, upload bool) store.TransferProtocol {
+	protocols := c.DownloadProtocols
+	if upload {
+		protocols = c.UploadProtocols
+	}
+	if protocol, ok := protocols[action]; ok && protocol != "" {
+		return protocol
+	}
+	// the OCPP 1.6 charge stations that upload their diagnostics often know FTP only
+	if action == actionGetDiagnostics && c.FTPPublicHostName != "" {
+		return store.TransferProtocolFTP
+	}
+	return store.TransferProtocolHTTPS
 }
 
 // Retention says how long the files of each kind are kept after their upload; 0 keeps
@@ -104,6 +144,15 @@ func (c Config) rules(kind store.FileKind) (kindRules, error) {
 	return kindRules{}, fmt.Errorf("%w: %q", ErrUnknownKind, kind)
 }
 
+// MaxBytes returns the most bytes that a file of the kind may have, or ErrUnknownKind.
+func (c Config) MaxBytes(kind store.FileKind) (int64, error) {
+	rules, err := c.rules(kind)
+	if err != nil {
+		return 0, err
+	}
+	return rules.maxBytes, nil
+}
+
 // ValidPublicBaseURL reports why a URL cannot be the public base URL of the file
 // endpoints: it must be an absolute http or https URL with a host and without
 // credentials, a query or a fragment.
@@ -124,6 +173,13 @@ func ValidPublicBaseURL(raw string) error {
 		return errors.New("must not have a query or a fragment")
 	}
 	return nil
+}
+
+// ValidFTPPublicHostName reports whether a name can be the public host name of the FTP
+// ingress, which the FTP URLs carry: a host, with a port or without, and nothing else.
+func ValidFTPPublicHostName(host string) bool {
+	u, err := url.Parse("ftp://" + host + "/")
+	return err == nil && u.Host == host && u.Hostname() != "" && u.User == nil
 }
 
 // Validate checks the configuration. An error names the field; it never holds the
@@ -158,9 +214,23 @@ func (c Config) Validate() error {
 	case c.Retention.Diagnostics < 0 || c.Retention.Log < 0 || c.Retention.Firmware < 0 || c.Retention.Export < 0:
 		return errors.New("files: a retention must not be negative")
 	}
-	if c.FTPPublicHostName != "" {
-		if u, err := url.Parse("ftp://" + c.FTPPublicHostName + "/"); err != nil || u.Host != c.FTPPublicHostName || u.Hostname() == "" || u.User != nil {
-			return errors.New("files: the public host name of the FTP ingress must be a host, with a port or without")
+	if c.FTPPublicHostName != "" && !ValidFTPPublicHostName(c.FTPPublicHostName) {
+		return errors.New("files: the public host name of the FTP ingress must be a host, with a port or without")
+	}
+	if c.FirmwareURLTTL < 0 || c.FirmwareURLTTL > MaxURLLifetime || c.UploadURLTTL < 0 || c.UploadURLTTL > MaxURLLifetime {
+		return fmt.Errorf("files: the lifetime of the URL of a command must be above 0 and %s at most", MaxURLLifetime)
+	}
+	for _, protocols := range []map[string]store.TransferProtocol{c.DownloadProtocols, c.UploadProtocols} {
+		for action, protocol := range protocols {
+			switch protocol {
+			case store.TransferProtocolHTTPS:
+			case store.TransferProtocolFTP, store.TransferProtocolFTPS:
+				if c.FTPPublicHostName == "" {
+					return fmt.Errorf("files: the default protocol of %s is %s, and there is no FTP ingress", action, protocol)
+				}
+			default:
+				return fmt.Errorf("files: the default protocol of %s must be https, ftp or ftps: %q", action, protocol)
+			}
 		}
 	}
 	// every kind that a store keeps has its rules

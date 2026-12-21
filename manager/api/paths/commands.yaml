@@ -12,6 +12,15 @@ paths:
         Without `waitSeconds` the answer is 202 with the command as it is now. With
         `waitSeconds` the request waits at most that long for the command to reach a final
         status: 200 when it did, otherwise 202 with the command as it is then.
+
+        The location of an OCPP 1.6 `UpdateFirmware`, `SignedUpdateFirmware`,
+        `GetDiagnostics` or `GetLog` may name the file store instead of a URL:
+        `cpms-file://{fileId}[?protocol=https|ftp|ftps]` for a firmware image that the
+        charge station may use, `cpms-upload://new[?protocol=https|ftp|ftps]` for an upload
+        into a new file of the org of the charge station. The stored command keeps the
+        reference (`cpms-upload://new` becomes `cpms-upload://{fileId}`) and names the file
+        in `progress.fileId`; the URL, with its credential, is made each time the command is
+        sent and is never stored. A reference anywhere else is refused.
       operationId: enqueueCommand
       x-permission: cpms.connector.command
       parameters:
@@ -66,7 +75,12 @@ paths:
             that the OCPP version of the charge station does not have, with
             `invalid_payload` (followed by the schema error) for a payload that does not
             match the OCPP schema of the action, and with `invalid_expiry` for an expiry
-            that is not in the future or too far away.
+            that is not in the future or too far away. A payload that names the file store
+            is refused with `files_disabled` when the manager keeps no files,
+            `invalid_file_reference` for a reference that is not valid or not in a location
+            of a transfer, `file_not_usable` for a file that is not an available firmware
+            image that the charge station may use, and `protocol_unavailable` for `ftp` or
+            `ftps` while the FTP ingress of the manager is off.
           content:
             application/json:
               schema:
@@ -101,6 +115,19 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '501':
           description: The storage engine of the manager does not keep commands
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: |
+            The file service is not available now (it waits for a secret) and the command
+            needs it; `Retry-After` says when to ask again. Nothing is queued.
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
           content:
             application/json:
               schema:

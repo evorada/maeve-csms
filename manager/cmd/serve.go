@@ -109,6 +109,9 @@ the gateway and send appropriate responses.`,
 			Commands:     settings.Commands,
 			Cdrs:         settings.CdrGenerator,
 			SessionRules: settings.SessionRules,
+			Files:        settings.Files,
+
+			SessionLimitStackLevel: settings.SessionLimitStackLevel,
 		}
 		if settings.TenantData != nil {
 			// the manifest of an export names the version that the control plane names
@@ -135,6 +138,12 @@ the gateway and send appropriate responses.`,
 
 		apiServer := server.New("api", cfg.Api.Addr, nil, server.NewApiHandler(apiDeps))
 		internalServer := server.New("internal", cfg.Api.InternalAddr, internalTLS, server.NewInternalHandler(internalDeps))
+		// the file endpoints of the charge stations listen also while the file service
+		// waits for a secret: they answer 503 meanwhile
+		var filesServer *server.Server
+		if settings.Files != nil && cfg.Files.HttpAddr != "" {
+			filesServer = server.New("files", cfg.Files.HttpAddr, nil, server.NewFilesHandler(settings.Files))
+		}
 
 		ocpp16Handler, ocpp201Handler, connectionEventHandler := stationHandlers(settings)
 
@@ -183,9 +192,12 @@ the gateway and send appropriate responses.`,
 		}()
 
 		// one slot for each sender below, so that none of them blocks when more than one fails
-		errCh := make(chan error, 6)
+		errCh := make(chan error, 7)
 		apiServer.Start(errCh)
 		internalServer.Start(errCh)
+		if filesServer != nil {
+			filesServer.Start(errCh)
+		}
 		var ocpp16Connection transport.Connection
 		if ocpp16Handler != nil {
 			ocpp16Connection, err = settings.MsgListener.Connect(context.Background(), transport.OcppVersion16, nil, ocpp16Handler)

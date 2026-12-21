@@ -10,6 +10,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
@@ -183,6 +184,16 @@ func getCommandService(settings commands.Config, storageType string, engine stor
 		&onboarding.Approvals{Store: engine, Tx: engine, Events: domainEvents, Commands: service},
 	}
 	return service, dispatcher, tracker
+}
+
+// uploadListener returns the tracker as what the file service tells about the uploads of
+// the stations for commands, or a nil interface (not a nil pointer) when there is no
+// command queue.
+func uploadListener(tracker *commands.Tracker) files.UploadListener {
+	if tracker == nil {
+		return nil
+	}
+	return tracker
 }
 
 // commandObserver returns the dispatcher as the observer of the answers of the stations,

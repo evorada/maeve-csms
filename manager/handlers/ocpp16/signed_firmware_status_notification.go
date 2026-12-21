@@ -19,6 +19,9 @@ type SignedFirmwareStatusNotificationHandler struct {
 	// Stations (may be nil) records that the charge station speaks the OCPP 1.6 security
 	// extension: only such a charge station sends this message.
 	Stations store.ChargeStationAuthStore
+	// CommandTracker (may be nil) records the status on the SignedUpdateFirmware command
+	// with the requestId
+	CommandTracker CommandTracker
 }
 
 func (h SignedFirmwareStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -65,6 +68,13 @@ func (h SignedFirmwareStatusNotificationHandler) HandleCall(ctx context.Context,
 			"chargeStationId", chargeStationId,
 			"error", err)
 		return &types.SignedFirmwareStatusNotificationResponseJson{}, err
+	}
+
+	// without a requestId the status is of no command (a triggered report)
+	if req.RequestId != nil {
+		trackCommand(ctx, h.CommandTracker, chargeStationId, "SignedFirmwareStatusNotification", func(t CommandTracker) {
+			t.OnFirmwareStatus(ctx, chargeStationId, string(req.Status), req.RequestId)
+		})
 	}
 
 	slog.Info("signed firmware status notification received",

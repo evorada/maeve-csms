@@ -95,14 +95,36 @@ migrations_path = "file:///migrations"
 # "env:NAME" (an environment variable) or "vault-kv://<mount>/<path>#<key>" (a secret of
 # the Vault of [vault]). See "The file store" in manager/config/README.md.
 #
+# The charge stations send and get the content at public_base_url, through an ingress
+# that ends TLS for its host and passes the path on unchanged to http_addr (plain HTTP).
+# See "The file endpoints" in docs/manager.md.
+#
 # [files]
 # enabled = true
 # public_base_url = "https://files.example.com"
+# http_addr = ":9413"
 # signing_key = "file:/vault/secrets/maeve-files-signing-key"
+# firmware_url_ttl = "24h"
+# upload_url_ttl = "24h"
 #
 # [files.retention]
 # diagnostics = "720h"
 # log = "720h"
+#
+# The commands that move a file of the file store (UpdateFirmware with a fileId,
+# GetDiagnostics and GetLog without a location) hand the charge station a URL that is
+# made when the command is sent: it works for firmware_url_ttl ([files]) after the
+# retrieve date, for upload_url_ttl ([files]) plus the retries of an upload. The protocol
+# is the one of the request, else the default of the action below ("ftp" and "ftps" need
+# [files.ftp]; without a default GetDiagnostics takes "ftp" when [files.ftp] is on).
+#
+# [files.default_upload_protocol]
+# GetDiagnostics = "https"
+# GetLog = "https"
+#
+# [files.default_download_protocol]
+# UpdateFirmware = "https"
+# SignedUpdateFirmware = "https"
 #
 # [files.s3]
 # endpoint = "minio.minio.svc:9000"
@@ -110,6 +132,24 @@ migrations_path = "file:///migrations"
 # bucket = "maeve-files"
 # access_key_id = "file:/vault/secrets/maeve-files-s3-access-key-id"
 # secret_access_key = "file:/vault/secrets/maeve-files-s3-secret-access-key"
+#
+# Charge stations that can only use FTP or FTPS go to the FTP ingress, a process of its
+# own (manager ftp --config-file <this file>, one replica, the postgres storage) behind
+# a load balancer with port 21 and the passive ports. With [files.ftp] on, the manager
+# hands out ftp:// and ftps:// URLs that name public_host_name. See "The FTP ingress" in
+# docs/manager.md.
+#
+# [files.ftp]
+# enabled = true
+# public_host_name = "ftp.example.com"
+# public_ip = "203.0.113.10"
+# listen_addr = ":2121"
+# passive_port_start = 30000
+# passive_port_end = 30049
+# tls_mode = "optional"
+# tls_cert_file = "/tls/tls.crt"
+# tls_key_file = "/tls/tls.key"
+# health_addr = ":9414"
 #
 # Without an object store, for development only (the files are lost when the manager
 # stops):
@@ -148,6 +188,13 @@ migrations_path = "file:///migrations"
 # bucket = "maeve-legal-archive"
 # access_key_id = "env:MAEVE_LEGAL_ARCHIVE_ACCESS_KEY_ID"
 # secret_access_key = "env:MAEVE_LEGAL_ARCHIVE_SECRET_ACCESS_KEY"
+
+# The limit of a session that runs (PUT /cs/{csId}/transaction/{transactionId}/limit) is
+# sent to the OCPP 1.6 charge station as a TxProfile of the transaction at this stack
+# level (0 or more; 0 is the default).
+#
+# [charging_profiles]
+# session_limit_stack_level = 0
 
 # A session is rated with the tariff that was chosen for it when it started. A session
 # without a tariff costs this price per kWh (without VAT); without the two lines such a

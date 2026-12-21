@@ -11,6 +11,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -44,6 +45,11 @@ type Server struct {
 	// tenantCAs is asked for the CA of an org when one of its charge stations is
 	// registered with the certificate security profile; nil asks for nothing
 	tenantCAs TenantCARequester
+	// files hands out the file service of the file operations; nil when the manager
+	// keeps no files
+	files *files.Provider
+	// sessionLimitStackLevel is the stack level of the TxProfile of a session limit
+	sessionLimitStackLevel int
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has
@@ -118,6 +124,14 @@ func WithSessionRules(evaluator *sessionrules.Evaluator) ServerOption {
 func WithTenantCAs(requester TenantCARequester) ServerOption {
 	return func(s *Server) {
 		s.tenantCAs = requester
+	}
+}
+
+// WithSessionLimitStackLevel sets the stack level of the TxProfile that limits a session
+// ([charging_profiles] session_limit_stack_level). Without it the level is 0.
+func WithSessionLimitStackLevel(level int) ServerOption {
+	return func(s *Server) {
+		s.sessionLimitStackLevel = level
 	}
 }
 

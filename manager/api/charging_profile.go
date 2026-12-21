@@ -3,13 +3,19 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/go-chi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
+
+// defaultCompositeScheduleWaitSeconds is how long GetCompositeSchedule waits for the
+// answer of the charge station when the request does not say.
+const defaultCompositeScheduleWaitSeconds = 10
 
 // SetChargingProfile sets a charging profile on a connector of the charge station. For
 // an OCPP 1.6 charge station it queues a SetChargingProfile command with the profile and
@@ -222,37 +228,50 @@ func (s *Server) ClearChargingProfile(w http.ResponseWriter, r *http.Request, cs
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// GetCompositeSchedule asks the charge station for the composite schedule of a
+// connector: it queues a GetCompositeSchedule command and waits for the answer of the
+// charge station (commandWait, 10 seconds by default). The schedule that the charge
+// station reported is answered (200); a command that ended otherwise is 409, and one
+// that has no final status yet, or without a wait, is answered as it is (202). Only an
+// OCPP 1.6 charge station whose commands go through the queue is asked.
 func (s *Server) GetCompositeSchedule(w http.ResponseWriter, r *http.Request, csId string, params GetCompositeScheduleParams) {
-	// Set defaults
-	duration := 3600
-	if params.Duration != nil {
-		duration = int(*params.Duration)
-	}
-
-	var chargingRateUnit *store.ChargingRateUnit
-	if params.ChargingRateUnit != nil {
-		unit := store.ChargingRateUnit(*params.ChargingRateUnit)
-		chargingRateUnit = &unit
-	} else {
-		unit := store.ChargingRateUnitA
-		chargingRateUnit = &unit
-	}
-
-	// Get composite schedule from store
-	schedule, err := s.store.GetCompositeSchedule(r.Context(), csId, params.ConnectorId, duration, chargingRateUnit)
-	if err != nil {
-		_ = render.Render(w, r, ErrInternalError(err))
+	wait, ok := commandWait(w, r, params.WaitSeconds, defaultCompositeScheduleWaitSeconds)
+	if !ok || !s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station is asked for its composite schedule") {
 		return
 	}
-
-	// Convert to API response format
-	response := CompositeSchedule{
-		ConnectorId:      int32(params.ConnectorId),
-		ScheduleStart:    s.clock.Now(),
-		ChargingSchedule: convertStoreScheduleToAPI(schedule),
+	payload := &ocpp16.GetCompositeScheduleJson{ConnectorId: params.ConnectorId, Duration: 3600}
+	if params.Duration != nil {
+		payload.Duration = *params.Duration
+	}
+	if params.ChargingRateUnit != nil {
+		unit := ocpp16.GetCompositeScheduleJsonChargingRateUnit(*params.ChargingRateUnit)
+		payload.ChargingRateUnit = &unit
+	}
+	cmd := s.enqueueWithPermission(w, r, csId, tenancy.PermStationRead, "GetCompositeSchedule", payload)
+	if cmd == nil {
+		return
+	}
+	if wait > 0 {
+		cmd = s.awaitCommand(r.Context(), cmd, wait)
 	}
 
-	_ = render.Render(w, r, &response)
+	switch {
+	case wait == 0 || !cmd.Status.IsTerminal():
+		s.renderQueued(w, r, http.StatusAccepted, cmd)
+	case cmd.Status == store.CommandStatusAccepted:
+		// what the charge station did not report is left out; the connector is the one asked for
+		schedule := CompositeSchedule{ConnectorId: int32(params.ConnectorId)}
+		if err := json.Unmarshal(cmd.Result, &schedule); err != nil {
+			renderInternalError(w, r, "reading the composite schedule that a charge station reported",
+				fmt.Errorf("command %s: %w", cmd.Id, err))
+			return
+		}
+		render.Status(r, http.StatusOK)
+		render.JSON(w, r, &schedule)
+	default:
+		setCommandLocation(w, cmd)
+		_ = render.Render(w, r, ErrConflict(fmt.Sprintf("%s: command %s is %s", errorCommandNotAccepted, cmd.Id, cmd.Status)))
+	}
 }
 
 // Helper functions
@@ -320,10 +339,6 @@ func convertStoreScheduleToAPI(schedule *store.ChargingSchedule) ChargingSchedul
 // Implement Renderer interface for responses
 
 func (c *ChargingProfileList) Render(w http.ResponseWriter, r *http.Request) error {
-	return nil
-}
-
-func (c *CompositeSchedule) Render(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 

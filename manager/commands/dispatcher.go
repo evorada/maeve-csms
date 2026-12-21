@@ -346,7 +346,7 @@ func (d *Dispatcher) checkResponse(spec ActionSpec, response json.RawMessage) (s
 		slog.Error("loading the response schema of a command", "schema", spec.ResponseSchema, "err", err)
 		return ErrorCodeInternalError, fmt.Errorf("response schema %s: %w", spec.ResponseSchema, err)
 	}
-	if err := schema.Validate(bytes.NewReader(response)); err != nil {
+	if err := schemas.ValidateCompiled(schema, response); err != nil {
 		return ErrorCodeFormatViolation, err
 	}
 	return "", nil
@@ -393,6 +393,13 @@ func (d *Dispatcher) trackedCommand(ctx context.Context, chargeStationId string,
 		slog.Warn("answer with the id of a command of another station or action", "chargeStationId", chargeStationId,
 			"messageId", msg.MessageId, "action", msg.Action, "commandStationKey", cmd.StationKey, "commandAction", cmd.Action)
 		return nil
+	}
+	// the handler of the answer sees the payload as it is stored, with the references to
+	// files that the resolvers made into URLs for the station: a URL holds a secret, and
+	// what the handler stores must not. A command with secrets of its own (RedactPaths)
+	// keeps the payload that was sent: its stored payload has them replaced.
+	if len(cmd.RedactPaths) == 0 && !bytes.Equal(msg.RequestPayload, cmd.Payload) {
+		msg.RequestPayload = cmd.Payload
 	}
 	return cmd
 }

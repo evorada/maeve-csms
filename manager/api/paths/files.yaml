@@ -1,0 +1,430 @@
+paths:
+  /files:
+    get:
+      summary: List files
+      description: |
+        Lists the files of the orgs that the caller may reach, the newest first, one page at a
+        time, and the firmware images that the org of the caller inherits from the orgs above
+        it in the tenant tree (`inherited` is true for those). Firmware is the only kind that
+        an org below the owner sees; diagnostics and logs never leave their org. The list
+        holds the files of every status, deleted ones too (their content is gone, the record
+        stays). It never holds a download URL: `GET /files/{fileId}` hands one out.
+        `nextCursor` is the `cursor` of the next page, and `null` after the last page.
+      operationId: listFiles
+      x-permission: cpms.station.read
+      parameters:
+      - name: kind
+        in: query
+        description: Only files of this kind
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/FileKind'
+      - name: status
+        in: query
+        description: Only files with this status
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/FileStatus'
+      - name: chargeStationId
+        in: query
+        description: Only the files that this charge station uploads, as in `/cs/{csId}`
+        required: false
+        schema:
+          type: string
+          maxLength: 80
+      - name: includeInherited
+        in: query
+        description: Whether the firmware that the org of the caller inherits from the orgs above it is listed. Default true
+        required: false
+        schema:
+          type: boolean
+          default: true
+      - name: limit
+        in: query
+        description: Maximum number of files to return
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        description: The `nextCursor` of the previous page; the first page without it
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of the files
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/FilePage'
+        '400':
+          description: A query parameter breaks its schema, or the cursor is not one of a previous page
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The manager keeps no files (`[files]` is not enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: The file service is not available now (it waits for a secret); `Retry-After` says when to ask again
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    post:
+      summary: Announce the upload of a firmware image
+      description: |
+        Creates the record of a firmware image of the org in `orgId`, or of the org of the
+        caller when there is none, and says where to send its content: `upload` is a `PUT` of
+        the content to `upload.url` with every header of `upload.headers`, before
+        `upload.expiresAt`. The URL is a pre-signed URL of the object store, or the upload
+        endpoint of the manager. The file is `pending` until its content has arrived and was
+        checked: after a `PUT` to a pre-signed URL, `POST /files/{fileId}:complete` checks it;
+        a `PUT` to the endpoint of the manager checks it at once. A file that is not complete
+        within the retention of pending files is deleted. Only firmware is uploaded by an
+        operator: the charge stations upload diagnostics and logs when a command asks them to.
+        The orgs below the org inherit the firmware: they can read it and use it, but never
+        complete or delete it.
+      operationId: createFileUpload
+      x-permission: cpms.station.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/FileUploadRequest'
+      responses:
+        '201':
+          description: The pending file and where to send its content
+          headers:
+            Location:
+              description: The path of the file
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/FileUpload'
+        '400':
+          description: The body cannot be read or breaks its schema, or `orgId` is missing for a caller whose own org is not a tenant here
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended or cancelled (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '413':
+          description: '`sizeBytes` is larger than a firmware image may be (error `file_too_large`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '422':
+          description: Fields of the upload break a rule, for example `kind` is not `firmware`, or `fileName` cannot be kept
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/ValidationErrors'
+        '501':
+          description: The manager keeps no files (`[files]` is not enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: The file service is not available now (it waits for a secret); `Retry-After` says when to ask again
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /files/{fileId}:
+    get:
+      summary: Get a file
+      description: |
+        Returns a file of an org that the caller may reach, or a firmware image that the org
+        of the caller inherits from an org above it (`inherited` is true then). A file that
+        is `available` comes with `downloadUrl`, a URL that works without a token for
+        `files.operator_url_ttl` (15 minutes by default) and must be kept secret like a
+        password for that time. A subtree caller that reads an inherited firmware image for
+        one of the orgs below its own names that org in `orgId`.
+      operationId: getFile
+      x-permission: cpms.station.read
+      parameters:
+      - name: fileId
+        in: path
+        description: The file identifier
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: orgId
+        in: query
+        description: The org that reads the file. Without it the org of the caller
+        required: false
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The file
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/File'
+        '400':
+          description: '`fileId` or `orgId` is not a UUID'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: There is no such file, or the caller may not see it, or `orgId` is outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The manager keeps no files (`[files]` is not enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: The file service is not available now (it waits for a secret); `Retry-After` says when to ask again
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+    delete:
+      summary: Delete a file
+      description: |
+        Deletes the content of a file of an org that the caller may reach and marks the file
+        `deleted`; the record stays. Deleting a deleted file does nothing. A firmware image
+        that the org of the caller inherits from an org above it cannot be deleted (error
+        `inherited_file_read_only`).
+      operationId: deleteFile
+      x-permission: cpms.station.write
+      parameters:
+      - name: fileId
+        in: path
+        description: The file identifier
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: The file is deleted
+        '400':
+          description: '`fileId` is not a UUID'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, the file is inherited from an org above (error `inherited_file_read_only`), or the tenant that owns it is suspended or cancelled (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: There is no such file, or the caller may not see it
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The manager keeps no files (`[files]` is not enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: The file service is not available now (it waits for a secret); `Retry-After` says when to ask again
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /files/{fileId}:complete:
+    post:
+      summary: Complete the upload of a firmware image
+      description: |
+        Checks the content that was sent to the pre-signed upload URL of a pending file: it
+        must be there, must not be empty or larger than a firmware image may be, and must
+        have the size and the SHA-256 that were announced. The file is `available` then, with
+        its size and SHA-256. Content that fails a check is deleted and the file is `failed`:
+        announce a new upload. Completing an available file returns it as it is. A firmware
+        image that the org of the caller inherits from an org above it cannot be completed
+        (error `inherited_file_read_only`).
+      operationId: completeFileUpload
+      x-permission: cpms.station.write
+      parameters:
+      - name: fileId
+        in: path
+        description: The file identifier
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The available file
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/File'
+        '400':
+          description: '`fileId` is not a UUID'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, the file is inherited from an org above (error `inherited_file_read_only`), or the tenant that owns it is suspended or cancelled (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: There is no such file, or the caller may not see it
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: |
+            The upload cannot be completed: the content has not arrived (error
+            `upload_missing`; the file stays pending), the file failed or was deleted (error
+            `upload_not_accepted`), or the content was refused and the file is failed now
+            (errors `empty_upload`, `file_too_large`, `content_mismatch`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '501':
+          description: The manager keeps no files (`[files]` is not enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: The file service is not available now (it waits for a secret); `Retry-After` says when to ask again
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

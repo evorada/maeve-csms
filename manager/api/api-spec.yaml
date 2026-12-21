@@ -63,6 +63,8 @@ paths:
     $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transactions'
   /cs/{csId}/transaction/{transactionId}:
     $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transaction~1{transactionId}'
+  /cs/{csId}/transaction/{transactionId}/limit:
+    $ref: 'paths/transactions.yaml#/paths/~1cs~1{csId}~1transaction~1{transactionId}~1limit'
   /cs/{csId}/status:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1status'
   /cs/{csId}/connectors:
@@ -205,6 +207,12 @@ paths:
     $ref: 'paths/issued_certificates.yaml#/paths/~1cs~1{csId}~1issued-certificates~1{serialNumber}~1revoke'
   /cs/{csId}/ocpp16-security-extension:
     $ref: 'paths/status.yaml#/paths/~1cs~1{csId}~1ocpp16-security-extension'
+  /files:
+    $ref: 'paths/files.yaml#/paths/~1files'
+  /files/{fileId}:
+    $ref: 'paths/files.yaml#/paths/~1files~1{fileId}'
+  /files/{fileId}:complete:
+    $ref: 'paths/files.yaml#/paths/~1files~1{fileId}:complete'
 components:
   securitySchemes:
     bearerAuth:
@@ -224,6 +232,8 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/OperationResponse'
     ChargeStationTrigger:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargeStationTrigger'
+    TransferProtocol:
+      $ref: 'schemas/schemas.yaml#/components/schemas/TransferProtocol'
     FirmwareUpdateRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/FirmwareUpdateRequest'
     FirmwareStatus:
@@ -336,6 +346,10 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargingProfileWithConnector'
     CompositeSchedule:
       $ref: 'schemas/schemas.yaml#/components/schemas/CompositeSchedule'
+    SessionLimitRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionLimitRequest'
+    SessionLimit:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SessionLimit'
     ChargeStationStatusResponse:
       $ref: 'schemas/schemas.yaml#/components/schemas/ChargeStationStatusResponse'
     ConnectorStatusResponse:
@@ -580,3 +594,17 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/Ocpp16SecurityExtension'
     InstallCertificateCommands:
       $ref: 'schemas/schemas.yaml#/components/schemas/InstallCertificateCommands'
+    FileKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileKind'
+    FileStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileStatus'
+    FileUploadRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileUploadRequest'
+    File:
+      $ref: 'schemas/schemas.yaml#/components/schemas/File'
+    UploadTarget:
+      $ref: 'schemas/schemas.yaml#/components/schemas/UploadTarget'
+    FileUpload:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FileUpload'
+    FilePage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/FilePage'

@@ -16,6 +16,8 @@ import (
 
 type DiagnosticsStatusNotificationHandler struct {
 	FirmwareStore store.FirmwareStore
+	// CommandTracker (may be nil) records the status on the GetDiagnostics command
+	CommandTracker CommandTracker
 }
 
 func (h DiagnosticsStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -57,6 +59,10 @@ func (h DiagnosticsStatusNotificationHandler) HandleCall(ctx context.Context, ch
 			"error", err)
 		return &types.DiagnosticsStatusNotificationResponseJson{}, err
 	}
+
+	trackCommand(ctx, h.CommandTracker, chargeStationId, "DiagnosticsStatusNotification", func(t CommandTracker) {
+		t.OnDiagnosticsStatus(ctx, chargeStationId, string(req.Status))
+	})
 
 	slog.Info("diagnostics status notification received",
 		"chargeStationId", chargeStationId,

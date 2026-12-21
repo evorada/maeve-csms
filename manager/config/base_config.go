@@ -47,6 +47,7 @@ type BaseConfig struct {
 	Commands                  CommandsConfig                  `mapstructure:"commands" toml:"commands"`
 	Cdr                       CdrConfig                       `mapstructure:"cdr" toml:"cdr"`
 	SessionRules              SessionRulesConfig              `mapstructure:"session_rules" toml:"session_rules"`
+	ChargingProfiles          ChargingProfilesConfig          `mapstructure:"charging_profiles" toml:"charging_profiles"`
 	MessageLog                MessageLogConfig                `mapstructure:"message_log" toml:"message_log"`
 	StatusHistory             StatusHistoryConfig             `mapstructure:"status_history" toml:"status_history"`
 	Presence                  PresenceConfig                  `mapstructure:"presence" toml:"presence"`
@@ -59,6 +60,13 @@ type BaseConfig struct {
 	Ocpi                      *OcpiConfig                     `mapstructure:"ocpi,omitempty" toml:"ocpi,omitempty"`
 	// Nats is validated by Validate only when NATS is used.
 	Nats *NatsConfig `mapstructure:"nats,omitempty" toml:"nats,omitempty" validate:"-"`
+}
+
+// ChargingProfilesConfig configures the charging profiles that the manager sends.
+type ChargingProfilesConfig struct {
+	// SessionLimitStackLevel is the stack level of the TxProfile that limits a session
+	// (PUT /cs/{csId}/transaction/{transactionId}/limit): 0 (the default) or more.
+	SessionLimitStackLevel int `mapstructure:"session_limit_stack_level" toml:"session_limit_stack_level"`
 }
 
 // DefaultConfig provides the default configuration. The configuration
@@ -235,6 +243,7 @@ var DefaultConfig = BaseConfig{
 	Files: FilesConfig{ // #nosec G101 -- the names of files, not credentials
 		Enabled:    false,
 		Backend:    filesBackendS3,
+		HttpAddr:   ":9413",
 		SigningKey: "file:/vault/secrets/maeve-files-signing-key",
 		MaxUploadBytes: FilesMaxUploadBytesConfig{
 			Firmware: 512 << 20,
@@ -249,6 +258,14 @@ var DefaultConfig = BaseConfig{
 			Firmware:    "0s",
 			Pending:     "48h",
 		},
+		FirmwareURLTTL: "24h",
+		UploadURLTTL:   "24h",
+		// GetDiagnostics: ftp when the FTP ingress is on, https otherwise
+		DefaultUploadProtocol: FilesUploadProtocolConfig{GetLog: string(store.TransferProtocolHTTPS)},
+		DefaultDownloadProtocol: FilesDownloadProtocolConfig{
+			UpdateFirmware:       string(store.TransferProtocolHTTPS),
+			SignedUpdateFirmware: string(store.TransferProtocolHTTPS),
+		},
 		S3: FilesS3Config{ // #nosec G101 -- the names of files, not credentials
 			UseSSL:          true,
 			PublicUseSSL:    true,
@@ -256,6 +273,22 @@ var DefaultConfig = BaseConfig{
 			PathStyle:       true,
 			AccessKeyID:     "file:/vault/secrets/maeve-files-s3-access-key-id",
 			SecretAccessKey: "file:/vault/secrets/maeve-files-s3-secret-access-key",
+		},
+		// off: the manager hands out no FTP URL. On, public_host_name has no default
+		FTP: FilesFTPConfig{
+			Enabled:                  false,
+			ListenAddr:               ":21",
+			PassivePortStart:         30000,
+			PassivePortEnd:           30049,
+			TLSMode:                  "optional",
+			TLSCertFile:              "/tls/tls.crt",
+			TLSKeyFile:               "/tls/tls.key",
+			MaxClients:               200,
+			IdleTimeout:              "60s",
+			MaxSession:               "15m",
+			MaxFailedLoginsPerMinute: 10,
+			// :9413 is files.http_addr
+			HealthAddr: ":9414",
 		},
 	},
 	// no export is made until the control plane asks for one, and none without [files]

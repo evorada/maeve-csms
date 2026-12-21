@@ -88,6 +88,7 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| charging_profiles | session_limit_stack_level | int  | The `stackLevel` of the TxProfile that limits a session that runs (`PUT /cs/{csId}/transaction/{transactionId}/limit`), e.g. `0` (the default). 0 or more. The profile is a TxProfile of the transaction: `chargingProfileId` and `transactionId` are the OCPP transaction id, `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the limit. A charge station refuses a level above its `ChargeProfileMaxStackLevel`. OCPP 1.6 charge stations only |
 | message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
 | message_log   | buffer_size                 | int    | How many frames can wait to be written, e.g. `10000` (the default). A frame that finds the buffer full is dropped and counted. At least 1 |
@@ -121,10 +122,17 @@ Configuration is defined in TOML.
 | files         | enabled                     | bool   | Whether the manager keeps files: the firmware images that operators upload and the diagnostics and logs that charge stations upload. Default `false`: nothing of the section is read or checked, and no secret is read. See [the file store](#the-file-store). Not with Firestore storage: the manager does not start with both |
 | files         | backend                     | string | Where the content of the files is: "s3" (the default; a bucket of an S3 object store such as MinIO, see `[files.s3]`) or "memory" (the memory of the manager, for development: lost when the manager stops) |
 | files         | public_base_url             | string | The URL under which the charge stations and the operators reach the file endpoints of the manager, e.g. `"https://files.example.com"`: an http or https URL without credentials, query or fragment and without a slash at its end. Required. The manager warns at its start when it is not an `https` URL |
+| files         | http_addr                   | string | The address of the listener of the file endpoints (`GET`/`HEAD /d/{token}`, `PUT`/`POST /u/{token}`), e.g. `":9413"` (the default): plain HTTP, behind an ingress that ends TLS for the host of `public_base_url`. Empty starts no listener. See [the file store](#the-file-store) |
 | files         | signing_key                 | string | A [secret reference](#the-file-store) to the key that signs the tokens in the URLs of the file endpoints: at least 32 bytes. Default `"file:/vault/secrets/maeve-files-signing-key"` |
 | files         | download_mode               | string | How the URL of an HTTPS download is made: "presigned" (the default; a URL that the object store signed, so the download goes to the object store) or "endpoint" (a URL of the manager with a token, so the download goes through the manager). The "memory" backend always uses the endpoint |
 | files         | operator_upload_mode        | string | How an operator uploads a firmware image: "presigned" (the default; a `PUT` to a URL that the object store signed) or "endpoint" (to the manager). The "memory" backend always uses the endpoint |
 | files         | operator_url_ttl            | string | How long the upload URL of an operator is valid, e.g. `"15m"` (the default). Positive, 168 hours at most, and not longer than `retention.pending` |
+| files         | firmware_url_ttl            | string | How long the URL (or FTP credential) of a firmware image that a command hands to a charge station works after the retrieve date of the command, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours. See [the commands that move files](#the-file-store) |
+| files         | upload_url_ttl              | string | How long the upload URL (or FTP credential) that a `GetDiagnostics` or `GetLog` hands to a charge station works, plus its retries, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours |
+| files.default_upload_protocol | GetDiagnostics | string | How a charge station uploads its diagnostics when the request names no protocol: `"https"`, `"ftp"` or `"ftps"`. Default `""`: `"ftp"` with `[files.ftp] enabled`, else `"https"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled`: the manager does not start otherwise |
+| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`). Default `"https"` |
+| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol: `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
+| files.default_download_protocol | SignedUpdateFirmware | string | The same for `SignedUpdateFirmware`. Default `"https"` |
 | files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
 | files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
 | files.retention | diagnostics               | string | How long a diagnostics file is kept after its upload, e.g. `"720h"` (the default, 30 days). `"0s"` keeps the files until they are deleted through the manager |
@@ -141,6 +149,21 @@ Configuration is defined in TOML.
 | files.s3      | key_prefix                  | string | What every object key starts with, e.g. `"prod/"`, for a bucket that is shared: path segments of letters, digits, `.`, `_` and `-`, each ended by a slash. Default `""`: none |
 | files.s3      | access_key_id               | string | A [secret reference](#the-file-store) to the id of the access key of the object store. Default `"file:/vault/secrets/maeve-files-s3-access-key-id"` |
 | files.s3      | secret_access_key           | string | A [secret reference](#the-file-store) to the secret of the access key. Default `"file:/vault/secrets/maeve-files-s3-secret-access-key"` |
+| files.ftp     | enabled                     | bool   | Whether there is an FTP ingress (`manager ftp`), through which the charge stations that cannot use HTTPS upload and download files. Default `false`: the manager hands out no FTP URL and nothing else of the section is read. See [the FTP ingress](#the-ftp-ingress). The settings below are read by the manager (`public_host_name`) and by `manager ftp` (all) |
+| files.ftp     | listen_addr                 | string | The address of the control port: plain FTP and explicit FTPS (`AUTH TLS`). Default `":21"` |
+| files.ftp     | public_host_name            | string | The host that the FTP URLs name, with a port when it is not 21, e.g. `"ftp.example.com"`. No default: required with `enabled = true` |
+| files.ftp     | public_ip                   | string | The IPv4 address that a `PASV` reply announces: the address of the load balancer, e.g. `"203.0.113.10"`. Default `""`: `manager ftp` looks `public_host_name` up when it starts and does not start when it has no IPv4 address |
+| files.ftp     | passive_port_start          | int    | The first port of the passive data connections. Default `30000`. 1024 to 65535 |
+| files.ftp     | passive_port_end            | int    | The last port of the passive data connections. Default `30049`. 1024 to 65535, not below `passive_port_start` |
+| files.ftp     | tls_mode                    | string | "optional" (the default: plain FTP and explicit FTPS), "required" (explicit FTPS only: a plain login is answered with `421`) or "disabled" (plain FTP only) |
+| files.ftp     | tls_cert_file               | string | The PEM file of the certificate (chain) of FTPS. Default `"/tls/tls.crt"`. Read again when it changes, at most once a minute. Required unless `tls_mode = "disabled"` |
+| files.ftp     | tls_key_file                | string | The PEM file of its key. Default `"/tls/tls.key"` |
+| files.ftp     | implicit_tls_addr           | string | The address of a control port of implicit FTPS, e.g. `":990"`. Default `""`: none. Not with `tls_mode = "disabled"` |
+| files.ftp     | max_clients                 | int    | The most control connections at the same time. Default `200`; one more is answered with `421` |
+| files.ftp     | idle_timeout                | string | How long a control connection may wait without a command, e.g. `"60s"` (the default). 1s at least |
+| files.ftp     | max_session                 | string | How long a control connection may be open, e.g. `"15m"` (the default). Positive |
+| files.ftp     | max_failed_logins_per_minute | int   | How many logins from one IP address may fail in a minute; after them every login from that address is refused until the minute is over. Default `10` |
+| files.ftp     | health_addr                 | string | The address of the HTTP listener of `manager ftp` with `/health` and `/metrics`. Default `":9414"`. Empty starts none |
 | tenant_data   | export_url_ttl              | string | How long the URL to an export of the data of a tenant works, e.g. `"24h"` (the default). Positive, `"168h"` (7 days) at most. See [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) |
 | tenant_data   | export_retention            | string | How long the file of an export is kept after it was written, e.g. `"720h"` (the default, 30 days). Positive: an export is never kept for ever |
 | legal_archive | enabled                     | bool   | Whether the manager has a legal archive: a bucket with an object lock into which it writes what has to be kept of a cancelled tenant when the platform asks for it. Default `false`: the section is checked for its form, no secret is read and nothing connects. See [the legal archive of a tenant](#the-legal-archive-of-a-tenant). With Firestore storage the manager starts without it (a warning in the log) |
@@ -1368,15 +1391,18 @@ known about it (its org, kind, name, size, SHA-256, status and expiry) is a row 
 PostgreSQL storage. The Firestore storage keeps no such rows: with it and
 `enabled = true` the manager does not start.
 
-The section sets up the store and its rules. The endpoints that serve the URLs below and
-the commands that hand a file to a charge station are other parts of the manager, which
-use it. With `enabled = false` (the default) nothing of the section is read, no secret
-is read, no connection is made and no job runs.
+The section sets up the store, its rules, the file endpoints of the charge stations
+(`http_addr`) and the file operations of the API (`/api/v0/files`). The commands that
+hand a file to a charge station are other parts of the manager, which use it. With
+`enabled = false` (the default) nothing of the section is read, no secret is read, no
+connection is made, no listener is started and no job runs; the file operations of the
+API answer `501`.
 
 ```toml
 [files]
 enabled = true
 public_base_url = "https://files.example.com"
+http_addr = ":9413"
 
 [files.s3]
 endpoint = "minio.minio.svc:9000"
@@ -1479,10 +1505,41 @@ and for that one file:
 
 Such a URL is a secret for as long as it is valid: the manager logs none.
 
+**The file endpoints.** The listener at `http_addr` serves the URLs of the manager, in
+plain HTTP; an ingress in front of it ends TLS for the host of `public_base_url` and
+passes the path on unchanged (see [the manager overview](../../docs/manager.md#the-file-endpoints)).
+It has no other authentication: the token is the credential. It listens also while the
+file service waits for a secret, and answers `503` with `Retry-After: 30` meanwhile.
+
+| Request | Answer |
+|---------|--------|
+| `GET /d/{token}` | `200` with the content, `Content-Type` (the one of the upload, else `application/octet-stream`), `Content-Length`, `ETag` (the SHA-256 of the content, quoted), `Accept-Ranges: bytes` and `Content-Disposition: attachment` with the name of the file. One range (`Range: bytes=0-9`, `bytes=10-`, `bytes=-10`) is answered with `206` and `Content-Range`; a range that starts after the end with `416`. A header with several ranges, one that cannot be read, or an `If-Range` that is not the `ETag` gets the whole file (`200`) |
+| `HEAD /d/{token}` | The headers of the `GET`, without the content |
+| `PUT /u/{token}`, `POST /u/{token}` | The body is the content, or, with `Content-Type: multipart/form-data`, the first part with a file name, whose name becomes the name of the file. `201` without a body when it is taken; `409` for a file that takes no upload (it has its content, failed or was deleted); `413` for more than `max_upload_bytes` of the kind; `400` for an empty upload or a multipart body without a file part; `422` for content that is not the size or the SHA-256 that was announced. A refused upload fails the file |
+
+A token whose signature is wrong, a file that does not exist, the download of a file that
+is not available, and the file of a tenant that is being purged or is purged are answered
+with `404`; a token whose lifetime is over with `410`. The status of a tenant is not looked
+at otherwise: the charge stations of a suspended or cancelled tenant keep downloading and
+uploading. Every answer has `Cache-Control: no-store`. The log line of a request names its
+route (`/d/{token}`, `/u/{token}`), never its path or its query.
+
+**The file API.** Operators manage files through `/api/v0/files` (operations
+`createFileUpload`, `completeFileUpload`, `listFiles`, `getFile` and `deleteFile` of the
+[API spec](../api/api-spec.yaml)). Reading needs `cpms.station.read`, announcing,
+completing and deleting `cpms.station.write`; a suspended or cancelled tenant cannot
+change its files (`403 tenant_suspended`). An operator uploads firmware only: the
+charge stations upload diagnostics and logs when a command asks them to. `getFile`
+hands out a download URL valid for `operator_url_ttl`. The exports of the data of a
+tenant are never listed, shown or deleted through the API, whatever the permissions of
+the caller: the platform hands them out.
+
 **Who may use a file.** A file belongs to one org. Only callers whose scope includes
 that org manage it (complete its upload, delete it). Firmware can also be used by the
 orgs below its owner in the tenant tree, so that an operator shares its firmware with
-its customers by owning it: their charge stations can be told to download it. An org
+its customers by owning it: their charge stations can be told to download it, and their
+operators read it through the API (`inherited: true`), but can neither complete nor
+delete it (`403 inherited_file_read_only`). An org
 next to the owner, and an org above it, never can, and diagnostics, logs and exports
 never leave their org. The file store never looks at the status of a tenant: the files of a
 suspended tenant are kept and expire like all others, and its charge stations keep
@@ -1495,6 +1552,33 @@ SHA-256: content that is empty, larger than `max_upload_bytes`, or not what was
 announced fails the upload, and what arrived is deleted. A file takes one upload; one
 that failed takes no second, and a new upload is announced instead.
 
+**The commands that move files.** An OCPP 1.6 charge station downloads a firmware
+image of the file store (`UpdateFirmware`, `SignedUpdateFirmware`), and uploads its
+diagnostics and logs into it (`GetDiagnostics`, `GetLog`), when a command names the file
+store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
+for a firmware image, `cpms-upload://new[?protocol=…]` for an upload (see the operations
+of the [API spec](../api/api-spec.yaml): `fileId` of `updateChargeStationFirmware`, a
+request of `requestChargeStationDiagnostics` or `requestChargeStationLogs` without a
+location). When the command is queued, the firmware image must be available and usable
+by the org of the charge station (its own, or inherited from an org above it), an upload
+gets a pending file of the org of the charge station, and the stored command keeps the
+reference (`cpms-upload://{fileId}`) with the file in its progress (`progress.fileId`).
+The URL, or the FTP URL with a fresh credential, is made each time the command is sent;
+it is not stored, not in the message log (which shows `***` for the location),
+and not in the events. A firmware image that is no longer usable when the command is
+sent fails the command (`PayloadResolution`). A firmware URL works for
+`firmware_url_ttl` after the retrieve date, an upload URL for `upload_url_ttl` plus the
+retries of the command; both are cut at 168 hours. The status notifications of the
+charge station become the progress of its command (`FirmwareStatusNotification`,
+`SignedFirmwareStatusNotification`, `DiagnosticsStatusNotification`,
+`LogStatusNotification`), and the arrival of the upload makes it `Uploaded`. An upload
+that the charge station reports failed, or reports done when nothing arrived
+(`progress.fileMissing`), fails its file. The status of a tenant is never looked at: the
+charge stations of a suspended or cancelled tenant get these commands as all others; the
+files of an org that is being purged are not used. Without `[files]` a command that names
+the file store is refused (`400 files_disabled`); while the file service waits for a
+secret it is refused with `503` and nothing is queued.
+
 **Retention.** The job `files-retention` runs every hour. It deletes the content of
 the files whose `retention` is over (counted from the upload) and of the files that
 waited for their upload longer than `retention.pending`, and marks their rows deleted;
@@ -1505,6 +1589,77 @@ store does not answer) is logged with the failed run and tried again by the next
 An object that is written with a pre-signed upload URL after its file was deleted, which
 the URL allows until its lifetime ends, is not found by the job: keep `operator_url_ttl`
 short.
+
+#### The FTP ingress
+
+Charge stations that cannot use HTTPS upload their diagnostics and logs, and download
+firmware, over FTP or FTPS. `manager ftp` is that FTP server: a process of its own, from
+the same binary and the same configuration file as the manager, which works on the same
+PostgreSQL storage and the same object store. It needs `storage.type = "postgres"`,
+`[files] enabled = true` and `[files.ftp] enabled = true`, and does not start without
+them. It never runs database migrations. With `[files.ftp] enabled = true` the manager
+hands out `ftp://` and `ftps://` URLs that name `public_host_name`; the protocol of a URL
+is chosen where a command asks for one.
+
+```toml
+[files.ftp]
+enabled = true
+public_host_name = "ftp.example.com"
+# the address of the load balancer, which the PASV replies announce
+public_ip = "203.0.113.10"
+```
+
+**Credentials.** An FTP URL carries a user name and a password that work for one file,
+one transfer and a short time: `ftp://{user}:{password}@{public_host_name}/` for an
+upload, `ftp://{user}:{password}@{public_host_name}/{file name}` for a firmware download.
+The storage keeps the SHA-256 of the password, never the password. A login is taken only
+when all of this holds:
+
+* the user name is a credential that is not used, not revoked and not expired, and the
+  password is its password;
+* a credential of an `ftps://` URL logs in over a control connection with TLS
+  (`AUTH TLS` first, or the port of implicit FTPS), and the data connections of that
+  login must use TLS too (`PROT P`);
+* its file is still what the credential was made for: for an upload a `pending` file of a
+  charge station; for a download an `available` firmware file that the org of the
+  credential may use (its owner or an org below it, looked at again at the login, so
+  that a file that was deleted or a tenant that moved in the tree ends the access). An
+  export is never served;
+* the org of the file and the org of the credential are not being purged or purged.
+
+Every login that is refused, whatever the reason, gets the same answer (`530
+Authentication error: login incorrect`), so that nobody learns which user names exist.
+The status of a tenant is not looked at otherwise: the charge stations of a suspended or
+cancelled tenant keep uploading and downloading. After `max_failed_logins_per_minute`
+failed logins from one IP address in a minute every login from it is refused until the
+minute is over; charge stations behind one NAT address share that count.
+
+**Transfers.** An upload login sees an empty directory, may create and enter directories
+as charge stations often do, and takes one `STOR` of any name, from the start of the file
+(no `APPE`, no `REST`). The credential is used up when the first data arrives; the content
+goes through the file store into the object store, below `{key_prefix}{org id}/{kind}/`,
+with the name that the charge station sent, and the file is `available` when it was
+stored. More than `[files.max_upload_bytes] station` is answered with `552`, an empty
+upload with `550`; both fail the file and leave nothing in the object store. A download
+login sees the one firmware file in the root and takes `RETR` of it, also from a `REST`
+offset; the credential is used up when the last byte was sent, so a download that broke
+off can be resumed with the same URL until it expires. Everything else (deleting,
+renaming, `SIZE`, `MDTM`, `SITE`, active mode) is refused. The connection is closed two
+seconds after the transfer of the login. Passive data connections must come from the IP
+address of the control connection. Transfers are binary; `TYPE A` is not converted.
+
+**While the file service is not ready** (it waits for a secret of Vault, see above), every
+new connection is answered with `421` and closed; the listener keeps running and the next
+connection after the service is ready works.
+
+**Logs and metrics.** The log names the user name of a login, never its password or an
+FTP URL. `manager ftp` serves `/health` (`200 {"status":"OK"}` when the file service is
+ready and the database and the bucket answer, `503` otherwise) and `/metrics` at
+`health_addr`, with `maeve_ftp_sessions`, `maeve_ftp_refused_connections_total`,
+`maeve_ftp_failed_logins_total`, `maeve_ftp_uploads_total`,
+`maeve_ftp_failed_uploads_total`, `maeve_ftp_downloads_total`,
+`maeve_ftp_received_bytes_total` and `maeve_ftp_sent_bytes_total`. How it is deployed is
+described in [the manager overview](../../docs/manager.md#the-ftp-ingress).
 
 #### The export of the data of a tenant
 

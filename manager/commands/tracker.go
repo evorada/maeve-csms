@@ -40,8 +40,13 @@ var _ ResultHook = (*Tracker)(nil)
 // that a ChangeAvailability led to. Each step is stored as the progress of the command
 // with its command.progress event, in one store transaction.
 //
-// It follows the StartTransaction, StopTransaction and StatusNotification messages of
-// the stations but never fails or changes their handling: its errors are logged.
+// It also records what the stations report on the transfers of files that commands asked
+// for (firmware updates, uploads of diagnostics and logs) as the progress of those
+// commands.
+//
+// It follows the StartTransaction, StopTransaction, StatusNotification and the transfer
+// status messages of the stations but never fails or changes their handling: its errors
+// are logged.
 type Tracker struct {
 	Store store.CommandStore
 	// Tx runs each lookup and the progress it writes, with its event, in one transaction.
@@ -51,6 +56,9 @@ type Tracker struct {
 	Clock  clock.PassiveClock
 	// Config gives the windows: RemoteStartWindow, RemoteStopWindow, AvailabilityWindow.
 	Config Config
+	// Files, when set, sets the status of the stored files that the stations upload as
+	// they report on their uploads (see OnDiagnosticsStatus).
+	Files FileStatusSink
 }
 
 // AfterResult starts to follow a command that its station accepted: a remote start

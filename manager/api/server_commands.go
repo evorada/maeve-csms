@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
@@ -45,6 +46,14 @@ const (
 	errorStationVersionUnknown = "station_version_unknown"
 	errorStationNotActive      = "station_not_active"
 	errorSessionRuleBlocked    = "session_rule_blocked"
+	// a command that an operation waited for ended without being accepted
+	errorCommandNotAccepted = "command_not_accepted"
+	// a command that moves a file of the file store
+	errorFilesDisabled             = "files_disabled"
+	errorFileNotUsable             = "file_not_usable"
+	errorProtocolUnavailable       = "protocol_unavailable"
+	errorInvalidFileReference      = "invalid_file_reference"
+	errorStationVersionUnsupported = "station_version_unsupported"
 )
 
 // errCommandsNotAvailable answers a command operation of a manager whose storage engine
@@ -97,18 +106,18 @@ func (s *Server) EnqueueCommand(w http.ResponseWriter, r *http.Request, csId str
 		return
 	}
 
-	var wait time.Duration
-	if params.WaitSeconds != nil {
-		if *params.WaitSeconds < 0 || *params.WaitSeconds > maxCommandWaitSeconds {
-			_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("waitSeconds must be between 0 and %d", maxCommandWaitSeconds)))
-			return
-		}
-		wait = time.Duration(*params.WaitSeconds) * time.Second
+	wait, ok := commandWait(w, r, params.WaitSeconds, 0)
+	if !ok {
+		return
 	}
 
 	req := new(CommandRequest)
 	if err := render.Bind(r, req); err != nil {
 		_ = render.Render(w, r, ErrInvalidRequest(err))
+		return
+	}
+	if s.files == nil && files.HasReference(req.Payload) {
+		renderFilesDisabled(w, r)
 		return
 	}
 
@@ -163,6 +172,21 @@ func commandActor(p *tenancy.Principal) *string {
 	return &actor
 }
 
+// commandWait is how long a request waits for the final status of the command that it
+// queues: waitSeconds, or defaultSeconds when the request gives none. A wait outside 0
+// to maxCommandWaitSeconds is answered (400) and false is reported.
+func commandWait(w http.ResponseWriter, r *http.Request, waitSeconds *int, defaultSeconds int) (time.Duration, bool) {
+	seconds := defaultSeconds
+	if waitSeconds != nil {
+		seconds = *waitSeconds
+	}
+	if seconds < 0 || seconds > maxCommandWaitSeconds {
+		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("waitSeconds must be between 0 and %d", maxCommandWaitSeconds)))
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
 // awaitCommand reads the command until it has a final status, for at most wait, and
 // returns it as it was read last. It never fails: when the command cannot be read the
 // command is returned as it was before. It waits in real time, never longer than wait,
@@ -214,6 +238,17 @@ func renderEnqueueError(w http.ResponseWriter, r *http.Request, err error) {
 		_ = render.Render(w, r, ErrConflict(coded(errorStationVersionUnknown).Error()))
 	case errors.Is(err, commands.ErrStationNotActive):
 		_ = render.Render(w, r, ErrConflict(coded(errorStationNotActive).Error()))
+	case errors.Is(err, files.ErrNotReady):
+		slog.Warn("queueing a command while the file service is not ready", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", FileServiceRetryAfter)
+		_ = render.Render(w, r, errFileServiceNotReady)
+	case errors.Is(err, files.ErrFileNotUsable):
+		// which of the reasons it is, is not said
+		_ = render.Render(w, r, ErrInvalidRequest(errors.New(errorFileNotUsable+": the file is not available, or not for this charge station")))
+	case errors.Is(err, files.ErrProtocolNotAvailable):
+		_ = render.Render(w, r, ErrInvalidRequest(coded(errorProtocolUnavailable)))
+	case errors.Is(err, files.ErrInvalidReference):
+		_ = render.Render(w, r, ErrInvalidRequest(coded(errorInvalidFileReference)))
 	default:
 		renderCommandStoreError(w, r, "queueing a command", err)
 	}

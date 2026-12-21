@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/render"
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -62,21 +64,17 @@ func (s *Server) enqueueFor(w http.ResponseWriter, r *http.Request, csId, action
 //
 // Like the command API it never refuses a command because the tenant is suspended.
 func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
-	p, ok := s.caller(w, r)
-	if !ok {
-		return nil
-	}
-	if !p.Has(permission) {
-		_ = render.Render(w, r, ErrForbidden("missing permission "+permission))
-		return nil
-	}
-	orgId, ok := s.stationOrg(w, r, csId)
+	orgId, p, ok := s.commandOrg(w, r, csId, permission)
 	if !ok {
 		return nil
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		renderInternalError(w, r, "building the payload of a command", err)
+		return nil
+	}
+	if s.files == nil && files.HasReference(raw) {
+		renderFilesDisabled(w, r)
 		return nil
 	}
 
@@ -97,6 +95,62 @@ func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, c
 		return nil
 	}
 	return queued
+}
+
+// commandOrg returns the org that owns the charge station and the caller, who needs the
+// permission to queue a command for the charge station. When the caller may not, the
+// request is answered (401, 403) and false is reported.
+func (s *Server) commandOrg(w http.ResponseWriter, r *http.Request, csId, permission string) (string, *tenancy.Principal, bool) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return "", nil, false
+	}
+	if !p.Has(permission) {
+		_ = render.Render(w, r, ErrForbidden("missing permission "+permission))
+		return "", nil, false
+	}
+	orgId, ok := s.stationOrg(w, r, csId)
+	return orgId, p, ok
+}
+
+// renderFilesDisabled answers a command that names a file of the file store, or asks for
+// an upload into it, when the manager keeps no files.
+func renderFilesDisabled(w http.ResponseWriter, r *http.Request) {
+	_ = render.Render(w, r, ErrInvalidRequest(errors.New(errorFilesDisabled+
+		": the manager keeps no files ([files] is not enabled): give the URL of the transfer")))
+}
+
+// fileTransferQueue reports whether a command that moves a file of the file store can be
+// queued for the charge station: the manager keeps files and the commands to the charge
+// station go through the queue (queueFor: an OCPP 1.6 charge station). When it cannot,
+// the request is answered (400 files_disabled, 409 station_version_unsupported) and false
+// is reported.
+func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId string) bool {
+	if s.files == nil {
+		renderFilesDisabled(w, r)
+		return false
+	}
+	return s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station downloads from or uploads into the file store; give the URL of the transfer")
+}
+
+// ocpp16Queue reports whether the commands to the charge station go through the queue
+// (queueFor: an OCPP 1.6 charge station), for an operation that has no other way to the
+// charge station. When they do not, the request is answered (409
+// station_version_unsupported, followed by why) and false is reported.
+func (s *Server) ocpp16Queue(w http.ResponseWriter, r *http.Request, csId, why string) bool {
+	queue, ok := s.useQueue(w, r, csId)
+	if ok && !queue {
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
+	}
+	return ok && queue
+}
+
+// transferProtocol is the protocol of a request, "" when it names none.
+func transferProtocol(protocol *TransferProtocol) store.TransferProtocol {
+	if protocol == nil {
+		return ""
+	}
+	return store.TransferProtocol(*protocol)
 }
 
 // checkCommandPayload checks the payload (marshalled to JSON) of an action as the command

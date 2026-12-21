@@ -130,6 +130,16 @@ signing_key = "vault-kv://secret/manager/files#signing_key"
 download_mode = "endpoint"
 operator_upload_mode = "endpoint"
 operator_url_ttl = "10m"
+firmware_url_ttl = "48h"
+upload_url_ttl = "12h"
+
+[files.default_upload_protocol]
+GetDiagnostics = "ftps"
+GetLog = "ftp"
+
+[files.default_download_protocol]
+UpdateFirmware = "ftp"
+SignedUpdateFirmware = "https"
 
 [files.max_upload_bytes]
 firmware = 268435456
@@ -152,6 +162,23 @@ path_style = false
 key_prefix = "eu/"
 access_key_id = "env:FILES_S3_ACCESS_KEY_ID"
 secret_access_key = "file:/run/secrets/files-s3-secret-access-key"
+
+[files.ftp]
+enabled = true
+listen_addr = ":2121"
+public_host_name = "ftp.example.com"
+public_ip = "203.0.113.10"
+passive_port_start = 31000
+passive_port_end = 31019
+tls_mode = "required"
+tls_cert_file = "/etc/ftp-tls/tls.crt"
+tls_key_file = "/etc/ftp-tls/tls.key"
+implicit_tls_addr = ":990"
+max_clients = 50
+idle_timeout = "30s"
+max_session = "10m"
+max_failed_logins_per_minute = 5
+health_addr = ":9500"
 
 [commands]
 response_timeout = "45s"

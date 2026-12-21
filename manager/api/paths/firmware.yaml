@@ -13,6 +13,18 @@ paths:
         `retrieveDate` the firmware is retrieved at once. The command is sent when the charge
         station is connected, and the answer of the charge station is the result of the
         command.
+
+        With `fileId` in place of `location` an OCPP 1.6 charge station downloads a firmware
+        image of the file store (`/files`) that its org owns or inherits from an org above
+        it. The command names the image by the reference
+        `cpms-file://{fileId}?protocol={protocol}` (`downloadProtocol`, or the default of
+        the manager for the action); the URL that the charge station gets, with its
+        credential, is made each time the command is sent and is never stored. A signed
+        update takes `signature` and `signingCertificate` from the metadata of the image
+        (its fields `signature` and `signingCertificate`) when the request leaves them out.
+        `progress.fileId` names the image, and `progress.state` follows the
+        `FirmwareStatusNotification`s (`SignedFirmwareStatusNotification`s) of the charge
+        station.
       operationId: updateChargeStationFirmware
       x-permission: cpms.connector.command
       parameters:
@@ -46,10 +58,14 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station: only one of
-            `signature` and `signingCertificate` is given, or the error starts with
+            The request is not valid: it needs exactly one of `location` and `fileId`, and
+            `downloadProtocol` goes with `fileId` only. For an OCPP 1.6 charge station: only
+            one of `signature` and `signingCertificate` is given, or the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make a
-            valid OCPP call.
+            valid OCPP call. With `fileId` the error starts with `file_not_usable` when the
+            file is not an available firmware image that the charge station may use,
+            `files_disabled` when the manager keeps no files, and `protocol_unavailable` for
+            `ftp` or `ftps` while the FTP ingress of the manager is off.
           content:
             application/json:
               schema:
@@ -75,7 +91,22 @@ paths:
         '409':
           description: |
             The OCPP version of the charge station could not be found when the command
-            was queued (error `station_version_unknown`)
+            was queued (error `station_version_unknown`), or `fileId` is given for a charge
+            station that is not an OCPP 1.6 charge station (error
+            `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '503':
+          description: |
+            The file service is not available now (it waits for a secret) and the command
+            needs it; `Retry-After` says when to ask again. Nothing is queued.
+          headers:
+            Retry-After:
+              description: Seconds after which the request can be sent again
+              schema:
+                type: integer
           content:
             application/json:
               schema:
