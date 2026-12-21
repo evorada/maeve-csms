@@ -218,7 +218,7 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 		return purgeEntries(o.s.transactions, limit, func(_ string, t *store.Transaction) bool { return o.is(t.OrgId) }, nil)
 	},
 	"display_messages": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.displayMessages, limit)
+		return purgeNestedEntries(o.s.displayMessages, limit, func(m *store.DisplayMessage) bool { return o.is(m.OrgId) })
 	},
 	"local_auth_list_versions": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.localAuthListVersions, limit)

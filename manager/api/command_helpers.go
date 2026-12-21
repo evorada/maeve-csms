@@ -179,8 +179,8 @@ func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, c
 // newCommand builds the command of enqueueWithPermission without queueing it. When the
 // caller may not queue it the request is answered and nil is returned.
 func (s *Server) newCommand(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
-	orgId, p, ok := s.commandOrg(w, r, csId, permission)
-	if !ok {
+	cmd := s.commandFor(w, r, csId, permission)
+	if cmd == nil {
 		return nil
 	}
 	raw, err := json.Marshal(payload)
@@ -192,12 +192,22 @@ func (s *Server) newCommand(w http.ResponseWriter, r *http.Request, csId, permis
 		renderFilesDisabled(w, r)
 		return nil
 	}
+	cmd.Action, cmd.Payload = action, raw
+	return cmd
+}
 
+// commandFor is a command for the charge station, in the org that owns it, on behalf of
+// the caller, who needs the permission: it records who queues it (actor and jti of the
+// caller) and has no action and no payload yet. When the caller may not queue it the
+// request is answered and nil is returned.
+func (s *Server) commandFor(w http.ResponseWriter, r *http.Request, csId, permission string) *store.Command {
+	orgId, p, ok := s.commandOrg(w, r, csId, permission)
+	if !ok {
+		return nil
+	}
 	cmd := &store.Command{
 		OrgId:      orgId,
 		StationKey: csId,
-		Action:     action,
-		Payload:    raw,
 		Actor:      commandActor(p),
 	}
 	if p.Jti != "" {

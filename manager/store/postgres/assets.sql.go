@@ -762,6 +762,20 @@ func (q *Queries) TransferChargingProfiles(ctx context.Context, arg TransferChar
 	return err
 }
 
+const TransferDisplayMessages = `-- name: TransferDisplayMessages :exec
+UPDATE display_messages SET org_id = $1 WHERE charge_station_id = $2
+`
+
+type TransferDisplayMessagesParams struct {
+	ToOrgID         pgtype.UUID `db:"to_org_id" json:"to_org_id"`
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+}
+
+func (q *Queries) TransferDisplayMessages(ctx context.Context, arg TransferDisplayMessagesParams) error {
+	_, err := q.db.Exec(ctx, TransferDisplayMessages, arg.ToOrgID, arg.ChargeStationID)
+	return err
+}
+
 const TransferLocation = `-- name: TransferLocation :execrows
 UPDATE asset_locations l SET
     org_id = $1::uuid,
@@ -877,7 +891,7 @@ type TransferVariableMonitoringParams struct {
 	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
 }
 
-// The monitors and the events of a charge station go with it to its new org.
+// The monitors, the events and the display messages of a charge station go with it to its new org.
 func (q *Queries) TransferVariableMonitoring(ctx context.Context, arg TransferVariableMonitoringParams) error {
 	_, err := q.db.Exec(ctx, TransferVariableMonitoring, arg.ToOrgID, arg.ChargeStationID)
 	return err

@@ -89,6 +89,7 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	// the org of their charge station, which a transfer moves them to
 	{Table: "variable_monitoring", Owner: TenantDataOwnerOrg},
 	{Table: "charge_station_event", Owner: TenantDataOwnerOrg},
+	{Table: "display_messages", Owner: TenantDataOwnerOrg},
 	{Table: "connector_presence_days", Owner: TenantDataOwnerOrg},
 	{Table: "connector_status_history", Owner: TenantDataOwnerOrg},
 	{Table: "commands", Owner: TenantDataOwnerOrg},
@@ -104,7 +105,6 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	{Table: "transactions", Owner: TenantDataOwnerOrg},
 
 	// what is kept by the key of a charge station, before the charge stations
-	{Table: "display_messages", Owner: TenantDataOwnerStation},
 	{Table: "local_auth_list_versions", Owner: TenantDataOwnerStation},
 	{Table: "local_auth_list_entries", Owner: TenantDataOwnerStation},
 	{Table: "device_report", Owner: TenantDataOwnerStation},

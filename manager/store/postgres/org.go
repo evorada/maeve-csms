@@ -33,6 +33,7 @@ var assignLegacyOrgStatements = []string{
 	`UPDATE ocpi_parties SET org_id = $1 WHERE org_id = $2`,
 	`UPDATE variable_monitoring SET org_id = $1 WHERE org_id = $2`,
 	`UPDATE charge_station_event SET org_id = $1 WHERE org_id = $2`,
+	`UPDATE display_messages SET org_id = $1 WHERE org_id = $2`,
 }
 
 // legacyTokensLogged is the number of tokens that AssignLegacyOrg names in its warning

@@ -444,18 +444,26 @@ type DiagnosticsStatus struct {
 }
 
 type DisplayMessage struct {
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	MessageID       int32              `db:"message_id" json:"message_id"`
-	Priority        string             `db:"priority" json:"priority"`
-	State           pgtype.Text        `db:"state" json:"state"`
-	StartDateTime   pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
-	EndDateTime     pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
-	TransactionID   pgtype.Text        `db:"transaction_id" json:"transaction_id"`
-	Content         string             `db:"content" json:"content"`
-	Language        pgtype.Text        `db:"language" json:"language"`
-	Format          string             `db:"format" json:"format"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	ChargeStationID   string             `db:"charge_station_id" json:"charge_station_id"`
+	MessageID         int32              `db:"message_id" json:"message_id"`
+	Priority          string             `db:"priority" json:"priority"`
+	State             pgtype.Text        `db:"state" json:"state"`
+	StartDateTime     pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime       pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	TransactionID     pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	Content           string             `db:"content" json:"content"`
+	Language          pgtype.Text        `db:"language" json:"language"`
+	Format            string             `db:"format" json:"format"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	SyncStatus        string             `db:"sync_status" json:"sync_status"`
+	SyncError         pgtype.Text        `db:"sync_error" json:"sync_error"`
+	CommandID         pgtype.UUID        `db:"command_id" json:"command_id"`
+	Display           []byte             `db:"display" json:"display"`
+	Source            string             `db:"source" json:"source"`
+	MissingOnStation  bool               `db:"missing_on_station" json:"missing_on_station"`
+	ReportedRequestID pgtype.Int4        `db:"reported_request_id" json:"reported_request_id"`
 }
 
 type File struct {

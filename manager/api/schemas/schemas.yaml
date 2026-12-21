@@ -1643,6 +1643,7 @@ components:
       - ASCII
       - HTML
       - URI
+      - UTF8
       description: 'Message content format:
 
         * `ASCII` - Plain text
@@ -1650,6 +1651,8 @@ components:
         * `HTML` - Rich text formatting
 
         * `URI` - URL to display (image, webpage)
+
+        * `UTF8` - Plain text in UTF-8
 
         '
     MessageContent:
@@ -1672,14 +1675,15 @@ components:
     DisplayMessage:
       type: object
       required:
-      - id
       - priority
       - message
       properties:
         id:
           type: integer
           minimum: 0
-          description: Unique message identifier
+          description: The id of the message on the charge station. 0 or left out, the manager
+            chooses the next free id of the charge station; a message with the id of a stored
+            message replaces it
         priority:
           $ref: '#/components/schemas/MessagePriorityEnum'
         state:
@@ -1698,6 +1702,8 @@ components:
           description: Only show message during this transaction (optional)
         message:
           $ref: '#/components/schemas/MessageContent'
+        display:
+          $ref: '#/components/schemas/DeviceModelComponent'
     SetDisplayMessageRequest:
       type: object
       required:
@@ -1705,6 +1711,118 @@ components:
       properties:
         message:
           $ref: '#/components/schemas/DisplayMessage'
+    SetDisplayMessageResponse:
+      type: object
+      description: A display message that was stored as pending and the SetDisplayMessage command that sends it
+      required:
+      - messageId
+      - commandId
+      properties:
+        messageId:
+          type: integer
+          description: The id of the message on the charge station
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+    DisplayMessageCommandResponse:
+      type: object
+      description: A command on the display messages of a charge station that was queued
+      required:
+      - commandId
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: The command (GET /commands/{commandId})
+    StationDisplayMessage:
+      type: object
+      description: A display message of a charge station, with what the charge station did with it
+      required:
+      - id
+      - priority
+      - message
+      - syncStatus
+      - source
+      - missingOnStation
+      properties:
+        id:
+          type: integer
+          description: The id of the message on the charge station
+        priority:
+          $ref: '#/components/schemas/MessagePriorityEnum'
+        state:
+          $ref: '#/components/schemas/MessageStateEnum'
+        startDateTime:
+          type: string
+          format: date-time
+        endDateTime:
+          type: string
+          format: date-time
+        transactionId:
+          type: string
+        message:
+          $ref: '#/components/schemas/MessageContent'
+        display:
+          $ref: '#/components/schemas/DeviceModelComponent'
+        syncStatus:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+          - clearing
+          - reported
+          description: '* `pending` - the charge station has not answered the SetDisplayMessage
+            (`commandId`) yet
+
+            * `accepted` - the charge station accepted the message
+
+            * `rejected` - the charge station did not accept it: `syncError` has its answer
+
+            * `clearing` - the charge station has not answered the ClearDisplayMessage
+            (`commandId`) yet
+
+            * `reported` - a message that the charge station reported and the manager did
+            not set (`source` `station`)
+
+            '
+        syncError:
+          type: string
+          description: The answer of the charge station to a message that it rejected
+            (`NotSupportedPriority`, `NotSupportedState`, `NotSupportedMessageFormat`,
+            `UnknownTransaction`, `Rejected`)
+        source:
+          type: string
+          enum:
+          - csms
+          - station
+          description: '`csms` for a message set through the manager, `station` for one
+            that only a report of the charge station named'
+        missingOnStation:
+          type: boolean
+          description: The last report of every message of the charge station (a refresh
+            without a filter) did not name this message of the manager
+        commandId:
+          type: string
+          format: uuid
+          description: The last command that set or clears the message
+    DisplayMessagesResponse:
+      type: object
+      required:
+      - messages
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/StationDisplayMessage'
+        commandId:
+          type: string
+          format: uuid
+          description: The GetDisplayMessages command of a refresh (GET /commands/{commandId})
+        requestId:
+          type: integer
+          description: The request id of the GetDisplayMessages of a refresh
     ResetRequest:
       type: object
       required:

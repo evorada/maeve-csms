@@ -556,7 +556,8 @@ var seededTenantDatasets = []store.TenantDataset{
 	"tenant", "tenant_hostnames", "locations", "evses", "connectors", "stations", "station_settings", "token_groups", "tokens",
 	"tariffs", "tariff_versions", "transactions", "cdrs", "reservations", "charging_profiles", "local_auth_list",
 	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
-	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "trust_anchors",
+	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "display_messages",
+	"trust_anchors",
 	"files", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
@@ -679,6 +680,9 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		EventId: ptr(n), Trigger: ptr("Alerting"), NotificationType: ptr("CustomMonitor"), ActualValue: ptr("23000" + mark),
 		Severity: ptr(2), EvseId: ptr(1), VariableMonitoringId: ptr(n), ComponentId: ptr("EVSE"), VariableId: ptr("Power" + mark),
 	}))
+	shown := displayMessage(f.station, n, "Welcome "+mark)
+	shown.Display, shown.SyncStatus, shown.CommandId = json.RawMessage(`{"name":"Display"}`), store.DisplayMessagePending, ptr(displayCommand)
+	require.NoError(t, s.SetDisplayMessage(ctx, shown))
 
 	_, anchor := pki.newIntermediate(t, orgId, 1)
 	anchor.KeyRef = ptr("vault-transit://transit/" + f.secret("KEY-REF") + "?version=1")

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
+	"github.com/thoughtworks/maeve-csms/manager/displaymessages"
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/events/eventstest"
 	handlers201 "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
@@ -556,6 +557,90 @@ func TestMonitoringIsFollowedThroughTheRouterOfOcpp201(t *testing.T) {
 			require.Equal(t, 1, total)
 			assert.Equal(t, ptr(1), events[0].Severity, "the severity of monitor 8")
 			assert.Equal(t, org, events[0].OrgId)
+		})
+	}
+	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")
+}
+
+// A display message sent with displaymessages.Send is pending until the charge station
+// accepts its SetDisplayMessage; the answer to a GetDisplayMessages without a filter lands
+// on the command, which is complete after the last part, and reconciles the stored
+// messages: those of the charge station that it did not name go. A charge station whose
+// tenant is suspended is followed like any other.
+func TestDisplayMessagesAreFollowedThroughTheRouterOfOcpp201(t *testing.T) {
+	answers := map[bool][]string{}
+	for name, suspended := range map[string]bool{"active tenant": false, "suspended tenant": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			resolver := &tenancy.Resolver{Stations: f.store}
+			org := store.LegacyOrgId
+			if suspended {
+				require.NoError(t, f.store.PutTenant(ctx, &store.Tenant{OrgId: testOrgId, Path: store.OrgPathLabel(testOrgId),
+					Slug: "tenant-a", OrgKey: "k7f2", Hostnames: []string{"a.example"}}))
+				found, err := f.store.SetTenantStatus(ctx, testOrgId, store.TenantStatusSuspended)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NoError(t, f.store.SetChargeStationAuth(ctx, testStation201, &store.ChargeStationAuth{OrgId: testOrgId}))
+				resolver = &tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: f.store, Stations: f.store}
+				f.service.Registry = f.store
+				org = testOrgId
+			}
+			router := f.router201(resolver)
+			message := func(id int) *store.DisplayMessage {
+				t.Helper()
+				m, err := f.store.GetDisplayMessage(ctx, testStation201, id)
+				require.NoError(t, err)
+				return m
+			}
+			require.NoError(t, f.store.SetDisplayMessage(ctx, &store.DisplayMessage{ChargeStationId: testStation201, Id: 50,
+				Priority: store.MessagePriorityNormalCycle, Message: store.MessageContent{Format: store.MessageFormatUTF8, Content: "Old"},
+				SyncStatus: store.DisplayMessageReported, Source: store.DisplayMessageSourceStation}))
+
+			set, err := displaymessages.Send(ctx, f.store, f.service, &store.Command{OrgId: testOrgId, StationKey: testStation201,
+				Actor: ptr("user:alice")}, &store.DisplayMessage{Priority: store.MessagePriorityInFront,
+				Message: store.MessageContent{Format: store.MessageFormatUTF8, Content: "Welcome"}})
+			require.NoError(t, err)
+			assert.Equal(t, store.DisplayMessagePending, message(51).SyncStatus, "the next id after the stored ones")
+			router.Handle(ctx, testStation201, result(f.waitStatus(set.Id, store.CommandStatusSent), `{"status":"Accepted"}`))
+			f.waitStatus(set.Id, store.CommandStatusAccepted)
+			accepted := message(51)
+			assert.Equal(t, store.DisplayMessageAccepted, accepted.SyncStatus)
+			assert.Equal(t, &set.Id, accepted.CommandId)
+			assert.Equal(t, org, accepted.OrgId)
+
+			get := f.enqueueFor(testStation201, "GetDisplayMessages", `{"requestId":0}`)
+			require.NotNil(t, get.RequestId, "the manager gave the request a request id")
+			requestId := *get.RequestId
+			router.Handle(ctx, testStation201, result(f.waitStatus(get.Id, store.CommandStatusSent), `{"status":"Accepted"}`))
+			f.waitStatus(get.Id, store.CommandStatusAccepted)
+
+			info := func(id int, content string) string {
+				return fmt.Sprintf(`{"id":%d,"priority":"NormalCycle","message":{"format":"UTF8","content":%q}}`, id, content)
+			}
+			for n, payload := range []string{
+				fmt.Sprintf(`{"requestId":%d,"tbc":true,"messageInfo":[%s,%s]}`, requestId, info(51, "Welcome"), info(60, "Theirs")),
+				fmt.Sprintf(`{"requestId":%d,"messageInfo":[%s]}`, requestId, info(61, "Also theirs")),
+			} {
+				answers[suspended] = append(answers[suspended],
+					string(call201(t, f, router, "NotifyDisplayMessages", fmt.Sprintf("notify-%d", n), payload)))
+				if n == 0 {
+					assert.Equal(t, commands.ProgressReceiving, f.progress(get.Id).State)
+				}
+			}
+
+			progress := f.progress(get.Id)
+			assert.Equal(t, commands.ProgressComplete, progress.State)
+			require.Len(t, progress.Notifications, 2)
+			assert.Equal(t, "NotifyDisplayMessages", progress.Notifications[1].Action)
+			assert.False(t, message(51).MissingOnStation)
+			assert.Nil(t, message(50), "a message of the station that the report did not name is gone")
+			for _, id := range []int{60, 61} {
+				m := message(id)
+				require.NotNil(t, m, id)
+				assert.Equal(t, store.DisplayMessageSourceStation, m.Source)
+				assert.Equal(t, org, m.OrgId)
+			}
 		})
 	}
 	assert.Equal(t, answers[false], answers[true], "the station of a suspended tenant gets the same answers")

@@ -1644,43 +1644,63 @@ func (s *Store) DeleteChargeStationChangeAvailability(_ context.Context, chargeS
 func (s *Store) SetDisplayMessage(_ context.Context, message *store.DisplayMessage) error {
 	s.Lock()
 	defer s.Unlock()
-
-	if s.displayMessages[message.ChargeStationId] == nil {
-		s.displayMessages[message.ChargeStationId] = make(map[int]*store.DisplayMessage)
+	m := message.Normalized()
+	now := s.clock.Now()
+	m.CreatedAt = now
+	if old := s.displayMessages[m.ChargeStationId][m.Id]; old != nil {
+		m.CreatedAt = old.CreatedAt
 	}
-
-	s.displayMessages[message.ChargeStationId][message.Id] = message
+	m.UpdatedAt = now
+	s.putDisplayMessage(&m)
 	return nil
+}
+
+// putDisplayMessage stores a copy of the message with the org of its charge station. The
+// caller holds the lock.
+func (s *Store) putDisplayMessage(m *store.DisplayMessage) {
+	if s.displayMessages[m.ChargeStationId] == nil {
+		s.displayMessages[m.ChargeStationId] = make(map[int]*store.DisplayMessage)
+	}
+	stored := copyDisplayMessage(m)
+	stored.OrgId = s.orgIdForStation(m.ChargeStationId)
+	s.displayMessages[m.ChargeStationId][m.Id] = stored
+}
+
+// copyDisplayMessage returns a copy of the message that shares nothing with it.
+func copyDisplayMessage(m *store.DisplayMessage) *store.DisplayMessage {
+	c := *m
+	c.State = clonePtr(m.State)
+	c.StartDateTime = clonePtr(m.StartDateTime)
+	c.EndDateTime = clonePtr(m.EndDateTime)
+	c.TransactionId = clonePtr(m.TransactionId)
+	c.Message.Language = clonePtr(m.Message.Language)
+	c.Display = slices.Clone(m.Display)
+	c.SyncError = clonePtr(m.SyncError)
+	c.CommandId = clonePtr(m.CommandId)
+	c.ReportedRequestId = clonePtr(m.ReportedRequestId)
+	return &c
 }
 
 func (s *Store) GetDisplayMessage(_ context.Context, chargeStationId string, messageId int) (*store.DisplayMessage, error) {
 	s.Lock()
 	defer s.Unlock()
-
-	csMessages, ok := s.displayMessages[chargeStationId]
-	if !ok {
+	message := s.displayMessages[chargeStationId][messageId]
+	if message == nil {
 		return nil, nil
 	}
-
-	message, ok := csMessages[messageId]
-	if !ok {
-		return nil, nil
-	}
-
-	return message, nil
+	return copyDisplayMessage(message), nil
 }
 
 func (s *Store) ListDisplayMessages(_ context.Context, chargeStationId string, state *store.MessageState, priority *store.MessagePriority) ([]*store.DisplayMessage, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	csMessages, ok := s.displayMessages[chargeStationId]
-	if !ok {
-		return []*store.DisplayMessage{}, nil
-	}
-
+	csMessages := s.displayMessages[chargeStationId]
+	ids := maps.Keys(csMessages)
+	sort.Ints(ids)
 	result := make([]*store.DisplayMessage, 0)
-	for _, msg := range csMessages {
+	for _, id := range ids {
+		msg := csMessages[id]
 		// Apply filters if provided
 		if state != nil && (msg.State == nil || *msg.State != *state) {
 			continue
@@ -1688,13 +1708,8 @@ func (s *Store) ListDisplayMessages(_ context.Context, chargeStationId string, s
 		if priority != nil && msg.Priority != *priority {
 			continue
 		}
-		result = append(result, msg)
+		result = append(result, copyDisplayMessage(msg))
 	}
-
-	if result == nil {
-		result = make([]*store.DisplayMessage, 0)
-	}
-
 	return result, nil
 }
 
@@ -1723,6 +1738,65 @@ func (s *Store) DeleteAllDisplayMessages(_ context.Context, chargeStationId stri
 
 	delete(s.displayMessages, chargeStationId)
 	return nil
+}
+
+func (s *Store) NextDisplayMessageId(_ context.Context, stationKey string) (int, error) {
+	s.Lock()
+	defer s.Unlock()
+	next := 1
+	for id := range s.displayMessages[stationKey] {
+		next = max(next, id+1)
+	}
+	return next, nil
+}
+
+func (s *Store) UpsertStationReportedDisplayMessages(_ context.Context, stationKey string, requestId int, reported []*store.DisplayMessage) error {
+	s.Lock()
+	defer s.Unlock()
+	s.upsertStationReportedDisplayMessages(stationKey, requestId, reported)
+	return nil
+}
+
+func (s *Store) ReplaceStationReportedDisplayMessages(_ context.Context, stationKey string, reported []*store.DisplayMessage, requestId int) error {
+	s.Lock()
+	defer s.Unlock()
+	s.upsertStationReportedDisplayMessages(stationKey, requestId, reported)
+	for id, m := range s.displayMessages[stationKey] {
+		if m.ReportedRequestId != nil && *m.ReportedRequestId == requestId {
+			continue
+		}
+		if m.Source == store.DisplayMessageSourceStation {
+			delete(s.displayMessages[stationKey], id)
+			continue
+		}
+		m.MissingOnStation = true
+	}
+	return nil
+}
+
+// upsertStationReportedDisplayMessages is UpsertStationReportedDisplayMessages. The caller
+// holds the lock.
+func (s *Store) upsertStationReportedDisplayMessages(stationKey string, requestId int, reported []*store.DisplayMessage) {
+	now := s.clock.Now()
+	for _, r := range reported {
+		old := s.displayMessages[stationKey][r.Id]
+		if old != nil && old.Source != store.DisplayMessageSourceStation {
+			old.MissingOnStation = false
+			old.ReportedRequestId = &requestId
+			continue
+		}
+		m := *r
+		m.ChargeStationId = stationKey
+		m.SyncStatus, m.SyncError, m.CommandId = store.DisplayMessageReported, nil, nil
+		m.Source = store.DisplayMessageSourceStation
+		m.MissingOnStation = false
+		m.ReportedRequestId = &requestId
+		m.CreatedAt, m.UpdatedAt = now, now
+		if old != nil {
+			m.CreatedAt = old.CreatedAt
+		}
+		s.putDisplayMessage(&m)
+	}
 }
 
 func (s *Store) SetResetRequest(_ context.Context, chargeStationId string, request *store.ResetRequest) error {

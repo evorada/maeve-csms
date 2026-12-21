@@ -18,6 +18,7 @@ import (
 var reportNotifications = map[string][]string{
 	"NotifyCustomerInformation": {"CustomerInformation"},
 	"ReportChargingProfiles":    {"GetChargingProfiles"},
+	"NotifyDisplayMessages":     {"GetDisplayMessages"},
 	// summaries of the parts: the device model has the variables, the stored monitors
 	// the monitors
 	"NotifyReport":           {"GetBaseReport", "GetReport"},
@@ -25,9 +26,10 @@ var reportNotifications = map[string][]string{
 }
 
 // OnReportNotification records a part of an OCPP 2.0.1 report of a station
-// (ReportChargingProfiles, NotifyCustomerInformation, a summary of a NotifyReport or of a
-// NotifyMonitoringReport, as payload) on the command that asked for it: the
-// GetChargingProfiles, CustomerInformation, GetBaseReport, GetReport or GetMonitoringReport
+// (ReportChargingProfiles, NotifyCustomerInformation, NotifyDisplayMessages, a summary of a
+// NotifyReport or of a NotifyMonitoringReport, as payload) on the command that asked for
+// it: the GetChargingProfiles, CustomerInformation, GetDisplayMessages, GetBaseReport,
+// GetReport or GetMonitoringReport
 // of the station with the requestId of the part
 // (FindCommandByRequestId; the newest when two actions have it), when the station
 // accepted it. The part

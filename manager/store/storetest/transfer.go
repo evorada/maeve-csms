@@ -63,7 +63,17 @@ func newTransferFixture(t *testing.T, s store.Engine) *transferFixture {
 		MonitorId: ptr(1), ComponentName: "EVSE", VariableName: "Power", MonitorType: store.MonitoringTypeUpperThreshold, Value: 22000,
 	}}))
 	require.NoError(t, s.AddChargeStationEvent(ctx, assetStationA, &store.ChargeStationEvent{Timestamp: time.Now(), EventType: "Alerting"}))
+	require.NoError(t, s.SetDisplayMessage(ctx, displayMessage(assetStationA, 1, "Welcome")))
 	return f
+}
+
+// displayMessageOrg returns the org of the display message of the fixture.
+func displayMessageOrg(t *testing.T, s store.Engine, stationKey string) string {
+	t.Helper()
+	m, err := s.GetDisplayMessage(context.Background(), stationKey, 1)
+	require.NoError(t, err)
+	require.NotNil(t, m)
+	return m.OrgId
 }
 
 // monitoringOrgs returns the org of the monitor and the org of the event of the fixture.
@@ -99,6 +109,7 @@ func (f *transferFixture) assertNotTransferred(t *testing.T, s store.Engine) {
 	monitorOrg, eventOrg := monitoringOrgs(t, s, assetStationA)
 	assert.Equal(t, orgA, monitorOrg)
 	assert.Equal(t, orgA, eventOrg)
+	assert.Equal(t, orgA, displayMessageOrg(t, s, assetStationA))
 }
 
 // testStationTransfer is the contract of AssetStore.TransferChargeStation.
@@ -148,6 +159,7 @@ func testStationTransfer(t *testing.T, newStore func(t *testing.T) store.Engine)
 		monitorOrg, eventOrg := monitoringOrgs(t, s, assetStationA)
 		assert.Equal(t, orgB, monitorOrg, "the monitors go with the station")
 		assert.Equal(t, orgB, eventOrg, "the events go with the station")
+		assert.Equal(t, orgB, displayMessageOrg(t, s, assetStationA), "the display messages go with the station")
 
 		// the station connects as before: same key, same credentials, new org
 		auth, err := s.LookupChargeStationAuth(ctx, assetStationA)

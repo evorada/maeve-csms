@@ -28,8 +28,8 @@ type CommandTracker interface {
 	// LogStatusNotification), with its payload: the request id in it names the command.
 	OnTransferNotification(ctx context.Context, stationKey, notification string, payload json.RawMessage)
 	// OnReportNotification is told about a part of a report of a station
-	// (ReportChargingProfiles, NotifyCustomerInformation), with its payload: the request
-	// id in it names the command.
+	// (ReportChargingProfiles, NotifyCustomerInformation, NotifyDisplayMessages, ...), with
+	// its payload: the request id in it names the command.
 	OnReportNotification(ctx context.Context, stationKey, notification string, payload json.RawMessage)
 }
 

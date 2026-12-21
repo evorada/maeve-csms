@@ -36,7 +36,7 @@ import (
 // transactions to their stations. commandTracker (may be nil) follows the remote starts
 // and stops of the transactions, the transfers of files that the stations report on
 // (firmware updates and publications, log uploads) and the reports that they send in
-// parts (charging profiles, customer information). dataTransferCallRoutes and dataTransferResultRoutes
+// parts (charging profiles, customer information, display messages, ...). dataTransferCallRoutes and dataTransferResultRoutes
 // (may be nil) are the routes of the DataTransfer messages and results by vendor id and
 // message id: a station's DataTransfer of a vendor without a route is answered
 // UnknownVendorId, the result of one is left alone.
@@ -262,6 +262,16 @@ func NewRouter(emitter transport.Emitter,
 					CommandTracker: commandTracker,
 				},
 			},
+			"NotifyDisplayMessages": {
+				NewRequest:     func() ocpp.Request { return new(ocpp201.NotifyDisplayMessagesRequestJson) },
+				RequestSchema:  "ocpp201/NotifyDisplayMessagesRequest.json",
+				ResponseSchema: "ocpp201/NotifyDisplayMessagesResponse.json",
+				Handler: NotifyDisplayMessagesHandler{
+					Store:          engine,
+					Commands:       engine,
+					CommandTracker: commandTracker,
+				},
+			},
 			"NotifyMonitoringReport": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.NotifyMonitoringReportRequestJson) },
 				RequestSchema:  "ocpp201/NotifyMonitoringReportRequest.json",
@@ -363,7 +373,8 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.ClearDisplayMessageResponseJson) },
 				RequestSchema:  "ocpp201/ClearDisplayMessageRequest.json",
 				ResponseSchema: "ocpp201/ClearDisplayMessageResponse.json",
-				Handler:        ClearDisplayMessageResultHandler{},
+				Handler:        ClearDisplayMessageResultHandler{Store: engine},
+				ErrorHandler:   ClearDisplayMessageResultHandler{Store: engine},
 			},
 			"ClearVariableMonitoring": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.ClearVariableMonitoringRequestJson) },
@@ -422,7 +433,7 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.GetDisplayMessagesResponseJson) },
 				RequestSchema:  "ocpp201/GetDisplayMessagesRequest.json",
 				ResponseSchema: "ocpp201/GetDisplayMessagesResponse.json",
-				Handler:        GetDisplayMessagesResultHandler{},
+				Handler:        GetDisplayMessagesResultHandler{Store: engine},
 			},
 			"GetLog": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.GetLogRequestJson) },
@@ -544,7 +555,7 @@ func NewRouter(emitter transport.Emitter,
 				NewResponse:    func() ocpp.Response { return new(ocpp201.SetDisplayMessageResponseJson) },
 				RequestSchema:  "ocpp201/SetDisplayMessageRequest.json",
 				ResponseSchema: "ocpp201/SetDisplayMessageResponse.json",
-				Handler:        SetDisplayMessageResultHandler{},
+				Handler:        SetDisplayMessageResultHandler{Store: engine},
 			},
 			"SetMonitoringBase": {
 				NewRequest:     func() ocpp.Request { return new(ocpp201.SetMonitoringBaseRequestJson) },

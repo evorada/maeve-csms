@@ -189,6 +189,13 @@ func TestRoutingCalls(t *testing.T) {
 				},
 			},
 		},
+		"NotifyDisplayMessages": &types.NotifyDisplayMessagesRequestJson{
+			RequestId: 36,
+			MessageInfo: []types.MessageInfoType{
+				{Id: 1, Priority: types.MessagePriorityEnumTypeNormalCycle,
+					Message: types.MessageContentType{Format: types.MessageFormatEnumTypeUTF8, Content: "Welcome"}},
+			},
+		},
 		"NotifyCustomerInformation": &types.NotifyCustomerInformationRequestJson{
 			RequestId:   35,
 			SeqNo:       0,
@@ -363,6 +370,16 @@ func TestRoutedCallsOfAStationOfASuspendedTenantArePersisted(t *testing.T) {
 	require.Equal(t, 1, total)
 	assert.Equal(t, org, events[0].OrgId)
 	assert.Equal(t, makePtr(2), events[0].Severity)
+
+	call("NotifyDisplayMessages", &types.NotifyDisplayMessagesRequestJson{RequestId: 5, MessageInfo: []types.MessageInfoType{{
+		Id: 8, Priority: types.MessagePriorityEnumTypeInFront,
+		Message: types.MessageContentType{Format: types.MessageFormatEnumTypeUTF8, Content: "Out of order"},
+	}}})
+	message, err := engine.GetDisplayMessage(ctx, station, 8)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	assert.Equal(t, org, message.OrgId)
+	assert.Equal(t, store.DisplayMessageSourceStation, message.Source)
 }
 
 func TestRoutingCallResults(t *testing.T) {

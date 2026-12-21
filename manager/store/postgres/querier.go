@@ -69,6 +69,8 @@ type Querier interface {
 	// transaction, the credit CDR of a CDR) inserts nothing and returns no row, instead of
 	// raising a unique violation that would abort an enclosing database transaction.
 	CreateCdr(ctx context.Context, arg CreateCdrParams) (Cdr, error)
+	// The org of a row is the org of its charge station when the row is written, or the
+	// legacy org when the charge station is not registered.
 	CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOrUpdateDisplayMessageParams) error
 	// A station that was registered at the same moment is left as it is (no row).
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
@@ -148,6 +150,7 @@ type Querier interface {
 	// The tokens of the group leave it (ON DELETE SET NULL).
 	DeleteTokenGroup(ctx context.Context, id pgtype.UUID) error
 	DeleteUnlockConnectorRequest(ctx context.Context, chargeStationID string) error
+	DeleteUnreportedStationDisplayMessages(ctx context.Context, arg DeleteUnreportedStationDisplayMessagesParams) error
 	// Only a CA certificate that the org uploaded is deleted: an intermediate stays.
 	DeleteUploadedTrustAnchor(ctx context.Context, arg DeleteUploadedTrustAnchorParams) (int64, error)
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
@@ -477,14 +480,18 @@ type Querier interface {
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
 	MarkCommandSent(ctx context.Context, arg MarkCommandSentParams) (Command, error)
+	// A message of the CSMS that a report of the charge station names keeps what the CSMS set.
+	MarkCsmsDisplayMessageReported(ctx context.Context, arg MarkCsmsDisplayMessageReportedParams) error
 	// A credential is taken out of use in one statement that only finds it when it still has
 	// its hash, was not used and has not expired at used_at: of two callers the second one
 	// waits for the first and updates nothing.
 	MarkFileCredentialUsed(ctx context.Context, arg MarkFileCredentialUsedParams) (int64, error)
 	MarkOutboxEventPublished(ctx context.Context, arg MarkOutboxEventPublishedParams) error
+	MarkUnreportedCsmsDisplayMessagesMissing(ctx context.Context, arg MarkUnreportedCsmsDisplayMessagesMissingParams) error
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
 	MoveStationEvses(ctx context.Context, arg MoveStationEvsesParams) error
+	NextDisplayMessageId(ctx context.Context, chargeStationID string) (int32, error)
 	// The ids of a batch, taken from the sequence of the table before the batch is copied, so
 	// that the store can give each entry its id (COPY returns none).
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
@@ -616,6 +623,7 @@ type Querier interface {
 	TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error)
 	TransferChargeStationEvents(ctx context.Context, arg TransferChargeStationEventsParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
+	TransferDisplayMessages(ctx context.Context, arg TransferDisplayMessagesParams) error
 	// A location only moves to another org when no other station and no EVSE of another
 	// station is at it: no row is changed otherwise. It loses its default tariff, which
 	// belongs to the old org.
@@ -625,7 +633,7 @@ type Querier interface {
 	TransferStationConnectors(ctx context.Context, arg TransferStationConnectorsParams) (int64, error)
 	TransferStationEvses(ctx context.Context, arg TransferStationEvsesParams) (int64, error)
 	TransferStationRow(ctx context.Context, arg TransferStationRowParams) error
-	// The monitors and the events of a charge station go with it to its new org.
+	// The monitors, the events and the display messages of a charge station go with it to its new org.
 	TransferVariableMonitoring(ctx context.Context, arg TransferVariableMonitoringParams) error
 	TransitionCommand(ctx context.Context, arg TransitionCommandParams) (Command, error)
 	// The key of the lock is a constant of the store (outboxRelayLockKey): a transaction
@@ -680,6 +688,9 @@ type Querier interface {
 	UpsertLogStatus(ctx context.Context, arg UpsertLogStatusParams) error
 	UpsertPublishFirmwareStatus(ctx context.Context, arg UpsertPublishFirmwareStatusParams) error
 	UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error)
+	// Any other message that a report names is stored as the charge station has it; a
+	// message of the CSMS is left alone.
+	UpsertStationDisplayMessage(ctx context.Context, arg UpsertStationDisplayMessageParams) error
 	UpsertToken(ctx context.Context, arg UpsertTokenParams) (Token, error)
 }
 

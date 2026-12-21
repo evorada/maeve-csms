@@ -783,9 +783,12 @@ func buildTenantDatasets() []TenantDatasetSpec {
 			OrderBy: []string{"charge_station_id", "id_tag"}},
 		{Name: "local_auth_list_versions", Table: "local_auth_list_versions", Owner: TenantDataOwnerStation,
 			Columns: plain("charge_station_id", "version", "updated_at"), OrderBy: []string{"charge_station_id"}},
-		{Name: "display_messages", Table: "display_messages", Owner: TenantDataOwnerStation,
-			Columns: plain("charge_station_id", "message_id", "priority", "state", "start_date_time", "end_date_time",
-				"transaction_id", "content", "language", "format", "created_at", "updated_at"),
+		// the display messages belong to the org of their charge station: a transfer of
+		// the charge station moves them
+		{Name: "display_messages", Table: "display_messages", Owner: TenantDataOwnerOrg,
+			Columns: plain("org_id", "charge_station_id", "message_id", "priority", "state", "start_date_time", "end_date_time",
+				"transaction_id", "content", "language", "format", "display", "sync_status", "sync_error", "command_id",
+				"source", "missing_on_station", "reported_request_id", "created_at", "updated_at"),
 			OrderBy: []string{"charge_station_id", "message_id"}},
 		{Name: "session_rules", Table: "session_rules", Owner: TenantDataOwnerOrg, Columns: sessionRules, OrderBy: []string{"id"}},
 		{Name: "session_rule_events", Table: "session_rule_events", Owner: TenantDataOwnerOrg,

@@ -154,7 +154,6 @@ var (
 		`INSERT INTO connector_status (charge_station_id, connector_id, status) VALUES ($1, 1, 'Available')`,
 		`INSERT INTO diagnostics_request (charge_station_id, location) VALUES ($1, 'ftp://diagnostics.example.com')`,
 		`INSERT INTO diagnostics_status (charge_station_id) VALUES ($1)`,
-		`INSERT INTO display_messages (charge_station_id, message_id, priority, content, format) VALUES ($1, 1, 'NormalCycle', 'Hello', 'ASCII')`,
 		`INSERT INTO firmware_update_request (charge_station_id, location) VALUES ($1, 'ftp://firmware.example.com')`,
 		`INSERT INTO firmware_update_status (charge_station_id) VALUES ($1)`,
 		`INSERT INTO log_request (charge_station_id, log_type, request_id, remote_location) VALUES ($1, 'DiagnosticsLog', 1, 'ftp://log.example.com')`,
@@ -174,6 +173,8 @@ var (
 		`INSERT INTO charge_station_runtime (charge_station_id, ocpp_version) VALUES ($1, '1.6')`,
 		`INSERT INTO charge_station_triggers (charge_station_id, message_type, trigger_status, send_after) VALUES ($1, 'Heartbeat', 'Pending', NOW())`,
 		`INSERT INTO device_report (charge_station_id, request_id, generated_at) VALUES ($1, 1, NOW())`,
+		`INSERT INTO display_messages (org_id, charge_station_id, message_id, priority, content, format)
+			SELECT cs.org_id, cs.charge_station_id, 900, 'NormalCycle', 'Hello', 'ASCII' FROM charge_stations cs WHERE cs.charge_station_id = $1`,
 		`INSERT INTO variable_monitoring (org_id, charge_station_id, component_name, variable_name, monitor_type, value)
 			SELECT cs.org_id, cs.charge_station_id, 'EVSE', 'Power', 'UpperThreshold', 1.5 FROM charge_stations cs WHERE cs.charge_station_id = $1`,
 	}

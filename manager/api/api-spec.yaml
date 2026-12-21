@@ -356,6 +356,14 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessage'
     SetDisplayMessageRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/SetDisplayMessageRequest'
+    SetDisplayMessageResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/SetDisplayMessageResponse'
+    DisplayMessageCommandResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessageCommandResponse'
+    StationDisplayMessage:
+      $ref: 'schemas/schemas.yaml#/components/schemas/StationDisplayMessage'
+    DisplayMessagesResponse:
+      $ref: 'schemas/schemas.yaml#/components/schemas/DisplayMessagesResponse'
     ResetRequest:
       $ref: 'schemas/schemas.yaml#/components/schemas/ResetRequest'
     UnlockConnectorRequest:

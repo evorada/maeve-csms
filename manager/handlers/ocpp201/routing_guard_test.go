@@ -203,3 +203,29 @@ func TestSetVariableMonitoringResultsAreRoutedToThePendingMonitorsOfTheCommand(t
 	assert.Equal(t, makePtr(12), monitors[1].MonitorId)
 	assert.Equal(t, store.VariableMonitoringAccepted, monitors[1].Status)
 }
+
+// The results of the display message commands are routed to their handlers with the
+// store: a SetDisplayMessage settles the pending message of its command, a
+// ClearDisplayMessage removes the message.
+func TestDisplayMessageResultsAreRoutedToTheStore(t *testing.T) {
+	const commandId = "0193b2c4-0000-7000-8000-00000000c001" // the id of the call of routeResult
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	router := newResultRouter(t, engine)
+	storeDisplayMessage(t, engine, "cs001", 7, "Welcome", store.DisplayMessagePending, store.DisplayMessageSourceCsms, makePtr(commandId))
+	storeDisplayMessage(t, engine, "cs001", 8, "Bye", store.DisplayMessageClearing, store.DisplayMessageSourceCsms, makePtr("0193b2c4-0000-7000-8000-00000000c0ff"))
+
+	routeResult(t, router, "SetDisplayMessage", &types.SetDisplayMessageRequestJson{Message: messageInfo(7, "Welcome")},
+		&types.SetDisplayMessageResponseJson{Status: types.DisplayMessageStatusEnumTypeNotSupportedState})
+	routeResult(t, router, "ClearDisplayMessage", &types.ClearDisplayMessageRequestJson{Id: 8},
+		&types.ClearDisplayMessageResponseJson{Status: types.ClearMessageStatusEnumTypeAccepted})
+
+	set, err := engine.GetDisplayMessage(ctx, "cs001", 7)
+	require.NoError(t, err)
+	assert.Equal(t, store.DisplayMessageRejected, set.SyncStatus)
+	assert.Equal(t, makePtr("NotSupportedState"), set.SyncError)
+	cleared, err := engine.GetDisplayMessage(ctx, "cs001", 8)
+	require.NoError(t, err)
+	assert.Nil(t, cleared)
+	assert.NotNil(t, router.CallResultRoutes["ClearDisplayMessage"].ErrorHandler, "a refused clearing restores the message")
+}

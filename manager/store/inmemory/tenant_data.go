@@ -619,15 +619,19 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"display_messages": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, messages := range o.s.displayMessages {
-			if !o.station(id) {
-				continue
-			}
-			for _, m := range messages {
-				add(tenantDataRow{"charge_station_id": id, "message_id": m.Id, "priority": m.Priority, "state": m.State,
-					"start_date_time": m.StartDateTime, "end_date_time": m.EndDateTime, "transaction_id": m.TransactionId,
-					"content": m.Message.Content, "language": m.Message.Language, "format": m.Message.Format,
-					"created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.displayMessages)) {
+			messages := o.s.displayMessages[id]
+			for _, key := range slices.Sorted(maps.Keys(messages)) {
+				m := messages[key]
+				if !o.is(m.OrgId) {
+					continue
+				}
+				add(tenantDataRow{"org_id": m.OrgId, "charge_station_id": id, "message_id": m.Id, "priority": m.Priority,
+					"state": m.State, "start_date_time": m.StartDateTime, "end_date_time": m.EndDateTime,
+					"transaction_id": m.TransactionId, "content": m.Message.Content, "language": m.Message.Language,
+					"format": m.Message.Format, "display": m.Display, "sync_status": m.SyncStatus, "sync_error": m.SyncError,
+					"command_id": m.CommandId, "source": m.Source, "missing_on_station": m.MissingOnStation,
+					"reported_request_id": m.ReportedRequestId, "created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
 			}
 		}
 	},
