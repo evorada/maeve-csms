@@ -112,6 +112,7 @@ the gateway and send appropriate responses.`,
 			SessionRules: settings.SessionRules,
 			Files:        settings.Files,
 			TariffSync:   settings.TariffDisplay,
+			Connections:  settings.OcpiConnections,
 
 			SessionLimitStackLevel: settings.SessionLimitStackLevel,
 		}
@@ -237,6 +238,7 @@ the gateway and send appropriate responses.`,
 				Tenants:     settings.Storage,
 				Parties:     settings.Storage,
 				Connections: settings.Storage,
+				Credentials: settings.OcpiConnections,
 				Clock:       clock.RealClock{},
 				Config:      settings.OcpiCpo,
 			})))

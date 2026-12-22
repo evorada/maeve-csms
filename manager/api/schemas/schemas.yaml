@@ -5998,3 +5998,341 @@ components:
           type: string
           nullable: true
           description: The cursor of the next page; null after the last page
+    OcpiPartyStatus:
+      type: string
+      description: Whether the party is served (`active`), not yet (`draft`) or no longer (`retired`)
+      enum:
+      - active
+      - draft
+      - retired
+      x-enum-varnames:
+      - OcpiPartyStatusActive
+      - OcpiPartyStatusDraft
+      - OcpiPartyStatusRetired
+    OcpiParty:
+      type: object
+      description: A CPO party of an org, as the manager serves it over OCPI 2.2.1
+      required:
+      - id
+      - org_id
+      - country_code
+      - party_id
+      - internal
+      - status
+      - name
+      - base_url
+      - versions_url
+      properties:
+        id:
+          type: string
+          description: The id of the party in the tenant document
+        org_id:
+          type: string
+          format: uuid
+          x-go-type: string
+        country_code:
+          type: string
+          description: Two upper case letters; XX for an internal identity
+        party_id:
+          type: string
+          description: Three upper case letters or digits
+        internal:
+          type: boolean
+          description: Whether the party is an internal identity (country code XX), only connected to peers of the platform
+        status:
+          $ref: '#/components/schemas/OcpiPartyStatus'
+        name:
+          type: string
+          description: The business name of the party
+        base_url:
+          type: string
+          description: The URL below which the manager serves OCPI for the party
+        versions_url:
+          type: string
+          description: The versions URL of the party, which a peer registers with
+    OcpiPartyList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiParty'
+    OcpiConnectionKind:
+      type: string
+      description: |
+        How the peer is reached: a party of its own (`direct`), a hub that routes for many
+        parties (`hub`), or a service of the platform (`internal`, whose URLs must be hosts of
+        the platform)
+      enum:
+      - direct
+      - hub
+      - internal
+      x-enum-varnames:
+      - OcpiConnectionKindDirect
+      - OcpiConnectionKindHub
+      - OcpiConnectionKindInternal
+    OcpiConnectionPurpose:
+      type: string
+      description: What the connection is for; `adhoc` only for an `internal` connection
+      enum:
+      - roaming
+      - adhoc
+      x-enum-varnames:
+      - OcpiConnectionPurposeRoaming
+      - OcpiConnectionPurposeAdhoc
+    OcpiConnectionStatus:
+      type: string
+      description: |
+        Where the connection is: waiting for the peer to register with token A (`pending`),
+        registering with the peer (`registering`), in use (`connected`), held by the platform
+        (`suspended`), failed to register (`failed`) or ended (`closed`)
+      enum:
+      - pending
+      - registering
+      - connected
+      - suspended
+      - failed
+      - closed
+      x-enum-varnames:
+      - OcpiConnectionStatusPending
+      - OcpiConnectionStatusRegistering
+      - OcpiConnectionStatusConnected
+      - OcpiConnectionStatusSuspended
+      - OcpiConnectionStatusFailed
+      - OcpiConnectionStatusClosed
+    OcpiPeerRole:
+      type: object
+      description: A role of the peer, from its credentials
+      required:
+      - role
+      - country_code
+      - party_id
+      - name
+      properties:
+        role:
+          type: string
+          description: The OCPI role, e.g. EMSP or HUB
+        country_code:
+          type: string
+        party_id:
+          type: string
+        name:
+          type: string
+          description: The business name of the role
+    OcpiPeerEndpoint:
+      type: object
+      description: An endpoint of the OCPI 2.2.1 of the peer
+      required:
+      - identifier
+      - role
+      - url
+      properties:
+        identifier:
+          type: string
+          description: The OCPI module, e.g. sessions
+        role:
+          type: string
+          description: SENDER or RECEIVER
+        url:
+          type: string
+    OcpiModuleSync:
+      type: object
+      description: How the last syncs of a module of the connection went
+      required:
+      - module
+      - direction
+      - consecutive_failures
+      properties:
+        module:
+          type: string
+        direction:
+          type: string
+          description: push, pull or serve
+        last_success_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_failure_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_error:
+          type: string
+          nullable: true
+        consecutive_failures:
+          type: integer
+    OcpiConnection:
+      type: object
+      description: |
+        An OCPI 2.2.1 connection of a CPO party with a peer. It never holds a token: the
+        tokens are stored only sealed or as their hash
+      required:
+      - id
+      - org_id
+      - party_ref
+      - name
+      - kind
+      - purpose
+      - status
+      - initiated_by
+      - version
+      - peer_versions_url
+      - peer_roles
+      - peer_endpoints
+      - disabled_modules
+      - last_error
+      - registered_at
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        org_id:
+          type: string
+          format: uuid
+          x-go-type: string
+        party_ref:
+          type: string
+          description: The id of the party of the connection
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+        status:
+          $ref: '#/components/schemas/OcpiConnectionStatus'
+        initiated_by:
+          type: string
+          description: Who registered (`peer` with token A, `us` with the token of the peer)
+          enum:
+          - peer
+          - us
+          x-enum-varnames:
+          - OcpiConnectionInitiatedByPeer
+          - OcpiConnectionInitiatedByUs
+        version:
+          type: string
+          description: The OCPI version of the connection, 2.2.1; empty until it is registered
+        peer_versions_url:
+          type: string
+          description: The versions URL of the peer; empty until it is known
+        peer_roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiPeerRole'
+        peer_endpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiPeerEndpoint'
+        disabled_modules:
+          type: array
+          description: The modules that the manager does not serve to or push to the peer
+          items:
+            type: string
+        last_error:
+          type: string
+          nullable: true
+          description: The last failure of the registration, a rotation or the closing; it never holds a token
+        registered_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        modules:
+          type: array
+          description: The syncs of the modules; only in the answer to `GET /ocpi/connections/{connectionId}`
+          items:
+            $ref: '#/components/schemas/OcpiModuleSync'
+    OcpiConnectionList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiConnection'
+    OcpiConnectionCreate:
+      type: object
+      description: A connection that a peer registers with
+      required:
+      - name
+      - kind
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The name of the peer, for the platform
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+    OcpiConnectionCreated:
+      type: object
+      required:
+      - connection
+      - token_a
+      - versions_url
+      properties:
+        connection:
+          $ref: '#/components/schemas/OcpiConnection'
+        token_a:
+          type: string
+          description: The token that the peer registers with; returned this once, never again
+        versions_url:
+          type: string
+          description: The versions URL of the party, for the peer
+    OcpiConnectionRegister:
+      type: object
+      description: A peer that the party registers with
+      required:
+      - name
+      - kind
+      - peer_versions_url
+      - peer_token
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The name of the peer, for the platform
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+        peer_versions_url:
+          type: string
+          maxLength: 255
+          description: The versions URL of the peer
+        peer_token:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The token A that the peer gave; stored only sealed and never returned
+    OcpiConnectionUpdate:
+      type: object
+      description: The fields to change; a field that is left out is kept
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        disabled_modules:
+          type: array
+          description: All the disabled modules, out of locations, sessions, cdrs, tariffs, tokens, commands and hubclientinfo
+          items:
+            type: string
+        suspended:
+          type: boolean
+          description: true suspends a connected connection, false resumes a suspended one

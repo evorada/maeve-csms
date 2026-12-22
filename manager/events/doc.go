@@ -33,7 +33,10 @@
 // is the job. The legal archive of a tenant emits tenant.archive_completed when its
 // manifest is written and tenant.archive_failed when it ended without one, in the same
 // way, and the purge of a tenant tenant.purged when the data of the tenant is deleted
-// and tenant.purge_failed when the purge ended without that.
+// and tenant.purge_failed when the purge ended without that. The OCPI connections of the
+// CPO parties of an org (multi-party OCPI) emit ocpi.connection.established,
+// ocpi.connection.failed and ocpi.connection.closed in the transaction that changes the
+// connection; their resource is the connection.
 //
 // # The envelope
 //

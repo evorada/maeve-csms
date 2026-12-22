@@ -23,8 +23,14 @@ const (
 	PermPkiManage = "cpms.pki.manage"
 	// PermTenantManage covers the control plane: creating, suspending and configuring
 	// tenants.
-	PermTenantManage   = "cpms.tenant.manage"
+	PermTenantManage = "cpms.tenant.manage"
+	// PermOcpiConnection covers the legacy OCPI registration (POST /register).
 	PermOcpiConnection = "ocpi.connection.manage"
+	// PermRoamingRead and PermRoamingWrite cover the OCPI parties and connections of an
+	// org (multi-party OCPI): reading them, and creating, registering, changing and
+	// closing connections.
+	PermRoamingRead  = "cpms.roaming.read"
+	PermRoamingWrite = "cpms.roaming.write"
 	// PermMessageLogReadSensitive covers unmasked token identifiers and other sensitive
 	// fields in the OCPP message log.
 	PermMessageLogReadSensitive = "cpms.message_log.read_sensitive"
@@ -45,6 +51,8 @@ var AllPermissions = []string{
 	PermTenantManage,
 	PermOcpiConnection,
 	PermMessageLogReadSensitive,
+	PermRoamingRead,
+	PermRoamingWrite,
 }
 
 // WritePermissions are the permissions of the operations that create or change what a
@@ -56,7 +64,9 @@ var AllPermissions = []string{
 // they decide whether its charge stations can connect, and a suspension never stops
 // charging. A suspended tenant keeps uploading and deleting its CA certificates (one
 // that expires must be replaced, one that is compromised must go) and revoking the
-// certificates of its charge stations.
+// certificates of its charge stations. PermRoamingWrite is not one either: roaming is
+// charging, and the connections of a suspended tenant keep working; only a new
+// connection is refused, by its operations themselves.
 var WritePermissions = map[string]bool{
 	PermStationWrite: true,
 	PermTariffWrite:  true,

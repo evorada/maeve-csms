@@ -77,11 +77,35 @@ type OutboxEmitter struct {
 // (tenancy.ErrTenantPurged) is dropped and the others are stored: nothing is written for
 // such a tenant, and a change of many charge stations of many orgs does not fail for it.
 func (e *OutboxEmitter) Emit(ctx context.Context, events ...Event) error {
-	if len(events) == 0 {
+	outbox, err := e.OutboxEvents(ctx, events...)
+	if err != nil || len(outbox) == 0 {
+		return err
+	}
+
+	err = e.Store.AppendOutboxEvents(ctx, outbox...)
+	if errors.Is(err, store.ErrNotImplemented) {
+		e.noOutbox.Do(func() {
+			slog.Warn("domain events are dropped: the storage has no outbox", "err", err)
+		})
 		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("emit events: %w", err)
+	}
+	return nil
+}
+
+// OutboxEvents checks the events and returns the rows that Emit would store, without
+// storing them: for a store method that writes the events in the transaction of its own
+// change. The rules of Emit apply: an event that is not valid or whose org cannot be
+// found fails them all, and an event of a charge station whose tenant is being purged or
+// is purged is left out.
+func (e *OutboxEmitter) OutboxEvents(ctx context.Context, events ...Event) ([]*store.OutboxEvent, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
 	if e.Product == "" {
-		return errors.New("emit events: the emitter has no product")
+		return nil, errors.New("emit events: the emitter has no product")
 	}
 
 	traceParent := traceParentFrom(ctx)
@@ -95,25 +119,11 @@ func (e *OutboxEmitter) Emit(ctx context.Context, events ...Event) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("emit event %q: %w", ev.Type, err)
+			return nil, fmt.Errorf("emit event %q: %w", ev.Type, err)
 		}
 		outbox = append(outbox, stored)
 	}
-	if len(outbox) == 0 {
-		return nil
-	}
-
-	err := e.Store.AppendOutboxEvents(ctx, outbox...)
-	if errors.Is(err, store.ErrNotImplemented) {
-		e.noOutbox.Do(func() {
-			slog.Warn("domain events are dropped: the storage has no outbox", "err", err)
-		})
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("emit events: %w", err)
-	}
-	return nil
+	return outbox, nil
 }
 
 func (e *OutboxEmitter) outboxEvent(ctx context.Context, ev Event, traceParent, ctxActor string) (*store.OutboxEvent, error) {

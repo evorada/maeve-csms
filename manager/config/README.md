@@ -242,7 +242,9 @@ or `cpms.cdr.write` that do not only read) are answered with `403` and the error
 charge stations (`cpms.connector.command`) and the station PKI of the tenant (`cpms.pki.manage`: its CA
 certificates and the certificates of its charge stations) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
-resumption at once, any other instance within `[tenancy] cache_ttl`.
+resumption at once, any other instance within `[tenancy] cache_ttl`. A suspended tenant cannot create or register
+an OCPI connection (`403 tenant_suspended`); it lists, changes, rotates and closes the connections it has, and they
+keep working (see [OCPI](#ocpi)).
 
 A tenant that has ended its contract is cancelled by the platform (`POST /_control/v1/tenants/{orgId}:cancel`,
 from active or from suspended). For the API a cancelled tenant is like a suspended one: the same operations are
@@ -419,7 +421,29 @@ In `multi_party` mode:
 * A request needs the token of a connection of the party of its path (`Authorization: Token <base64 of the
   token>`; a token that is not base64-encoded works too). A token of another party, also of the same tenant, a
   connection that is suspended, closed or failed, and a token A that expired (`token_a_lifetime`) are answered
-  `401`. A token A works only for the registration: `GET /versions`, `GET /2.2.1` and `POST /2.2.1/credentials`.
+  `401`. A token A works only for the registration: `GET /versions`, `GET /2.2.1` and the credentials module
+  (`POST /2.2.1/credentials` registers; `PUT` and `DELETE` answer `405` until then). The token of a suspended
+  connection works only for `GET`, `PUT` and `DELETE /2.2.1/credentials`: the peer can still read, change and end
+  its registration.
+* `GET /{party}/cpo/2.2.1` lists the modules of the party with their URLs, and the credentials module
+  (`/{party}/cpo/2.2.1/credentials`, both `SENDER` and `RECEIVER`) runs the registration of OCPI 2.2.1 in both
+  directions. The platform manages the connections through the API (`cpms.roaming.read` to read,
+  `cpms.roaming.write` for the rest):
+  * `GET /api/v0/ocpi/parties` lists the parties of an org with their `versions_url`;
+  * `POST /api/v0/ocpi/parties/{partyRef}/connections` creates a `pending` connection and returns token A (this
+    once) and the versions URL of the party, for the peer to register with;
+  * `POST /api/v0/ocpi/parties/{partyRef}/connections:register` registers with a peer from its versions URL and its
+    token A; a failure keeps the connection as `failed` and answers `502`;
+  * `GET /api/v0/ocpi/parties/{partyRef}/connections`, `GET`, `PATCH` (name, disabled modules, suspend and resume)
+    and `DELETE` (closes it, telling the peer) `/api/v0/ocpi/connections/{connectionId}`, and
+    `POST /api/v0/ocpi/connections/{connectionId}:rotate-token`.
+
+  No answer holds a token but token A of a create, and no token is logged, put into an event or into
+  `last_error`. A connection of the kind `internal` (a peer of the platform) needs `internal_host_suffix`: every
+  URL of such a peer must have a host that ends with it; without the setting the kind is refused. The changes of
+  the connections are the events `ocpi.connection.established`, `ocpi.connection.failed` and
+  `ocpi.connection.closed` (see [Domain events](#domain-events)). The calls to a peer of one registration,
+  rotation or closing take at most 30 s together; a registration goes on when the caller of the API goes away.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
@@ -578,6 +602,12 @@ the order in which they were published, for the org of its token and, with the o
 previous page (`0` for the oldest event that is kept). With Firestore storage it answers
 `501`. The actor of an event caused through `/api/v0` (or `/_control/v1`) is the subject
 of the token of the caller.
+
+The OCPI connections of `[ocpi] mode = "multi_party"` write `ocpi.connection.established` (a
+registration or an update of the credentials, in either direction: `reason` is
+`registered` or `updated`), `ocpi.connection.failed` (a registration with a peer that
+failed, with the reason) and `ocpi.connection.closed` (`by` is `peer` or `us`), with the
+party and the roles of the peer and never a token.
 
 ```toml
 [events]

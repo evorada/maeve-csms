@@ -430,6 +430,33 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"job_id":"0193b2c4-0000-7000-8000-0000000000e3","org_id":"0193b2c4-0000-7000-8000-0000000000a1",` +
 				`"error":"archive_stale"}`,
 		},
+		"ocpi.connection.established": {
+			payload: events.OcpiConnectionEstablishedData{
+				ConnectionId: "0193b2c4-0000-7000-8000-0000000000c1", PartyRef: "cpo-1", PartyCode: "DEACM",
+				PeerName: "An eMSP", Kind: "direct", Purpose: "roaming", Version: "2.2.1",
+				PeerRoles:   []events.OcpiPeerRoleData{{Role: "EMSP", CountryCode: "NL", PartyId: "EMS"}},
+				InitiatedBy: "peer", Reason: events.OcpiConnectionRegistered,
+			},
+			want: `{"connection_id":"0193b2c4-0000-7000-8000-0000000000c1","party_ref":"cpo-1","party_code":"DEACM",` +
+				`"peer_name":"An eMSP","kind":"direct","purpose":"roaming","version":"2.2.1",` +
+				`"peer_roles":[{"role":"EMSP","country_code":"NL","party_id":"EMS"}],"initiated_by":"peer","reason":"registered"}`,
+		},
+		"ocpi.connection.failed": {
+			payload: events.OcpiConnectionFailedData{
+				ConnectionId: "0193b2c4-0000-7000-8000-0000000000c1", PartyRef: "cpo-1", PartyCode: "DEACM",
+				PeerName: "An eMSP", Kind: "hub", Error: "the peer offers no OCPI 2.2.1",
+			},
+			want: `{"connection_id":"0193b2c4-0000-7000-8000-0000000000c1","party_ref":"cpo-1","party_code":"DEACM",` +
+				`"peer_name":"An eMSP","kind":"hub","error":"the peer offers no OCPI 2.2.1"}`,
+		},
+		"ocpi.connection.closed": {
+			payload: events.OcpiConnectionClosedData{
+				ConnectionId: "0193b2c4-0000-7000-8000-0000000000c1", PartyRef: "cpo-1", PartyCode: "DEACM",
+				PeerName: "An eMSP", By: events.OcpiClosedByUs,
+			},
+			want: `{"connection_id":"0193b2c4-0000-7000-8000-0000000000c1","party_ref":"cpo-1","party_code":"DEACM",` +
+				`"peer_name":"An eMSP","by":"us"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -462,7 +489,7 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 29)
+	assert.Len(t, events.AllTypes, 32)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
@@ -471,6 +498,7 @@ func TestAllTypesCanBeEmitted(t *testing.T) {
 		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
 		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
 		"tenant.archive_completed", "tenant.archive_failed", "tenant.purged", "tenant.purge_failed",
+		"ocpi.connection.established", "ocpi.connection.failed", "ocpi.connection.closed",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

@@ -219,6 +219,16 @@ paths:
     $ref: 'paths/files.yaml#/paths/~1files~1{fileId}'
   /files/{fileId}:complete:
     $ref: 'paths/files.yaml#/paths/~1files~1{fileId}:complete'
+  /ocpi/parties:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties'
+  /ocpi/parties/{partyRef}/connections:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties~1{partyRef}~1connections'
+  /ocpi/parties/{partyRef}/connections:register:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties~1{partyRef}~1connections:register'
+  /ocpi/connections/{connectionId}:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}'
+  /ocpi/connections/{connectionId}:rotate-token:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:rotate-token'
 components:
   securitySchemes:
     bearerAuth:
@@ -652,3 +662,33 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/FileUpload'
     FilePage:
       $ref: 'schemas/schemas.yaml#/components/schemas/FilePage'
+    OcpiPartyStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPartyStatus'
+    OcpiParty:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiParty'
+    OcpiPartyList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPartyList'
+    OcpiConnectionKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionKind'
+    OcpiConnectionPurpose:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionPurpose'
+    OcpiConnectionStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionStatus'
+    OcpiPeerRole:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPeerRole'
+    OcpiPeerEndpoint:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPeerEndpoint'
+    OcpiModuleSync:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiModuleSync'
+    OcpiConnection:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnection'
+    OcpiConnectionList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionList'
+    OcpiConnectionCreate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionCreate'
+    OcpiConnectionCreated:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionCreated'
+    OcpiConnectionRegister:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionRegister'
+    OcpiConnectionUpdate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionUpdate'

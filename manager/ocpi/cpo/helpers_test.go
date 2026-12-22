@@ -3,6 +3,7 @@
 package cpo
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	clockTest "k8s.io/utils/clock/testing"
 
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
@@ -44,6 +46,7 @@ var testNow = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 type fixture struct {
 	store  *inmemory.Store
 	server *Server
+	svc    *connections.Service
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -56,7 +59,8 @@ func newFixture(t *testing.T) *fixture {
 		OrgId: testOrg, Path: store.OrgPathLabel(testOrg), Slug: "acme", OrgKey: "acme01",
 		Hostnames: []string{testHost},
 		Parties: []store.TenantParty{
-			{Id: "party-a", Role: "CPO", CountryCode: "DE", PartyId: "ACM"},
+			{Id: "party-a", Role: "CPO", CountryCode: "DE", PartyId: "ACM", Name: "Acme Charging",
+				Website: "https://acme.example.com", LogoUrl: "https://acme.example.com/logo.png"},
 			{Id: "party-b", Role: "CPO", CountryCode: "DE", PartyId: "BCM"},
 			{Id: "party-d", Role: "CPO", CountryCode: "DE", PartyId: "DRF", Status: "draft"},
 			{Id: "party-r", Role: "CPO", CountryCode: "DE", PartyId: "RET", Status: "retired"},
@@ -97,11 +101,20 @@ func newFixture(t *testing.T) *fixture {
 		}))
 	}
 
+	sealer, err := peer.NewTokenSealer(map[string][]byte{"k1": bytes.Repeat([]byte{7}, peer.TokenKeySize)}, "k1")
+	require.NoError(t, err)
+	client, err := peer.NewClient(peer.ClientConfig{AllowHTTP: true, Timeout: 5 * time.Second, MaxResponseBytes: 1 << 20}, sealer)
+	require.NoError(t, err)
+	svc := &connections.Service{
+		Tenants: s, Parties: s, Connections: s, Pushes: s, Tx: s, Peer: client, Sealer: sealer, Clock: clk,
+		Config: connections.Config{PublicURLTemplate: testTemplate},
+	}
+	t.Cleanup(svc.Wait)
 	server := NewServer(Deps{
-		Tenants: s, Parties: s, Connections: s, Clock: clk,
+		Tenants: s, Parties: s, Connections: s, Credentials: svc, Clock: clk,
 		Config: Config{PublicURLTemplate: testTemplate, MaxRequestBytes: 64, DefaultLimit: 10, MaxLimit: 20, TokenALifetime: 720 * time.Hour},
 	})
-	return &fixture{store: s, server: server}
+	return &fixture{store: s, server: server, svc: svc}
 }
 
 // call makes a request to the server; token "" sends no Authorization header, a token is

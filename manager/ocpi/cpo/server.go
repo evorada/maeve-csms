@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"k8s.io/utils/clock"
 
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
@@ -33,11 +34,13 @@ type Config struct {
 	TokenALifetime time.Duration
 }
 
-// Deps are the stores and the clock of the server.
+// Deps are the stores, the services and the clock of the server.
 type Deps struct {
 	Tenants     store.TenantStore
 	Parties     store.OcpiPartyStore
 	Connections store.OcpiConnectionStore
+	// Credentials runs the credentials module.
+	Credentials *connections.Service
 	Clock       clock.PassiveClock
 	Config      Config
 }
@@ -48,14 +51,32 @@ type Server struct {
 	// functional mounts the routes of the functional modules below /{party}/cpo/2.2.1,
 	// behind the routing headers
 	functional []func(chi.Router)
+	// modules are the endpoints of the version details, in their order
+	modules []ModuleEndpoint
 }
 
-// NewServer makes the server.
+// ModuleEndpoint is an endpoint of the version details.
+type ModuleEndpoint struct {
+	Identifier v221.ModuleID
+	Role       v221.InterfaceRole
+}
+
+// NewServer makes the server. It serves the credentials module in both roles: peers
+// differ in which one they look for.
 func NewServer(deps Deps) *Server {
 	if deps.Clock == nil {
 		deps.Clock = clock.RealClock{}
 	}
-	return &Server{deps: deps}
+	s := &Server{deps: deps}
+	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleSender})
+	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleReceiver})
+	return s
+}
+
+// RegisterModule adds an endpoint to the version details; called while the server is
+// built, before Handler.
+func (s *Server) RegisterModule(m ModuleEndpoint) {
+	s.modules = append(s.modules, m)
 }
 
 // Handler is the router of the server.
@@ -74,6 +95,11 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/versions", s.getVersions)
 		r.Route("/"+v221.Version221, func(r chi.Router) {
 			// the configuration modules (version details, credentials) carry no routing headers
+			r.Get("/", s.getVersionDetails)
+			r.Get("/"+string(v221.ModuleCredentials), s.getCredentials)
+			r.Post("/"+string(v221.ModuleCredentials), s.postCredentials)
+			r.Put("/"+string(v221.ModuleCredentials), s.putCredentials)
+			r.Delete("/"+string(v221.ModuleCredentials), s.deleteCredentials)
 			r.Group(func(r chi.Router) {
 				r.Use(s.routingHeaders)
 				for _, mount := range s.functional {

@@ -40,6 +40,10 @@ const (
 	TypeTenantArchiveFailed    = "tenant.archive_failed"
 	TypeTenantPurged           = "tenant.purged"
 	TypeTenantPurgeFailed      = "tenant.purge_failed"
+	// The OCPI connections of a CPO party of an org (multi-party OCPI)
+	TypeOcpiConnectionEstablished = "ocpi.connection.established"
+	TypeOcpiConnectionFailed      = "ocpi.connection.failed"
+	TypeOcpiConnectionClosed      = "ocpi.connection.closed"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -63,6 +67,9 @@ const (
 	// ResourceTenantDataJob is a job on the data of a tenant: an export, a legal archive
 	// or a purge; id: the id of the job
 	ResourceTenantDataJob = "tenant_data_job"
+	// ResourceOcpiConnection is an OCPI connection of a CPO party of an org to a peer;
+	// id: the id of the connection
+	ResourceOcpiConnection = "ocpi_connection"
 )
 
 // AllTypes lists every type of the catalogue.
@@ -96,6 +103,9 @@ var AllTypes = []string{
 	TypeTenantArchiveFailed,
 	TypeTenantPurged,
 	TypeTenantPurgeFailed,
+	TypeOcpiConnectionEstablished,
+	TypeOcpiConnectionFailed,
+	TypeOcpiConnectionClosed,
 }
 
 // The changes that a location.updated event reports.
@@ -127,6 +137,21 @@ const (
 	// PasswordModeKeepOnboarding keeps the onboarding password of the tenant, which the
 	// station connected with.
 	PasswordModeKeepOnboarding = "keep_onboarding"
+)
+
+// The reasons of an ocpi.connection.established event.
+const (
+	// OcpiConnectionRegistered is a connection whose registration has just completed.
+	OcpiConnectionRegistered = "registered"
+	// OcpiConnectionUpdated is a connected connection whose credentials changed: the
+	// peer's PUT /credentials, or a rotation of the tokens by us.
+	OcpiConnectionUpdated = "updated"
+)
+
+// Who closed an OCPI connection (OcpiConnectionClosedData.By).
+const (
+	OcpiClosedByPeer = "peer"
+	OcpiClosedByUs   = "us"
 )
 
 // DisconnectReasonStale is the reason of a station.disconnected event when the station

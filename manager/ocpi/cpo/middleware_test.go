@@ -169,12 +169,14 @@ func TestAuthenticate(t *testing.T) {
 		f := withStubModule(newFixture(t))
 		assert.Equal(t, http.StatusOK, f.call(t, http.MethodGet, versionsURL, tokenPending, nil).Code)
 		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodGet, locationsURL, tokenPending, nil).Code)
-		// the routes of 12.2 do not exist yet: past the token check they are unknown
-		assert.Equal(t, http.StatusNotFound, f.call(t, http.MethodGet, "http://"+testHost+"/DEACM/cpo/2.2.1", tokenPending, nil).Code)
-		assert.Equal(t, http.StatusNotFound,
+		assert.Equal(t, http.StatusOK, f.call(t, http.MethodGet, "http://"+testHost+"/DEACM/cpo/2.2.1", tokenPending, nil).Code)
+		// past the token check the credentials module answers by the state of the connection
+		assert.Equal(t, http.StatusBadRequest,
 			f.call(t, http.MethodPost, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, strings.NewReader("{}")).Code)
-		assert.Equal(t, http.StatusUnauthorized,
+		assert.Equal(t, http.StatusMethodNotAllowed,
 			f.call(t, http.MethodPut, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, strings.NewReader("{}")).Code)
+		assert.Equal(t, http.StatusMethodNotAllowed,
+			f.call(t, http.MethodDelete, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, nil).Code)
 	})
 
 	t.Run("expired token A is 401", func(t *testing.T) {
@@ -182,9 +184,13 @@ func TestAuthenticate(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodGet, versionsURL, tokenExpired, nil).Code)
 	})
 
-	t.Run("suspended connection is 401", func(t *testing.T) {
-		f := newFixture(t)
+	t.Run("suspended connection is 401 but for its credentials", func(t *testing.T) {
+		f := withStubModule(newFixture(t))
 		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodGet, versionsURL, tokenSuspended, nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodGet, locationsURL, tokenSuspended, nil).Code)
+		credentials := "http://" + testHost + "/DEACM/cpo/2.2.1/credentials"
+		assert.Equal(t, http.StatusOK, f.call(t, http.MethodGet, credentials, tokenSuspended, nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodPost, credentials, tokenSuspended, strings.NewReader("{}")).Code)
 	})
 }
 

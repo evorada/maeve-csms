@@ -26,6 +26,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
@@ -108,6 +109,9 @@ type Config struct {
 	OcpiCpo         cpo.Config
 	OcpiTokenSealer *peer.TokenSealer
 	OcpiPeer        *peer.Client
+	// OcpiConnections runs the OCPI connections: the credentials module of the OCPI server
+	// and the connection operations of the API. Set in multi_party mode only.
+	OcpiConnections *connections.Service
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -797,6 +801,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		} else {
 			c.OcpiCpo = multiParty.cpo
 			c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
+			if err == nil {
+				c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -833,6 +840,21 @@ func getEventEmitter(cfg *EventsConfig, storageType string, engine store.Engine,
 		Orgs:    orgs,
 		Clock:   clock.RealClock{},
 		Product: events.Product,
+	}
+}
+
+// getOcpiConnections makes the service of the OCPI connections of multi-party OCPI. Its
+// events go to the outbox with the change of the connection; none are written when the
+// domain events are disabled.
+func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
+	var builder connections.EventBuilder
+	if emitter, ok := c.Events.(*events.OutboxEmitter); ok {
+		builder = emitter
+	}
+	return &connections.Service{
+		Tenants: c.Storage, Parties: c.Storage, Connections: c.Storage, Pushes: c.Storage, Tx: c.Storage,
+		Events: builder, Peer: c.OcpiPeer, Sealer: c.OcpiTokenSealer, Clock: clock.RealClock{},
+		Config: connections.Config{PublicURLTemplate: c.OcpiCpo.PublicURLTemplate, InternalHostSuffix: o.Peer.InternalHostSuffix},
 	}
 }
 

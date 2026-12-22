@@ -298,6 +298,14 @@ var wantPermissions = map[string]string{
 	"PUT /token-groups/{groupId}/members/{tokenUid}":            tenancy.PermTokenWrite,
 	"DELETE /token-groups/{groupId}/members/{tokenUid}":         tenancy.PermTokenWrite,
 	"POST /register":                                            tenancy.PermOcpiConnection,
+	"GET /ocpi/parties":                                         tenancy.PermRoamingRead,
+	"GET /ocpi/parties/{partyRef}/connections":                  tenancy.PermRoamingRead,
+	"POST /ocpi/parties/{partyRef}/connections":                 tenancy.PermRoamingWrite,
+	"POST /ocpi/parties/{partyRef}/connections:register":        tenancy.PermRoamingWrite,
+	"GET /ocpi/connections/{connectionId}":                      tenancy.PermRoamingRead,
+	"PATCH /ocpi/connections/{connectionId}":                    tenancy.PermRoamingWrite,
+	"DELETE /ocpi/connections/{connectionId}":                   tenancy.PermRoamingWrite,
+	"POST /ocpi/connections/{connectionId}:rotate-token":        tenancy.PermRoamingWrite,
 	"GET /token":                                                tenancy.PermTokenRead,
 	"POST /token":                                               tenancy.PermTokenWrite,
 	"GET /token/{tokenUid}":                                     tenancy.PermTokenRead,
@@ -875,6 +883,15 @@ var writableForSuspendedTenant = []string{
 	"DELETE /session-rules/{ruleId}",
 }
 
+// refusedByTheOperation lists the operations without a write permission that refuse a
+// suspended tenant themselves: a new OCPI connection. The other roaming operations stay
+// possible, and the connections that a suspended tenant has keep working
+// (TestOcpiConnectionsOfASuspendedTenant).
+var refusedByTheOperation = []string{
+	"POST /ocpi/parties/{partyRef}/connections",
+	"POST /ocpi/parties/{partyRef}/connections:register",
+}
+
 // setTenantStatus changes the status of a tenant like the control plane does: the
 // resolver is told to forget the tenant.
 func (m *multiTenant) setTenantStatus(t *testing.T, orgId string, status store.TenantStatus) {
@@ -1253,8 +1270,8 @@ func TestSpecSaysWhichOperationsASuspendedTenantCannotCall(t *testing.T) {
 			forbidden := operation.Responses.Value("403")
 			require.NotNil(t, forbidden, "%s %s", method, path)
 			require.NotNil(t, forbidden.Value.Description, "%s %s", method, path)
-			assert.Equal(t, slices.Contains(refusedForSuspendedTenant, method+" "+path),
-				strings.Contains(*forbidden.Value.Description, "tenant_suspended"), "%s %s", method, path)
+			refused := slices.Contains(refusedForSuspendedTenant, method+" "+path) || slices.Contains(refusedByTheOperation, method+" "+path)
+			assert.Equal(t, refused, strings.Contains(*forbidden.Value.Description, "tenant_suspended"), "%s %s", method, path)
 		}
 	}
 }

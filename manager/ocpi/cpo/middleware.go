@@ -178,8 +178,10 @@ func (s *Server) resolveParty(next http.Handler) http.Handler {
 
 // authenticate finds the connection by the token of the request. The token is bound to
 // the party of the path: a token of another party, also of the same tenant, is refused,
-// as is the token of a connection that is suspended, closed or failed, an expired token
-// A, and a token A (pending or registering connection) outside the handshake.
+// as is the token of a connection that is closed or failed, an expired token A, a token
+// A (pending or registering connection) outside the handshake, and the token of a
+// suspended connection but for the credentials module (GET, PUT and DELETE: the peer can
+// still read, change and end its registration).
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -221,6 +223,10 @@ func (s *Server) refusal(r *http.Request, state *requestState, conn *store.OcpiC
 	switch conn.Status {
 	case store.OcpiConnectionStatusConnected:
 		return ""
+	case store.OcpiConnectionStatusSuspended:
+		if credentialsRoute(r) && r.Method != http.MethodPost {
+			return ""
+		}
 	case store.OcpiConnectionStatusPending, store.OcpiConnectionStatusRegistering:
 		if conn.Status == store.OcpiConnectionStatusPending && s.deps.Config.TokenALifetime > 0 &&
 			conn.CreatedAt.Add(s.deps.Config.TokenALifetime).Before(s.now()) {
@@ -235,16 +241,21 @@ func (s *Server) refusal(r *http.Request, state *requestState, conn *store.OcpiC
 }
 
 // handshakeRoute reports whether the request is one that a token A may make: GET of the
-// versions or of the version details, POST of the credentials.
+// versions or of the version details, and the credentials module (POST registers; the
+// other methods answer what the state of the connection allows).
 func handshakeRoute(r *http.Request) bool {
-	rest := strings.TrimPrefix(r.URL.Path, "/"+chi.URLParam(r, "partyCode")+"/cpo")
-	switch {
-	case r.Method == http.MethodGet:
-		return rest == "/versions" || rest == "/"+v221.Version221
-	case r.Method == http.MethodPost:
-		return rest == "/"+v221.Version221+"/"+string(v221.ModuleCredentials)
-	}
-	return false
+	rest := cpoPath(r)
+	return credentialsRoute(r) || r.Method == http.MethodGet && (rest == "/versions" || rest == "/"+v221.Version221)
+}
+
+// credentialsRoute reports whether the request is one of the credentials module.
+func credentialsRoute(r *http.Request) bool {
+	return cpoPath(r) == "/"+v221.Version221+"/"+string(v221.ModuleCredentials)
+}
+
+// cpoPath is the path of the request below /{party}/cpo.
+func cpoPath(r *http.Request) string {
+	return strings.TrimPrefix(r.URL.Path, "/"+chi.URLParam(r, "partyCode")+"/cpo")
 }
 
 // routingHeaders checks the routing headers of a request of a functional module and sets

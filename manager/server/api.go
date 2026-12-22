@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
@@ -60,6 +61,9 @@ type ApiDeps struct {
 	// TariffSync configures the OCPP 2.0.1 charge stations whose tariffs a change through
 	// /api/v0 made. Without it none is configured.
 	TariffSync *tariffdisplay.Service
+	// Connections runs the OCPI connections of /api/v0/ocpi. Without it (OCPI is not
+	// multi-party) the OCPI connection operations answer 404.
+	Connections *connections.Service
 }
 
 // apiBasePath is where the API is mounted.
@@ -84,7 +88,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	opts := []api.ServerOption{api.WithScoper(d.Scoper),
 		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
 		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs), api.WithFiles(d.Files),
-		api.WithSessionLimitStackLevel(d.SessionLimitStackLevel)}
+		api.WithSessionLimitStackLevel(d.SessionLimitStackLevel), api.WithOcpiConnections(d.Connections)}
 	// a nil service is no syncer at all, not a syncer that is nil
 	if d.TariffSync != nil {
 		opts = append(opts, api.WithTariffSync(d.TariffSync))

@@ -606,3 +606,52 @@ type TenantPurgeFailedData struct {
 	OrgId string `json:"org_id"`
 	Error string `json:"error"`
 }
+
+// OcpiPeerRoleData is a role of the peer of an OCPI connection.
+type OcpiPeerRoleData struct {
+	Role        string `json:"role"`
+	CountryCode string `json:"country_code"`
+	PartyId     string `json:"party_id"`
+}
+
+// OcpiConnectionEstablishedData is the payload of ocpi.connection.established: an OCPI
+// connection of a CPO party of the org was registered (Reason "registered", by the peer's
+// POST /credentials or by our registration with the peer), or its credentials changed
+// (Reason "updated": the peer's PUT /credentials or a rotation of the tokens by us). It
+// is emitted in the org of the party; its resource is the connection. PartyRef is the id
+// of our party, PartyCode its country code and party id ("DEACM"), PeerName the name
+// that the platform gave the connection. No token is part of it.
+type OcpiConnectionEstablishedData struct {
+	ConnectionId string             `json:"connection_id"`
+	PartyRef     string             `json:"party_ref"`
+	PartyCode    string             `json:"party_code"`
+	PeerName     string             `json:"peer_name"`
+	Kind         string             `json:"kind"`    // direct | hub | internal
+	Purpose      string             `json:"purpose"` // roaming | adhoc
+	Version      string             `json:"version"`
+	PeerRoles    []OcpiPeerRoleData `json:"peer_roles"`
+	InitiatedBy  string             `json:"initiated_by"` // peer | us
+	Reason       string             `json:"reason"`       // registered | updated
+}
+
+// OcpiConnectionFailedData is the payload of ocpi.connection.failed: our registration
+// with a peer failed, and the connection is kept as failed. Error says why in words that
+// hold no token.
+type OcpiConnectionFailedData struct {
+	ConnectionId string `json:"connection_id"`
+	PartyRef     string `json:"party_ref"`
+	PartyCode    string `json:"party_code"`
+	PeerName     string `json:"peer_name"`
+	Kind         string `json:"kind"`
+	Error        string `json:"error"`
+}
+
+// OcpiConnectionClosedData is the payload of ocpi.connection.closed: an OCPI connection
+// was closed, by the peer (DELETE /credentials) or by us (through the API).
+type OcpiConnectionClosedData struct {
+	ConnectionId string `json:"connection_id"`
+	PartyRef     string `json:"party_ref"`
+	PartyCode    string `json:"party_code"`
+	PeerName     string `json:"peer_name"`
+	By           string `json:"by"` // peer | us
+}

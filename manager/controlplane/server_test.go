@@ -267,7 +267,10 @@ func TestManifest(t *testing.T) {
 		"cpms.tenant.archive_completed",
 		"cpms.tenant.archive_failed",
 		"cpms.tenant.purged",
-		"cpms.tenant.purge_failed"
+		"cpms.tenant.purge_failed",
+		"cpms.ocpi.connection.established",
+		"cpms.ocpi.connection.failed",
+		"cpms.ocpi.connection.closed"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))

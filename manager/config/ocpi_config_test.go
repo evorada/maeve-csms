@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/thoughtworks/maeve-csms/manager/config"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 )
 
@@ -70,6 +71,7 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.NotNil(t, settings.OcpiApi)
 		assert.Nil(t, settings.OcpiPeer)
 		assert.Nil(t, settings.OcpiTokenSealer)
+		assert.Nil(t, settings.OcpiConnections, "no connection operations: they answer 404")
 	})
 
 	t.Run("legacy needs its keys", func(t *testing.T) {
@@ -115,6 +117,10 @@ func TestConfigureOcpi(t *testing.T) {
 		sealed, err := settings.OcpiTokenSealer.Seal("a token")
 		require.NoError(t, err)
 		assert.Equal(t, "k1", sealed.KeyId)
+		require.NotNil(t, settings.OcpiConnections)
+		assert.Equal(t, connections.Config{PublicURLTemplate: "https://{slug}.ocpi.example.com"}, settings.OcpiConnections.Config,
+			"no internal_host_suffix: the internal kind is refused")
+		assert.Same(t, settings.OcpiPeer, settings.OcpiConnections.Peer)
 	})
 
 	t.Run("multi_party with every setting", func(t *testing.T) {
@@ -153,6 +159,8 @@ max_limit = 50
 		sealed, err := settings.OcpiTokenSealer.Seal("a token")
 		require.NoError(t, err)
 		assert.Equal(t, "k2", sealed.KeyId, "the active key seals")
+		assert.Equal(t, connections.Config{PublicURLTemplate: "http://{slug}.ocpi.localhost:9411", InternalHostSuffix: ".ocpi.example.com"},
+			settings.OcpiConnections.Config)
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
