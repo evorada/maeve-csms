@@ -21,6 +21,7 @@ type Querier interface {
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
 	ApplicableSessionRules(ctx context.Context, arg ApplicableSessionRulesParams) ([]SessionRule, error)
+	AssetLocationLive(ctx context.Context, id pgtype.UUID) (bool, error)
 	// The purge of a tenant changes its status with the three statements below. Each looks
 	// at the status and writes it in one step.
 	BeginTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
@@ -56,7 +57,8 @@ type Querier interface {
 	CountMeterValues(ctx context.Context, arg CountMeterValuesParams) (int64, error)
 	CountOcpiLocationIndex(ctx context.Context, arg CountOcpiLocationIndexParams) (int64, error)
 	// The records that refer to a tariff: the connectors that use it as their tariff or as
-	// their ad hoc tariff, the locations that have it as their default tariff, the token
+	// their ad hoc tariff, the locations that have it as their default tariff (deleted
+	// locations and the connectors of deleted EVSEs do not count), the token
 	// groups that have it as their override tariff, and the tenant of the org of the tariff
 	// when its config names the tariff as its default tariff (default_tariff_ref, the id of
 	// the tariff in any case).
@@ -64,7 +66,11 @@ type Querier interface {
 	CountTransactionsFiltered(ctx context.Context, arg CountTransactionsFilteredParams) (int64, error)
 	// A connector belongs to the org of its EVSE. Returns no row when there is no such EVSE.
 	CreateAssetConnector(ctx context.Context, arg CreateAssetConnectorParams) (AssetConnector, error)
+	// A deleted EVSE with the OCPP EVSE id of the station comes back with its id; an EVSE
+	// that is not deleted keeps the key, and no row is returned.
 	CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams) (AssetEvse, error)
+	// A deleted location with the OCPI id of the party comes back with its id; a location
+	// that is not deleted keeps the key, and no row is returned.
 	CreateAssetLocation(ctx context.Context, arg CreateAssetLocationParams) (AssetLocation, error)
 	// A CDR is inserted and never changed (a trigger refuses every update). An insert that
 	// would repeat a unique key (the id, the OCPI id, the revision and financial type of the
@@ -94,8 +100,12 @@ type Querier interface {
 	DeleteAllDisplayMessages(ctx context.Context, chargeStationID string) error
 	DeleteAllLocalAuthListEntries(ctx context.Context, chargeStationID string) error
 	DeleteAssetConnector(ctx context.Context, id pgtype.UUID) error
+	// The connectors of an EVSE that comes back are replaced by those of the create.
+	DeleteAssetConnectorsOfEvse(ctx context.Context, evseUid pgtype.UUID) error
+	// An EVSE is deleted at most once; its connectors stay with it.
 	DeleteAssetEvse(ctx context.Context, id pgtype.UUID) error
-	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) error
+	// A location is deleted at most once; the stations at it have no location any more.
+	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error)
 	DeleteCertificate(ctx context.Context, certificateHash string) error
 	DeleteChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error
@@ -194,10 +204,12 @@ type Querier interface {
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
 	GetActiveTenantDataJob(ctx context.Context, arg GetActiveTenantDataJobParams) (TenantDataJob, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
+	// A connector of a deleted EVSE is deleted with it.
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
 	GetAssetConnectorByOcpp(ctx context.Context, arg GetAssetConnectorByOcppParams) (AssetConnector, error)
 	GetAssetEvse(ctx context.Context, id pgtype.UUID) (AssetEvse, error)
 	GetAssetEvseByOcpp(ctx context.Context, arg GetAssetEvseByOcppParams) (AssetEvse, error)
+	// The gets find deleted records too.
 	GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLocation, error)
 	GetAssetLocationByOcpiId(ctx context.Context, arg GetAssetLocationByOcpiIdParams) (AssetLocation, error)
 	GetCdr(ctx context.Context, id pgtype.UUID) (Cdr, error)
@@ -345,9 +357,11 @@ type Querier interface {
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
+	ListAssetEvsesByLocationWithDeleted(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
 	ListAssetEvsesByStation(ctx context.Context, stationKey string) ([]AssetEvse, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it.
 	ListAssetLocations(ctx context.Context, arg ListAssetLocationsParams) ([]AssetLocation, error)
+	ListAssetLocationsByParty(ctx context.Context, arg ListAssetLocationsByPartyParams) ([]AssetLocation, error)
 	// A page of the CDRs of the orgs, by the start of the session and the id: the page after
 	// the CDR with after_start and after_id. The issuer is given in capital letters, as it is
 	// stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
@@ -414,7 +428,8 @@ type Querier interface {
 	// own. A page holds the items whose id sorts after after_id, byte by byte (COLLATE "C",
 	// as the other backends compare), and row_limit items at most. Without include_inactive
 	// the decommissioned stations, the connectors of a REMOVED EVSE or of a station that is
-	// not active, and the tokens that are not valid are left out.
+	// not active, and the tokens that are not valid are left out. Deleted locations and EVSEs
+	// (with their connectors) are never listed.
 	ListInventoryStations(ctx context.Context, arg ListInventoryStationsParams) ([]ListInventoryStationsRow, error)
 	// The id of a token is {country_code}*{party_id}*{uid} (store.TokenInventoryId).
 	ListInventoryTokens(ctx context.Context, arg ListInventoryTokensParams) ([]ListInventoryTokensRow, error)
@@ -538,6 +553,10 @@ type Querier interface {
 	OcpiTenantPartyCodeOfOtherOrg(ctx context.Context, arg OcpiTenantPartyCodeOfOtherOrgParams) (bool, error)
 	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)
 	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
+	PurgeDeletedLocationEvses(ctx context.Context, locationID pgtype.UUID) error
+	// The deleted EVSEs of a station that moves to another org, or at a location that does,
+	// go for good: they belong to the old org (their connectors go with them).
+	PurgeDeletedStationEvses(ctx context.Context, stationKey string) error
 	PurgeFailedOcpiPushes(ctx context.Context, updatedAt pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
@@ -686,6 +705,7 @@ type Querier interface {
 	// The key of the lock is a constant of the store (outboxRelayLockKey): a transaction
 	// that holds it is the only relay batch of every manager that shares the database.
 	TryLockOutboxRelay(ctx context.Context, lockKey int64) (bool, error)
+	UnsetStationsLocation(ctx context.Context, locationID pgtype.UUID) error
 	// An update that names a version that is not stored returns no row.
 	UpdateAssetConnector(ctx context.Context, arg UpdateAssetConnectorParams) (AssetConnector, error)
 	// An update that names a version that is not stored returns no row.

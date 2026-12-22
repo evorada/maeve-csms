@@ -39,6 +39,7 @@ type AssetEvse struct {
 	Version           int64              `db:"version" json:"version"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
 type AssetLocation struct {
@@ -65,6 +66,7 @@ type AssetLocation struct {
 	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	DefaultTariffRef   pgtype.UUID        `db:"default_tariff_ref" json:"default_tariff_ref"`
+	DeletedAt          pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
 type Cdr struct {

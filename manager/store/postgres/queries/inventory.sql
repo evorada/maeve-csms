@@ -2,7 +2,8 @@
 -- own. A page holds the items whose id sorts after after_id, byte by byte (COLLATE "C",
 -- as the other backends compare), and row_limit items at most. Without include_inactive
 -- the decommissioned stations, the connectors of a REMOVED EVSE or of a station that is
--- not active, and the tokens that are not valid are left out.
+-- not active, and the tokens that are not valid are left out. Deleted locations and EVSEs
+-- (with their connectors) are never listed.
 
 -- name: ListInventoryStations :many
 SELECT charge_station_id, state, location_id
@@ -37,6 +38,7 @@ FROM (
     JOIN asset_evses e ON e.id = c.evse_uid
     JOIN charge_stations s ON s.charge_station_id = e.station_key
     WHERE c.org_id = sqlc.arg('org_id')::uuid
+      AND e.deleted_at IS NULL
       AND ((e.status <> 'REMOVED' AND s.state = 'active') OR sqlc.arg('include_inactive')::boolean)
 ) items
 WHERE id COLLATE "C" > sqlc.arg('after_id')::text
@@ -49,6 +51,7 @@ FROM asset_connectors c
 JOIN asset_evses e ON e.id = c.evse_uid
 JOIN charge_stations s ON s.charge_station_id = e.station_key
 WHERE c.org_id = sqlc.arg('org_id')::uuid
+  AND e.deleted_at IS NULL
   AND ((e.status <> 'REMOVED' AND s.state = 'active') OR sqlc.arg('include_inactive')::boolean);
 
 -- Locations have no inactive state.
@@ -56,13 +59,14 @@ WHERE c.org_id = sqlc.arg('org_id')::uuid
 SELECT id, ocpi_id, party_ref, publish
 FROM asset_locations
 WHERE org_id = sqlc.arg('org_id')::uuid
+  AND deleted_at IS NULL
   AND id::text COLLATE "C" > sqlc.arg('after_id')::text
 ORDER BY id::text COLLATE "C"
 LIMIT sqlc.arg('row_limit');
 
 -- name: CountInventoryLocations :one
 SELECT count(*) FROM asset_locations
-WHERE org_id = sqlc.arg('org_id')::uuid;
+WHERE org_id = sqlc.arg('org_id')::uuid AND deleted_at IS NULL;
 
 -- The id of a token is {country_code}*{party_id}*{uid} (store.TokenInventoryId).
 -- name: ListInventoryTokens :many

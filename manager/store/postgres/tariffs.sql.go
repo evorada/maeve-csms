@@ -35,9 +35,11 @@ func (q *Queries) BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCu
 
 const CountTariffReferences = `-- name: CountTariffReferences :one
 SELECT
-    (SELECT count(*) FROM asset_connectors c
-     WHERE c.tariff_ref = $1::uuid OR c.adhoc_tariff_ref = $1::uuid)::bigint AS connectors,
-    (SELECT count(*) FROM asset_locations l WHERE l.default_tariff_ref = $1::uuid)::bigint AS locations,
+    (SELECT count(*) FROM asset_connectors c JOIN asset_evses e ON e.id = c.evse_uid
+     WHERE (c.tariff_ref = $1::uuid OR c.adhoc_tariff_ref = $1::uuid)
+       AND e.deleted_at IS NULL)::bigint AS connectors,
+    (SELECT count(*) FROM asset_locations l
+     WHERE l.default_tariff_ref = $1::uuid AND l.deleted_at IS NULL)::bigint AS locations,
     (SELECT count(*) FROM token_groups g WHERE g.override_tariff_ref = $1::uuid)::bigint AS token_groups,
     (SELECT count(*) FROM tenants n
      JOIN tariffs t ON t.org_id = n.org_id
@@ -53,7 +55,8 @@ type CountTariffReferencesRow struct {
 }
 
 // The records that refer to a tariff: the connectors that use it as their tariff or as
-// their ad hoc tariff, the locations that have it as their default tariff, the token
+// their ad hoc tariff, the locations that have it as their default tariff (deleted
+// locations and the connectors of deleted EVSEs do not count), the token
 // groups that have it as their override tariff, and the tenant of the org of the tariff
 // when its config names the tariff as its default tariff (default_tariff_ref, the id of
 // the tariff in any case).

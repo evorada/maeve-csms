@@ -448,6 +448,14 @@ In `multi_party` mode:
   new credentials; when the peer refuses them (HTTP 4xx or an OCPI error status) the new one stops instead; when
   the peer does not answer in time or answers HTTP 5xx, both keep working until the next rotation, new
   credentials of the peer or the close of the connection (`last_error` says so).
+* The locations module (`/{party}/cpo/2.2.1/locations`, `SENDER`) serves the locations of the party: the list
+  (`date_from`, `date_to`, `offset`, `limit` and the `Link` header of OCPI pagination), a location, an EVSE and a
+  connector. A peer sees the locations with `publish` on; a connection of the kind `internal` sees all of them. A
+  deleted location or EVSE stays in the tables (`deleted_at`) with its connectors: it is served with its EVSEs
+  `REMOVED`, and the API of the assets no longer shows it. A location created again with its OCPI id, or an EVSE
+  with its OCPP EVSE id, comes back with its id. A deleted connector is gone. An EVSE without connectors is left
+  out. A suspended or cancelled tenant is served, like every other
+  module; a connection with the module disabled gets `404`.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only

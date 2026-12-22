@@ -10,6 +10,7 @@ package cpo
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
@@ -41,8 +43,13 @@ type Deps struct {
 	Connections store.OcpiConnectionStore
 	// Credentials runs the credentials module.
 	Credentials *connections.Service
-	Clock       clock.PassiveClock
-	Config      Config
+	// Locations, with Assets and LocationIndex, serves the locations module (SENDER); the
+	// module is not served without it.
+	Locations     *render.LocationRenderer
+	Assets        store.AssetStore
+	LocationIndex store.OcpiLocationIndexStore
+	Clock         clock.PassiveClock
+	Config        Config
 }
 
 // Server is the inbound server.
@@ -53,6 +60,9 @@ type Server struct {
 	functional []func(chi.Router)
 	// modules are the endpoints of the version details, in their order
 	modules []ModuleEndpoint
+	// servedAt is when a list of the locations was last recorded as a sync, by connection
+	servedMu sync.Mutex
+	servedAt map[string]time.Time
 }
 
 // ModuleEndpoint is an endpoint of the version details.
@@ -67,9 +77,13 @@ func NewServer(deps Deps) *Server {
 	if deps.Clock == nil {
 		deps.Clock = clock.RealClock{}
 	}
-	s := &Server{deps: deps}
+	s := &Server{deps: deps, servedAt: map[string]time.Time{}}
 	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleSender})
 	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleReceiver})
+	if deps.Locations != nil {
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleLocations, Role: v221.InterfaceRoleSender})
+		s.functional = append(s.functional, s.mountLocations)
+	}
 	return s
 }
 

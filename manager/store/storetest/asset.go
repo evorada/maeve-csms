@@ -647,6 +647,138 @@ func TestAssetStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		assert.NoError(t, s.DeleteAssetConnector(ctx, "not-a-uuid"))
 	})
 
+	t.Run("a deleted EVSE and a deleted location stay for OCPI", func(t *testing.T) {
+		s := newStore(t)
+		registerAssetStations(t, s)
+		loc := createAssetLocation(t, s, testAssetLocation("Plaza"))
+		evse := testAssetEvse(loc.Id, assetStationA, 1, 1, 2)
+		evse.EvseId = ptr("ES*XMP*E1*1")
+		evse = createAssetEvse(t, s, evse)
+		require.NoError(t, s.MoveChargeStationToLocation(ctx, assetStationA, loc.Id))
+		lookupAssetEvseVersion := lookupAssetEvse(t, s, evse.Id).Version
+
+		require.NoError(t, s.DeleteAssetEvse(ctx, evse.Id))
+		assert.Nil(t, lookupAssetEvse(t, s, evse.Id))
+		byOcpp, err := s.LookupAssetEvseByOcpp(ctx, assetStationA, 1)
+		require.NoError(t, err)
+		assert.Nil(t, byOcpp)
+		assert.Empty(t, listAssetEvses(t, s, loc.Id))
+		ofStation, err := s.ListAssetEvsesForStation(ctx, assetStationA)
+		require.NoError(t, err)
+		assert.Empty(t, ofStation)
+		for _, c := range evse.Connectors {
+			assert.Nil(t, lookupAssetConnector(t, s, c.Id), "the connectors go with the EVSE")
+		}
+		byOcppConnector, err := s.LookupAssetConnectorByOcpp(ctx, assetStationA, 1, 1)
+		require.NoError(t, err)
+		assert.Nil(t, byOcppConnector)
+
+		all, err := s.ListAssetEvsesIncludingDeleted(ctx, loc.Id)
+		require.NoError(t, err)
+		require.Len(t, all, 1, "OCPI still sees the deleted EVSE")
+		deleted := all[0]
+		require.NotNil(t, deleted.DeletedAt)
+		assert.Equal(t, lookupAssetEvseVersion+1, deleted.Version, "a delete is a change")
+		assert.Equal(t, []int{1, 2}, connectorIds(deleted), "with its connectors")
+
+		// a deleted EVSE takes no writes, and deleting it again changes nothing
+		changed := *evse
+		changed.Version = deleted.Version
+		assert.ErrorIs(t, s.UpdateAssetEvse(ctx, &changed), store.ErrNotFound)
+		connector := *evse.Connectors[0]
+		connector.Version = 1
+		assert.ErrorIs(t, s.UpdateAssetConnector(ctx, &connector), store.ErrNotFound)
+		assert.ErrorIs(t, s.CreateAssetConnector(ctx, &store.AssetConnector{EvseUid: evse.Id, OcppConnectorId: 3,
+			Standard: "IEC_62196_T2", Format: "SOCKET", PowerType: "AC_3_PHASE", MaxVoltage: 400, MaxAmperage: 32}), store.ErrNotFound)
+		require.NoError(t, s.DeleteAssetConnector(ctx, evse.Connectors[0].Id))
+		require.NoError(t, s.DeleteAssetEvse(ctx, evse.Id))
+		all, err = s.ListAssetEvsesIncludingDeleted(ctx, loc.Id)
+		require.NoError(t, err)
+		assert.Equal(t, deleted, all[0], "deleting a connector of a deleted EVSE or the EVSE again changes nothing")
+
+		// its eMI3 id is free for another EVSE
+		other := testAssetEvse(loc.Id, assetStationB, 1, 1)
+		other.EvseId = ptr("ES*XMP*E1*1")
+		other = createAssetEvse(t, s, other)
+
+		// the location is not in use any more: only the EVSE of the other station is there
+		assert.ErrorIs(t, s.DeleteAssetLocation(ctx, loc.Id), store.ErrInUse)
+		require.NoError(t, s.DeleteAssetEvse(ctx, other.Id))
+		require.NoError(t, s.DeleteAssetLocation(ctx, loc.Id))
+		assert.Nil(t, lookupAssetLocation(t, s, loc.Id))
+		byOcpiId, err := s.LookupAssetLocationByOcpiId(ctx, loc.PartyRef, loc.OcpiId)
+		require.NoError(t, err)
+		assert.Nil(t, byOcpiId)
+		assert.Empty(t, listAssetLocationNames(t, s, store.AssetLocationFilter{OrgIds: []string{orgA}}))
+		cs, err := s.LookupChargeStation(ctx, assetStationA)
+		require.NoError(t, err)
+		assert.Nil(t, cs.LocationId, "the station at a deleted location has none")
+
+		got, err := s.GetAssetLocation(ctx, loc.Id)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.NotNil(t, got.DeletedAt)
+		assert.Equal(t, loc.Version+1, got.Version)
+		got, err = s.GetAssetLocationByOcpiId(ctx, loc.PartyRef, loc.OcpiId)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, loc.Id, got.Id)
+		ofParty, err := s.ListAssetLocationsByParty(ctx, orgA, assetPartyA)
+		require.NoError(t, err)
+		assert.Equal(t, []string{loc.Id}, []string{ofParty[0].Id})
+		all, err = s.ListAssetEvsesIncludingDeleted(ctx, loc.Id)
+		require.NoError(t, err)
+		assert.Len(t, all, 2, "a deleted location keeps its deleted EVSEs")
+
+		// nothing refers to a deleted location
+		changedLoc := *loc
+		changedLoc.Version = got.Version
+		assert.ErrorIs(t, s.UpdateAssetLocation(ctx, &changedLoc), store.ErrNotFound)
+		assert.ErrorIs(t, s.CreateAssetEvse(ctx, testAssetEvse(loc.Id, assetStationA, 7, 1)), store.ErrNotFound)
+		assert.ErrorIs(t, s.MoveChargeStationToLocation(ctx, assetStationA, loc.Id), store.ErrNotFound)
+		require.NoError(t, s.DeleteAssetLocation(ctx, loc.Id))
+		again, err := s.GetAssetLocation(ctx, loc.Id)
+		require.NoError(t, err)
+		assert.Equal(t, got.Version, again.Version, "deleting it again changes nothing")
+	})
+
+	t.Run("a create with the key of a deleted record brings it back", func(t *testing.T) {
+		s := newStore(t)
+		registerAssetStations(t, s)
+		loc := testAssetLocation("Plaza")
+		loc.OcpiId = "LOC-1"
+		loc = createAssetLocation(t, s, loc)
+		evse := createAssetEvse(t, s, testAssetEvse(loc.Id, assetStationA, 1, 1, 2))
+		require.NoError(t, s.DeleteAssetEvse(ctx, evse.Id))
+		require.NoError(t, s.DeleteAssetLocation(ctx, loc.Id))
+		deleted, err := s.GetAssetLocation(ctx, loc.Id)
+		require.NoError(t, err)
+
+		again := testAssetLocation("Plaza again")
+		again.OcpiId = "LOC-1"
+		again.Publish = false
+		require.NoError(t, s.CreateAssetLocation(ctx, again))
+		assert.Equal(t, loc.Id, again.Id, "the location comes back with its id")
+		assert.Nil(t, again.DeletedAt)
+		assert.Equal(t, deleted.Version+1, again.Version)
+		assert.Equal(t, "Plaza again", *again.Name)
+		assert.False(t, again.Publish)
+		assert.Equal(t, again, lookupAssetLocation(t, s, loc.Id))
+		assert.ErrorIs(t, s.CreateAssetLocation(ctx, &store.AssetLocation{OrgId: orgA, PartyRef: assetPartyA, OcpiId: "LOC-1",
+			Address: "A", City: "C", Country: "ESP", Latitude: "40.416775", Longitude: "-3.703790", TimeZone: "UTC"}),
+			store.ErrAlreadyExists, "a location that is not deleted keeps its OCPI id")
+
+		back := createAssetEvse(t, s, testAssetEvse(loc.Id, assetStationA, 1, 2, 3))
+		assert.Equal(t, evse.Id, back.Id, "the EVSE comes back with its uid")
+		assert.Nil(t, back.DeletedAt)
+		assert.Equal(t, []int{2, 3}, connectorIds(back), "with the connectors of the create")
+		assert.Equal(t, back, lookupAssetEvse(t, s, evse.Id))
+		for _, c := range evse.Connectors {
+			assert.Nil(t, lookupAssetConnector(t, s, c.Id), "the old connectors are gone")
+		}
+		assert.ErrorIs(t, s.CreateAssetEvse(ctx, testAssetEvse(loc.Id, assetStationA, 1, 1)), store.ErrAlreadyExists)
+	})
+
 	t.Run("list filters", func(t *testing.T) {
 		s := newStore(t)
 		add := func(n int, orgId, partyRef, name string, publish bool) {

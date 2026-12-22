@@ -235,12 +235,15 @@ the gateway and send appropriate responses.`,
 			ocpiServer.Start(errCh)
 		case settings.OcpiMode == config.OcpiModeMultiParty:
 			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiCpoHandler(cpo.NewServer(cpo.Deps{
-				Tenants:     settings.Storage,
-				Parties:     settings.Storage,
-				Connections: settings.Storage,
-				Credentials: settings.OcpiConnections,
-				Clock:       clock.RealClock{},
-				Config:      settings.OcpiCpo,
+				Tenants:       settings.Storage,
+				Parties:       settings.Storage,
+				Connections:   settings.Storage,
+				Credentials:   settings.OcpiConnections,
+				Locations:     settings.OcpiLocations,
+				Assets:        settings.Storage,
+				LocationIndex: settings.Storage,
+				Clock:         clock.RealClock{},
+				Config:        settings.OcpiCpo,
 			})))
 			ocpiServer.Start(errCh)
 		}

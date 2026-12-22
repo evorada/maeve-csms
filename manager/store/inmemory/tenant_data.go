@@ -353,7 +353,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 					"publish": l.Publish, "opening_times": l.OpeningTimes, "facilities": l.Facilities,
 					"charging_when_closed": l.ChargingWhenClosed, "external_refs": l.ExternalRefs,
 					"default_tariff_ref": l.DefaultTariffRef, "version": l.Version, "created_at": l.CreatedAt,
-					"updated_at": l.UpdatedAt})
+					"updated_at": l.UpdatedAt, "deleted_at": l.DeletedAt})
 			}
 		}
 	},
@@ -362,7 +362,8 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			if o.is(e.OrgId) {
 				add(tenantDataRow{"id": e.Id, "org_id": e.OrgId, "location_id": e.LocationId, "station_key": e.StationKey,
 					"ocpp_evse_id": e.OcppEvseId, "evse_id": e.EvseId, "physical_reference": e.PhysicalReference,
-					"status": e.Status, "version": e.Version, "created_at": e.CreatedAt, "updated_at": e.UpdatedAt})
+					"status": e.Status, "version": e.Version, "created_at": e.CreatedAt, "updated_at": e.UpdatedAt,
+					"deleted_at": e.DeletedAt})
 			}
 		}
 	},

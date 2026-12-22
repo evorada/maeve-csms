@@ -189,3 +189,62 @@ func TestMigration_CreateAssetTables(t *testing.T) {
 	migrateTo(t, migrationConnString, versionAfter)
 	assert.Equal(t, wantIndexes, assetIndexes())
 }
+
+// Migration 000075 adds deleted_at to locations and EVSEs; down deletes what is deleted.
+func TestMigration_AssetSoftDelete(t *testing.T) {
+	ctx := context.Background()
+	const (
+		versionBefore = 74
+		versionAfter  = 75
+	)
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000075")
+	columns := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name IN ('asset_locations', 'asset_evses') AND column_name = 'deleted_at'`).Scan(&n))
+		return n
+	}
+	count := func(table string) int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n))
+		return n
+	}
+	insertEvse := func(id string, ocppEvseId int) error {
+		_, err := pool.Exec(ctx, `INSERT INTO asset_evses (id, org_id, location_id, station_key, ocpp_evse_id, evse_id)
+			VALUES ($1, gen_random_uuid(), '0193b2c5-0000-7000-8000-000000000001', 'k7f2.cs001', $2, 'ES*ACM*E1')`, id, ocppEvseId)
+		return err
+	}
+
+	migrateTo(t, migrationConnString, versionBefore)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO charge_stations (charge_station_id, security_profile, org_id) VALUES ('k7f2.cs001', 1, gen_random_uuid());
+		INSERT INTO asset_locations (id, org_id, party_ref, ocpi_id, address, city, country, latitude, longitude, time_zone)
+		VALUES ('0193b2c5-0000-7000-8000-000000000001', gen_random_uuid(), 'party-a', 'LOC-1', 'Calle Mayor 1', 'Madrid', 'ESP', '40.416775', '-3.703790', 'Europe/Madrid'),
+		       ('0193b2c5-0000-7000-8000-000000000009', gen_random_uuid(), 'party-a', 'LOC-9', 'Calle Mayor 9', 'Madrid', 'ESP', '40.416775', '-3.703790', 'Europe/Madrid')`)
+	require.NoError(t, err)
+	require.NoError(t, insertEvse("0193b2c5-0000-7000-8000-000000000002", 1))
+	_, err = pool.Exec(ctx, `INSERT INTO asset_connectors (id, org_id, evse_uid, ocpp_connector_id, ocpi_id, standard, format, power_type, max_voltage, max_amperage)
+		VALUES (gen_random_uuid(), gen_random_uuid(), '0193b2c5-0000-7000-8000-000000000002', 1, '1', 'IEC_62196_T2', 'SOCKET', 'AC_3_PHASE', 400, 32)`)
+	require.NoError(t, err)
+	assert.Equal(t, 0, columns())
+
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 2, columns())
+	assert.Error(t, insertEvse("0193b2c5-0000-7000-8000-000000000003", 2), "the eMI3 id of a live EVSE is taken")
+	_, err = pool.Exec(ctx, `UPDATE asset_evses SET deleted_at = NOW() WHERE id = '0193b2c5-0000-7000-8000-000000000002';
+		UPDATE asset_locations SET deleted_at = NOW() WHERE id = '0193b2c5-0000-7000-8000-000000000009'`)
+	require.NoError(t, err)
+	require.NoError(t, insertEvse("0193b2c5-0000-7000-8000-000000000003", 2), "the eMI3 id of a deleted EVSE is free")
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, 0, columns())
+	assert.Equal(t, 1, count("asset_locations"), "the deleted location is gone")
+	assert.Equal(t, 1, count("asset_evses"), "the deleted EVSE is gone")
+	assert.Equal(t, 0, count("asset_connectors"), "the connector of the deleted EVSE is gone")
+	assert.Error(t, insertEvse("0193b2c5-0000-7000-8000-000000000004", 3), "the eMI3 id is unique again")
+
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 2, columns())
+}

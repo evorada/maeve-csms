@@ -11,8 +11,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const AssetLocationLive = `-- name: AssetLocationLive :one
+SELECT EXISTS (SELECT 1 FROM asset_locations WHERE id = $1 AND deleted_at IS NULL)
+`
+
+func (q *Queries) AssetLocationLive(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, AssetLocationLive, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const CountAssetEvsesForLocation = `-- name: CountAssetEvsesForLocation :one
-SELECT count(*) FROM asset_evses WHERE location_id = $1
+SELECT count(*) FROM asset_evses WHERE location_id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) CountAssetEvsesForLocation(ctx context.Context, locationID pgtype.UUID) (int64, error) {
@@ -34,7 +45,7 @@ SELECT
     $9::int, $10::uuid,
     $11::uuid
 FROM asset_evses e
-WHERE e.id = $12::uuid
+WHERE e.id = $12::uuid AND e.deleted_at IS NULL
 RETURNING id, org_id, evse_uid, ocpp_connector_id, ocpi_id, standard, format, power_type, max_voltage, max_amperage, max_electric_power, tariff_ref, adhoc_tariff_ref, version, created_at, updated_at
 `
 
@@ -97,7 +108,17 @@ INSERT INTO asset_evses (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8
 )
-RETURNING id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at
+ON CONFLICT (station_key, ocpp_evse_id) DO UPDATE SET
+    org_id = EXCLUDED.org_id,
+    location_id = EXCLUDED.location_id,
+    evse_id = EXCLUDED.evse_id,
+    physical_reference = EXCLUDED.physical_reference,
+    status = EXCLUDED.status,
+    deleted_at = NULL,
+    version = asset_evses.version + 1,
+    updated_at = NOW()
+WHERE asset_evses.deleted_at IS NOT NULL
+RETURNING id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at
 `
 
 type CreateAssetEvseParams struct {
@@ -111,6 +132,8 @@ type CreateAssetEvseParams struct {
 	Status            string      `db:"status" json:"status"`
 }
 
+// A deleted EVSE with the OCPP EVSE id of the station comes back with its id; an EVSE
+// that is not deleted keeps the key, and no row is returned.
 func (q *Queries) CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams) (AssetEvse, error) {
 	row := q.db.QueryRow(ctx, CreateAssetEvse,
 		arg.ID,
@@ -135,6 +158,7 @@ func (q *Queries) CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -147,7 +171,29 @@ INSERT INTO asset_locations (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
 )
-RETURNING id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref
+ON CONFLICT (party_ref, ocpi_id) DO UPDATE SET
+    org_id = EXCLUDED.org_id,
+    name = EXCLUDED.name,
+    address = EXCLUDED.address,
+    city = EXCLUDED.city,
+    postal_code = EXCLUDED.postal_code,
+    state = EXCLUDED.state,
+    country = EXCLUDED.country,
+    latitude = EXCLUDED.latitude,
+    longitude = EXCLUDED.longitude,
+    time_zone = EXCLUDED.time_zone,
+    parking_type = EXCLUDED.parking_type,
+    publish = EXCLUDED.publish,
+    opening_times = EXCLUDED.opening_times,
+    facilities = EXCLUDED.facilities,
+    charging_when_closed = EXCLUDED.charging_when_closed,
+    external_refs = EXCLUDED.external_refs,
+    default_tariff_ref = EXCLUDED.default_tariff_ref,
+    deleted_at = NULL,
+    version = asset_locations.version + 1,
+    updated_at = NOW()
+WHERE asset_locations.deleted_at IS NOT NULL
+RETURNING id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at
 `
 
 type CreateAssetLocationParams struct {
@@ -173,6 +219,8 @@ type CreateAssetLocationParams struct {
 	DefaultTariffRef   pgtype.UUID `db:"default_tariff_ref" json:"default_tariff_ref"`
 }
 
+// A deleted location with the OCPI id of the party comes back with its id; a location
+// that is not deleted keeps the key, and no row is returned.
 func (q *Queries) CreateAssetLocation(ctx context.Context, arg CreateAssetLocationParams) (AssetLocation, error) {
 	row := q.db.QueryRow(ctx, CreateAssetLocation,
 		arg.ID,
@@ -221,12 +269,14 @@ func (q *Queries) CreateAssetLocation(ctx context.Context, arg CreateAssetLocati
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DefaultTariffRef,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const DeleteAssetConnector = `-- name: DeleteAssetConnector :exec
-DELETE FROM asset_connectors WHERE id = $1
+DELETE FROM asset_connectors c USING asset_evses e
+WHERE c.id = $1 AND e.id = c.evse_uid AND e.deleted_at IS NULL
 `
 
 func (q *Queries) DeleteAssetConnector(ctx context.Context, id pgtype.UUID) error {
@@ -234,28 +284,48 @@ func (q *Queries) DeleteAssetConnector(ctx context.Context, id pgtype.UUID) erro
 	return err
 }
 
-const DeleteAssetEvse = `-- name: DeleteAssetEvse :exec
-DELETE FROM asset_evses WHERE id = $1
+const DeleteAssetConnectorsOfEvse = `-- name: DeleteAssetConnectorsOfEvse :exec
+DELETE FROM asset_connectors WHERE evse_uid = $1
 `
 
+// The connectors of an EVSE that comes back are replaced by those of the create.
+func (q *Queries) DeleteAssetConnectorsOfEvse(ctx context.Context, evseUid pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, DeleteAssetConnectorsOfEvse, evseUid)
+	return err
+}
+
+const DeleteAssetEvse = `-- name: DeleteAssetEvse :exec
+UPDATE asset_evses SET deleted_at = NOW(), version = version + 1, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+// An EVSE is deleted at most once; its connectors stay with it.
 func (q *Queries) DeleteAssetEvse(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, DeleteAssetEvse, id)
 	return err
 }
 
-const DeleteAssetLocation = `-- name: DeleteAssetLocation :exec
-DELETE FROM asset_locations WHERE id = $1
+const DeleteAssetLocation = `-- name: DeleteAssetLocation :execrows
+UPDATE asset_locations SET deleted_at = NOW(), version = version + 1, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
 `
 
-func (q *Queries) DeleteAssetLocation(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, DeleteAssetLocation, id)
-	return err
+// A location is deleted at most once; the stations at it have no location any more.
+func (q *Queries) DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, DeleteAssetLocation, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const GetAssetConnector = `-- name: GetAssetConnector :one
-SELECT id, org_id, evse_uid, ocpp_connector_id, ocpi_id, standard, format, power_type, max_voltage, max_amperage, max_electric_power, tariff_ref, adhoc_tariff_ref, version, created_at, updated_at FROM asset_connectors WHERE id = $1
+SELECT c.id, c.org_id, c.evse_uid, c.ocpp_connector_id, c.ocpi_id, c.standard, c.format, c.power_type, c.max_voltage, c.max_amperage, c.max_electric_power, c.tariff_ref, c.adhoc_tariff_ref, c.version, c.created_at, c.updated_at FROM asset_connectors c
+JOIN asset_evses e ON e.id = c.evse_uid
+WHERE c.id = $1 AND e.deleted_at IS NULL
 `
 
+// A connector of a deleted EVSE is deleted with it.
 func (q *Queries) GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error) {
 	row := q.db.QueryRow(ctx, GetAssetConnector, id)
 	var i AssetConnector
@@ -283,7 +353,7 @@ func (q *Queries) GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetC
 const GetAssetConnectorByOcpp = `-- name: GetAssetConnectorByOcpp :one
 SELECT c.id, c.org_id, c.evse_uid, c.ocpp_connector_id, c.ocpi_id, c.standard, c.format, c.power_type, c.max_voltage, c.max_amperage, c.max_electric_power, c.tariff_ref, c.adhoc_tariff_ref, c.version, c.created_at, c.updated_at FROM asset_connectors c
 JOIN asset_evses e ON e.id = c.evse_uid
-WHERE e.station_key = $1 AND e.ocpp_evse_id = $2 AND c.ocpp_connector_id = $3
+WHERE e.station_key = $1 AND e.ocpp_evse_id = $2 AND c.ocpp_connector_id = $3 AND e.deleted_at IS NULL
 `
 
 type GetAssetConnectorByOcppParams struct {
@@ -317,7 +387,7 @@ func (q *Queries) GetAssetConnectorByOcpp(ctx context.Context, arg GetAssetConne
 }
 
 const GetAssetEvse = `-- name: GetAssetEvse :one
-SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at FROM asset_evses WHERE id = $1
+SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at FROM asset_evses WHERE id = $1
 `
 
 func (q *Queries) GetAssetEvse(ctx context.Context, id pgtype.UUID) (AssetEvse, error) {
@@ -335,12 +405,13 @@ func (q *Queries) GetAssetEvse(ctx context.Context, id pgtype.UUID) (AssetEvse, 
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const GetAssetEvseByOcpp = `-- name: GetAssetEvseByOcpp :one
-SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at FROM asset_evses WHERE station_key = $1 AND ocpp_evse_id = $2
+SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at FROM asset_evses WHERE station_key = $1 AND ocpp_evse_id = $2
 `
 
 type GetAssetEvseByOcppParams struct {
@@ -363,14 +434,16 @@ func (q *Queries) GetAssetEvseByOcpp(ctx context.Context, arg GetAssetEvseByOcpp
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const GetAssetLocation = `-- name: GetAssetLocation :one
-SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref FROM asset_locations WHERE id = $1
+SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at FROM asset_locations WHERE id = $1
 `
 
+// The gets find deleted records too.
 func (q *Queries) GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLocation, error) {
 	row := q.db.QueryRow(ctx, GetAssetLocation, id)
 	var i AssetLocation
@@ -398,12 +471,13 @@ func (q *Queries) GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DefaultTariffRef,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const GetAssetLocationByOcpiId = `-- name: GetAssetLocationByOcpiId :one
-SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref FROM asset_locations WHERE party_ref = $1 AND ocpi_id = $2
+SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at FROM asset_locations WHERE party_ref = $1 AND ocpi_id = $2
 `
 
 type GetAssetLocationByOcpiIdParams struct {
@@ -438,6 +512,7 @@ func (q *Queries) GetAssetLocationByOcpiId(ctx context.Context, arg GetAssetLoca
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DefaultTariffRef,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -486,7 +561,7 @@ func (q *Queries) ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgt
 }
 
 const ListAssetEvsesByLocation = `-- name: ListAssetEvsesByLocation :many
-SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at FROM asset_evses WHERE location_id = $1 ORDER BY ocpp_evse_id, station_key
+SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at FROM asset_evses WHERE location_id = $1 AND deleted_at IS NULL ORDER BY ocpp_evse_id, station_key
 `
 
 func (q *Queries) ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error) {
@@ -510,6 +585,44 @@ func (q *Queries) ListAssetEvsesByLocation(ctx context.Context, locationID pgtyp
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListAssetEvsesByLocationWithDeleted = `-- name: ListAssetEvsesByLocationWithDeleted :many
+SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at FROM asset_evses WHERE location_id = $1 ORDER BY ocpp_evse_id, station_key
+`
+
+func (q *Queries) ListAssetEvsesByLocationWithDeleted(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error) {
+	rows, err := q.db.Query(ctx, ListAssetEvsesByLocationWithDeleted, locationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AssetEvse{}
+	for rows.Next() {
+		var i AssetEvse
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.LocationID,
+			&i.StationKey,
+			&i.OcppEvseID,
+			&i.EvseID,
+			&i.PhysicalReference,
+			&i.Status,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -522,7 +635,7 @@ func (q *Queries) ListAssetEvsesByLocation(ctx context.Context, locationID pgtyp
 }
 
 const ListAssetEvsesByStation = `-- name: ListAssetEvsesByStation :many
-SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at FROM asset_evses WHERE station_key = $1 ORDER BY ocpp_evse_id
+SELECT id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at FROM asset_evses WHERE station_key = $1 AND deleted_at IS NULL ORDER BY ocpp_evse_id
 `
 
 func (q *Queries) ListAssetEvsesByStation(ctx context.Context, stationKey string) ([]AssetEvse, error) {
@@ -546,6 +659,7 @@ func (q *Queries) ListAssetEvsesByStation(ctx context.Context, stationKey string
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -558,8 +672,9 @@ func (q *Queries) ListAssetEvsesByStation(ctx context.Context, stationKey string
 }
 
 const ListAssetLocations = `-- name: ListAssetLocations :many
-SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref FROM asset_locations
+SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at FROM asset_locations
 WHERE org_id = ANY($1::uuid[])
+  AND deleted_at IS NULL
   AND ($2::text IS NULL OR party_ref = $2::text)
   AND ($3::boolean IS NULL OR publish = $3::boolean)
   AND ($4::text IS NULL
@@ -622,6 +737,61 @@ func (q *Queries) ListAssetLocations(ctx context.Context, arg ListAssetLocations
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DefaultTariffRef,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListAssetLocationsByParty = `-- name: ListAssetLocationsByParty :many
+SELECT id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at FROM asset_locations WHERE org_id = $1 AND party_ref = $2 ORDER BY id
+`
+
+type ListAssetLocationsByPartyParams struct {
+	OrgID    pgtype.UUID `db:"org_id" json:"org_id"`
+	PartyRef string      `db:"party_ref" json:"party_ref"`
+}
+
+func (q *Queries) ListAssetLocationsByParty(ctx context.Context, arg ListAssetLocationsByPartyParams) ([]AssetLocation, error) {
+	rows, err := q.db.Query(ctx, ListAssetLocationsByParty, arg.OrgID, arg.PartyRef)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AssetLocation{}
+	for rows.Next() {
+		var i AssetLocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.PartyRef,
+			&i.OcpiID,
+			&i.Name,
+			&i.Address,
+			&i.City,
+			&i.PostalCode,
+			&i.State,
+			&i.Country,
+			&i.Latitude,
+			&i.Longitude,
+			&i.TimeZone,
+			&i.ParkingType,
+			&i.Publish,
+			&i.OpeningTimes,
+			&i.Facilities,
+			&i.ChargingWhenClosed,
+			&i.ExternalRefs,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DefaultTariffRef,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -708,7 +878,7 @@ const MoveStationEvses = `-- name: MoveStationEvses :exec
 
 UPDATE asset_evses
 SET location_id = $1, version = version + 1, updated_at = NOW()
-WHERE station_key = $2 AND location_id <> $1
+WHERE station_key = $2 AND location_id <> $1 AND deleted_at IS NULL
 `
 
 type MoveStationEvsesParams struct {
@@ -723,10 +893,30 @@ func (q *Queries) MoveStationEvses(ctx context.Context, arg MoveStationEvsesPara
 	return err
 }
 
+const PurgeDeletedLocationEvses = `-- name: PurgeDeletedLocationEvses :exec
+DELETE FROM asset_evses WHERE location_id = $1 AND deleted_at IS NOT NULL
+`
+
+func (q *Queries) PurgeDeletedLocationEvses(ctx context.Context, locationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, PurgeDeletedLocationEvses, locationID)
+	return err
+}
+
+const PurgeDeletedStationEvses = `-- name: PurgeDeletedStationEvses :exec
+DELETE FROM asset_evses WHERE station_key = $1 AND deleted_at IS NOT NULL
+`
+
+// The deleted EVSEs of a station that moves to another org, or at a location that does,
+// go for good: they belong to the old org (their connectors go with them).
+func (q *Queries) PurgeDeletedStationEvses(ctx context.Context, stationKey string) error {
+	_, err := q.db.Exec(ctx, PurgeDeletedStationEvses, stationKey)
+	return err
+}
+
 const RemoveStationEvses = `-- name: RemoveStationEvses :exec
 UPDATE asset_evses
 SET status = 'REMOVED', version = version + 1, updated_at = NOW()
-WHERE station_key = $1 AND status <> 'REMOVED'
+WHERE station_key = $1 AND status <> 'REMOVED' AND deleted_at IS NULL
 `
 
 func (q *Queries) RemoveStationEvses(ctx context.Context, stationKey string) error {
@@ -786,7 +976,8 @@ UPDATE asset_locations l SET
 WHERE l.id = $3::uuid
   AND NOT EXISTS (
         SELECT 1 FROM asset_evses e
-        WHERE e.location_id = $3::uuid AND e.station_key <> $4::text)
+        WHERE e.location_id = $3::uuid AND e.station_key <> $4::text
+          AND e.deleted_at IS NULL)
   AND NOT EXISTS (
         SELECT 1 FROM charge_stations cs
         WHERE cs.location_id = $3::uuid AND cs.charge_station_id <> $4::text)
@@ -897,6 +1088,15 @@ func (q *Queries) TransferVariableMonitoring(ctx context.Context, arg TransferVa
 	return err
 }
 
+const UnsetStationsLocation = `-- name: UnsetStationsLocation :exec
+UPDATE charge_stations SET location_id = NULL, updated_at = NOW() WHERE location_id = $1
+`
+
+func (q *Queries) UnsetStationsLocation(ctx context.Context, locationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, UnsetStationsLocation, locationID)
+	return err
+}
+
 const UpdateAssetConnector = `-- name: UpdateAssetConnector :one
 UPDATE asset_connectors SET
     ocpp_connector_id = $1,
@@ -911,7 +1111,8 @@ UPDATE asset_connectors SET
     adhoc_tariff_ref = $10,
     version = version + 1,
     updated_at = NOW()
-WHERE id = $11 AND version = $12
+WHERE asset_connectors.id = $11 AND asset_connectors.version = $12
+  AND EXISTS (SELECT 1 FROM asset_evses e WHERE e.id = asset_connectors.evse_uid AND e.deleted_at IS NULL)
 RETURNING id, org_id, evse_uid, ocpp_connector_id, ocpi_id, standard, format, power_type, max_voltage, max_amperage, max_electric_power, tariff_ref, adhoc_tariff_ref, version, created_at, updated_at
 `
 
@@ -978,8 +1179,8 @@ UPDATE asset_evses SET
     status = $6,
     version = version + 1,
     updated_at = NOW()
-WHERE id = $7 AND version = $8
-RETURNING id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at
+WHERE id = $7 AND version = $8 AND deleted_at IS NULL
+RETURNING id, org_id, location_id, station_key, ocpp_evse_id, evse_id, physical_reference, status, version, created_at, updated_at, deleted_at
 `
 
 type UpdateAssetEvseParams struct {
@@ -1018,6 +1219,7 @@ func (q *Queries) UpdateAssetEvse(ctx context.Context, arg UpdateAssetEvseParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -1044,8 +1246,8 @@ UPDATE asset_locations SET
     default_tariff_ref = $18,
     version = version + 1,
     updated_at = NOW()
-WHERE id = $19 AND version = $20
-RETURNING id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref
+WHERE id = $19 AND version = $20 AND deleted_at IS NULL
+RETURNING id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at
 `
 
 type UpdateAssetLocationParams struct {
@@ -1120,6 +1322,7 @@ func (q *Queries) UpdateAssetLocation(ctx context.Context, arg UpdateAssetLocati
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DefaultTariffRef,
+		&i.DeletedAt,
 	)
 	return i, err
 }
