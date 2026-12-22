@@ -71,6 +71,17 @@ func (q *Queries) ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams
 	return items, nil
 }
 
+const CountDueOcpiPushes = `-- name: CountDueOcpiPushes :one
+SELECT count(*) FROM ocpi_push_queue WHERE status = 'pending' AND next_attempt_at <= $1
+`
+
+func (q *Queries) CountDueOcpiPushes(ctx context.Context, nextAttemptAt pgtype.Timestamptz) (int64, error) {
+	row := q.db.QueryRow(ctx, CountDueOcpiPushes, nextAttemptAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const CountOcpiLocationIndex = `-- name: CountOcpiLocationIndex :one
 SELECT count(*) FROM ocpi_location_index
 WHERE party_ref = $1

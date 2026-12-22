@@ -708,6 +708,18 @@ func (s *Store) FailOcpiPushes(_ context.Context, connectionId string, modules [
 		}), nil
 }
 
+func (s *Store) CountDueOcpiPushes(_ context.Context, now time.Time) (int64, error) {
+	s.Lock()
+	defer s.Unlock()
+	var n int64
+	for _, item := range s.ocpiPushes {
+		if item.Status == store.OcpiPushPending && !item.NextAttemptAt.After(now) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *Store) PurgeFailedOcpiPushes(_ context.Context, olderThan time.Time) (int64, error) {
 	s.Lock()
 	defer s.Unlock()

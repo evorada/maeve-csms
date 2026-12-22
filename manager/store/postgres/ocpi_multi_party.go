@@ -808,6 +808,14 @@ func (s *Store) FailOcpiPushes(ctx context.Context, connectionId string, modules
 	return n, nil
 }
 
+func (s *Store) CountDueOcpiPushes(ctx context.Context, now time.Time) (int64, error) {
+	n, err := s.readQueries(ctx).CountDueOcpiPushes(ctx, toPgTimestamptz(now.UTC()))
+	if err != nil {
+		return 0, fmt.Errorf("count due ocpi pushes: %w", err)
+	}
+	return n, nil
+}
+
 func (s *Store) PurgeFailedOcpiPushes(ctx context.Context, olderThan time.Time) (int64, error) {
 	n, err := s.writeQueries(ctx).PurgeFailedOcpiPushes(ctx, toPgTimestamptz(olderThan.UTC()))
 	if err != nil {

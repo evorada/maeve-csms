@@ -202,6 +202,19 @@ Configuration is defined in TOML.
 | ocpi.tokens   | token_a_lifetime            | string | How long a token A that the manager issued works, e.g. `"720h"` (the default) |
 | ocpi.pagination | default_limit             | int    | The number of objects in a page when a peer asks for no limit. Default `100` |
 | ocpi.pagination | max_limit                 | int    | The largest page a peer gets, whatever limit it asks for. Default `100`; not below `default_limit` |
+| ocpi.push     | enabled                     | bool   | `multi_party` only: push the changes of the objects of the parties to the peers. Default `true` |
+| ocpi.push     | workers                     | int    | How many pushes are sent at once. Default `4` |
+| ocpi.push     | batch_size                  | int    | How many due pushes are taken from the queue at once. Default `50` |
+| ocpi.push     | per_connection_in_flight    | int    | How many pushes are sent to one connection at once. Default `4` |
+| ocpi.push     | poll_interval               | string | The pause before the queue is read again when it had no full batch. Default `"1s"` |
+| ocpi.push     | lease                       | string | How long a push that was taken is held; one that is not done by then is taken again (by any replica). Default `"2m"` |
+| ocpi.push     | initial_backoff             | string | The wait before a failed push is sent again, doubled on every failure. Default `"10s"` |
+| ocpi.push     | max_backoff                 | string | The longest wait between two tries. Default `"1h"`; not below `initial_backoff` |
+| ocpi.push     | defer_while_held            | string | The wait of a push to a connection that is not connected (suspended, failed) or of a party that is not active. Default `"5m"` |
+| ocpi.push     | max_age                     | string | A push that still fails this long after it was queued is failed for good. Default `"24h"`; `"0s"`: never |
+| ocpi.push     | sync_failed_after           | int    | The failures in a row of a module of a connection that write the event `ocpi.module.sync_failed`. Default `10` |
+| ocpi.push     | failed_retention            | string | How long failed pushes are kept. Default `"720h"`; `"0s"`: kept until the connection is closed |
+| ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -456,6 +469,26 @@ In `multi_party` mode:
   with its OCPP EVSE id, comes back with its id. A deleted connector is gone. An EVSE without connectors is left
   out. A suspended or cancelled tenant is served, like every other
   module; a connection with the module disabled gets `404`.
+* The changes are pushed to the peers (`[ocpi.push]`): a change of a location, an EVSE or a connector (the event
+  `location.updated`) queues a `PUT` of the location, and a change of the status of a connector or of the
+  connection of a station queues a `PATCH` of the status of its EVSEs, for every `connected` connection whose
+  peer takes the module (a `RECEIVER` endpoint, module not disabled) and that sees the location. A location
+  whose `publish` is turned off gets a last `PUT` (`publish: false`) to every peer. A suspended connection keeps
+  its pushes until it is connected again; a closed one drops them. Pushes of one object go in their order; the
+  queue keeps one pending push of an object, so twenty changes of a status in a row make one call. A peer that
+  does not know an EVSE of a `PATCH` gets the whole location. A push that fails is tried again with a growing
+  wait; one that the peer refuses (`4xx`, an OCPI error status) is `failed` at once, any other one when it still
+  fails `max_age` after it was queued. The pushes of a suspended or cancelled tenant are sent; those of a tenant whose
+  data is being purged are dropped. The changes come from the domain events through the durable consumer
+  `consumer_durable` of the stream of `[events]`: without NATS or with events disabled only the sync below
+  pushes (a warning says so at the start). The consumer starts at the events that come after it was created.
+  The API:
+  * `POST /api/v0/ocpi/connections/{connectionId}:sync` with `{"module": "locations"}` queues a `PUT` of every
+    location of the party that the connection sees (`202`, with how many); `409` when the connection is not
+    `connected` or its peer does not take the module, `400` for a module that cannot be synced yet;
+  * `GET /api/v0/ocpi/connections/{connectionId}/pushes?status=pending|failed&limit=` lists the queued pushes
+    with their tries and last error, and `POST /api/v0/ocpi/connections/{connectionId}/pushes/{pushId}:retry`
+    queues a failed one again (`409` when it is not failed).
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
@@ -470,6 +503,9 @@ In `multi_party` mode:
   with it.
 * `maeve_ocpi_requests_total{module,method,status_code}` counts the requests of the peers by module, method and
   the OCPI status code of the answer (`none` for a plain `404`).
+* `maeve_ocpi_push_total{module,outcome}` counts the pushes by outcome (`delivered`, `retried`, `failed`,
+  `skipped`), `maeve_ocpi_push_due` is the number of due pushes (counted every minute) and
+  `maeve_ocpi_push_latency_seconds{module}` is the time from the queueing of a push to its delivery.
 
 ## Transport settings
 
@@ -619,7 +655,9 @@ The OCPI connections of `[ocpi] mode = "multi_party"` write `ocpi.connection.est
 registration or an update of the credentials, in either direction: `reason` is
 `registered` or `updated`), `ocpi.connection.failed` (a registration with a peer that
 failed, with the reason) and `ocpi.connection.closed` (`by` is `peer` or `us`), with the
-party and the roles of the peer and never a token.
+party and the roles of the peer and never a token. `ocpi.module.sync_failed` is written when the
+pushes of a module of a connection failed `sync_failed_after` times in a row, and when a push
+is failed for good, with the connection, the module, the object and the error.
 
 ```toml
 [events]

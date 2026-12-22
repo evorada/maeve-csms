@@ -29,7 +29,9 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
@@ -116,6 +118,14 @@ type Config struct {
 	// OcpiLocations renders the locations of the OCPI locations module. Set in multi_party
 	// mode only.
 	OcpiLocations *render.LocationRenderer
+	// OcpiPushWorker sends the pushes of the OCPI push queue to the peers, OcpiPushEnqueuer
+	// enqueues them from the domain events that OcpiPushConsumer (the durable name of the
+	// NATS consumer) reads, and OcpiSyncers enqueue the objects of a module for the sync
+	// operation of the API. Set in multi_party mode with [ocpi.push] enabled only.
+	OcpiPushWorker   *push.Worker
+	OcpiPushEnqueuer *push.Enqueuer
+	OcpiPushConsumer string
+	OcpiSyncers      []push.Syncer
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -808,6 +818,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			if err == nil {
 				c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
 				c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage}
+				if multiParty.push != nil {
+					getOcpiPush(c, multiParty.push)
+				}
 			}
 		}
 		if err != nil {
@@ -861,6 +874,21 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 		Events: builder, Peer: c.OcpiPeer, Sealer: c.OcpiTokenSealer, Clock: clock.RealClock{},
 		Config: connections.Config{PublicURLTemplate: c.OcpiCpo.PublicURLTemplate, InternalHostSuffix: o.Peer.InternalHostSuffix},
 	}
+}
+
+// getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes and
+// the syncers of the sync operation of the API.
+func getOcpiPush(c *Config, p *ocpiPushSettings) {
+	locations := &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Retry: p.retry}
+	c.OcpiPushWorker = &push.Worker{
+		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
+		Client:    c.OcpiPeer,
+		Renderers: map[v221.ModuleID]push.Renderer{v221.ModuleLocations: locations},
+		Events:    c.Events, Clock: clock.RealClock{}, Config: p.worker,
+	}
+	c.OcpiPushEnqueuer = &push.Enqueuer{Pushes: c.Storage, Connections: c.Storage, Index: c.Storage, Assets: c.Storage, Clock: clock.RealClock{}}
+	c.OcpiPushConsumer = p.consumer
+	c.OcpiSyncers = []push.Syncer{&push.LocationSyncer{Assets: c.Storage, Index: c.Storage, Pushes: c.Storage}}
 }
 
 func getOcpiApi(o *OcpiConfig, engine store.Engine, httpClient *http.Client, defaultOrgId string) (ocpi.Api, error) {

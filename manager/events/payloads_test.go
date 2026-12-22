@@ -457,6 +457,16 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"connection_id":"0193b2c4-0000-7000-8000-0000000000c1","party_ref":"cpo-1","party_code":"DEACM",` +
 				`"peer_name":"An eMSP","by":"us"}`,
 		},
+		"ocpi.module.sync_failed": {
+			payload: events.OcpiModuleSyncFailedData{
+				ConnectionId: "0193b2c4-0000-7000-8000-0000000000c1", PartyRef: "cpo-1", Module: "locations",
+				Direction: "push", ObjectKey: "0193b2c4-0000-7000-8000-000000000001", ConsecutiveFailures: 10,
+				Error: "the peer answered HTTP 503",
+			},
+			want: `{"connection_id":"0193b2c4-0000-7000-8000-0000000000c1","party_ref":"cpo-1","module":"locations",` +
+				`"direction":"push","object_key":"0193b2c4-0000-7000-8000-000000000001","consecutive_failures":10,` +
+				`"error":"the peer answered HTTP 503"}`,
+		},
 		"location.updated of a location": {
 			payload: events.LocationUpdatedData{LocationId: "0193b2c4-0000-7000-8000-000000000001", OcpiId: "LOC1",
 				PartyRef: "cpo-1", Change: events.LocationChangeUpdated, PublishChanged: true},
@@ -489,7 +499,7 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 32)
+	assert.Len(t, events.AllTypes, 33)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
@@ -499,6 +509,7 @@ func TestAllTypesCanBeEmitted(t *testing.T) {
 		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
 		"tenant.archive_completed", "tenant.archive_failed", "tenant.purged", "tenant.purge_failed",
 		"ocpi.connection.established", "ocpi.connection.failed", "ocpi.connection.closed",
+		"ocpi.module.sync_failed",
 	}, events.AllTypes)
 
 	s := inmemory.NewStore(clocktest.NewFakePassiveClock(testNow))

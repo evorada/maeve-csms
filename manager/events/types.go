@@ -44,6 +44,8 @@ const (
 	TypeOcpiConnectionEstablished = "ocpi.connection.established"
 	TypeOcpiConnectionFailed      = "ocpi.connection.failed"
 	TypeOcpiConnectionClosed      = "ocpi.connection.closed"
+	// TypeOcpiModuleSyncFailed is a module of an OCPI connection whose pushes fail
+	TypeOcpiModuleSyncFailed = "ocpi.module.sync_failed"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -106,6 +108,7 @@ var AllTypes = []string{
 	TypeOcpiConnectionEstablished,
 	TypeOcpiConnectionFailed,
 	TypeOcpiConnectionClosed,
+	TypeOcpiModuleSyncFailed,
 }
 
 // The changes that a location.updated event reports.

@@ -229,6 +229,12 @@ paths:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}'
   /ocpi/connections/{connectionId}:rotate-token:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:rotate-token'
+  /ocpi/connections/{connectionId}:sync:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:sync'
+  /ocpi/connections/{connectionId}/pushes:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes'
+  /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes~1{pushId}:retry'
 components:
   securitySchemes:
     bearerAuth:
@@ -684,6 +690,16 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnection'
     OcpiConnectionList:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionList'
+    OcpiSyncRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiSyncRequest'
+    OcpiSyncResult:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiSyncResult'
+    OcpiPushStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushStatus'
+    OcpiPushItem:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushItem'
+    OcpiPushList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushList'
     OcpiConnectionCreate:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionCreate'
     OcpiConnectionCreated:

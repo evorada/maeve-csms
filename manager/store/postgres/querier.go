@@ -50,6 +50,7 @@ type Querier interface {
 	CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error)
 	CountDeviceModelVariables(ctx context.Context, arg CountDeviceModelVariablesParams) (int64, error)
 	CountDeviceReports(ctx context.Context, chargeStationID string) (int64, error)
+	CountDueOcpiPushes(ctx context.Context, nextAttemptAt pgtype.Timestamptz) (int64, error)
 	CountInventoryConnectors(ctx context.Context, arg CountInventoryConnectorsParams) (int64, error)
 	CountInventoryLocations(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	CountInventoryStations(ctx context.Context, arg CountInventoryStationsParams) (int64, error)

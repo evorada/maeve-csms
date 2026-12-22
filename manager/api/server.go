@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -57,6 +58,9 @@ type Server struct {
 	// ocpiConnections runs the OCPI connections of multi-party OCPI; nil when OCPI is not
 	// multi-party (the operations answer 404)
 	ocpiConnections *connections.Service
+	// ocpiSyncers enqueue the objects of a module for the sync of a connection, by module;
+	// empty when the pushes are off (the sync answers 409)
+	ocpiSyncers map[string]push.Syncer
 }
 
 // TariffSyncer configures the TariffCostCtrlr of the OCPP 2.0.1 charge stations with

@@ -239,6 +239,9 @@ WHERE connection_id = $1 AND status = 'pending'
 -- name: PurgeFailedOcpiPushes :execrows
 DELETE FROM ocpi_push_queue WHERE status = 'failed' AND updated_at < $1;
 
+-- name: CountDueOcpiPushes :one
+SELECT count(*) FROM ocpi_push_queue WHERE status = 'pending' AND next_attempt_at <= $1;
+
 -- Location index
 
 -- name: TouchOcpiLocation :exec

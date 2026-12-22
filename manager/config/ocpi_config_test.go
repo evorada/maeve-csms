@@ -16,6 +16,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 )
 
 const legacyOcpi = `
@@ -121,6 +123,33 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Equal(t, connections.Config{PublicURLTemplate: "https://{slug}.ocpi.example.com"}, settings.OcpiConnections.Config,
 			"no internal_host_suffix: the internal kind is refused")
 		assert.Same(t, settings.OcpiPeer, settings.OcpiConnections.Peer)
+
+		require.NotNil(t, settings.OcpiPushWorker, "pushes are on by default")
+		assert.Equal(t, push.Config{
+			Workers: 4, BatchSize: 50, PerConnectionInFlight: 4,
+			PollInterval: time.Second, Lease: 2 * time.Minute,
+			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour,
+			DeferWhileHeld: 5 * time.Minute, FailedRetention: 720 * time.Hour,
+		}, settings.OcpiPushWorker.Config)
+		assert.Same(t, settings.OcpiPeer, settings.OcpiPushWorker.Client)
+		locations, ok := settings.OcpiPushWorker.Renderers[v221.ModuleLocations].(*push.LocationsRenderer)
+		require.True(t, ok)
+		assert.Equal(t, push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 10}, locations.Retry)
+		assert.Same(t, settings.OcpiLocations, locations.Locations)
+		assert.NotNil(t, settings.OcpiPushEnqueuer)
+		assert.Equal(t, push.DefaultConsumer, settings.OcpiPushConsumer)
+		require.Len(t, settings.OcpiSyncers, 1)
+		assert.Equal(t, v221.ModuleLocations, settings.OcpiSyncers[0].Module())
+	})
+
+	t.Run("multi_party without pushes", func(t *testing.T) {
+		t.Setenv("OCPI_TOKEN_KEYS", "k1:"+key1)
+		settings, err := configure(t, multiPartyOcpi+"\n[ocpi.push]\nenabled = false\n")
+		require.NoError(t, err)
+		assert.NotNil(t, settings.OcpiConnections)
+		assert.Nil(t, settings.OcpiPushWorker)
+		assert.Nil(t, settings.OcpiPushEnqueuer)
+		assert.Empty(t, settings.OcpiSyncers, "the sync operation answers 409")
 	})
 
 	t.Run("multi_party with every setting", func(t *testing.T) {
@@ -147,6 +176,21 @@ token_a_lifetime = "24h"
 [ocpi.pagination]
 default_limit = 20
 max_limit = 50
+
+[ocpi.push]
+enabled = true
+workers = 2
+batch_size = 10
+per_connection_in_flight = 1
+poll_interval = "500ms"
+lease = "1m"
+initial_backoff = "1s"
+max_backoff = "10m"
+defer_while_held = "1m"
+max_age = "0s"
+sync_failed_after = 0
+failed_retention = "0s"
+consumer_durable = "ocpi-push-2"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, cpo.Config{
@@ -161,6 +205,16 @@ max_limit = 50
 		assert.Equal(t, "k2", sealed.KeyId, "the active key seals")
 		assert.Equal(t, connections.Config{PublicURLTemplate: "http://{slug}.ocpi.localhost:9411", InternalHostSuffix: ".ocpi.example.com"},
 			settings.OcpiConnections.Config)
+		assert.Equal(t, push.Config{
+			Workers: 2, BatchSize: 10, PerConnectionInFlight: 1,
+			PollInterval: 500 * time.Millisecond, Lease: time.Minute,
+			InitialBackoff: time.Second, MaxBackoff: 10 * time.Minute,
+			DeferWhileHeld: time.Minute,
+		}, settings.OcpiPushWorker.Config, "failed_retention 0s keeps the failed pushes")
+		locations := settings.OcpiPushWorker.Renderers[v221.ModuleLocations].(*push.LocationsRenderer)
+		assert.Equal(t, push.RetryPolicy{SyncFailedAfter: 10}, locations.Retry,
+			"max_age 0s never gives up; sync_failed_after 0 is not set, so the default stays")
+		assert.Equal(t, "ocpi-push-2", settings.OcpiPushConsumer)
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -218,6 +272,22 @@ max_limit = 50
 			"a page limit above the largest": {
 				from: "[ocpi.tokens]", to: "[ocpi.pagination]\ndefault_limit = 200\n\n[ocpi.tokens]",
 				want: "ocpi.pagination",
+			},
+			"no push workers": {
+				from: "[ocpi.tokens]", to: "[ocpi.push]\nworkers = -1\n\n[ocpi.tokens]",
+				want: "ocpi.push: workers (-1)",
+			},
+			"a push backoff that shrinks": {
+				from: "[ocpi.tokens]", to: "[ocpi.push]\ninitial_backoff = \"2h\"\n\n[ocpi.tokens]",
+				want: "ocpi.push: max_backoff (1h) must not be less than initial_backoff (2h)",
+			},
+			"a push lease that is not a duration": {
+				from: "[ocpi.tokens]", to: "[ocpi.push]\nlease = \"soon\"\n\n[ocpi.tokens]",
+				want: "ocpi.push.lease",
+			},
+			"a push consumer name with a dot": {
+				from: "[ocpi.tokens]", to: "[ocpi.push]\nconsumer_durable = \"ocpi.push\"\n\n[ocpi.tokens]",
+				want: "ocpi.push.consumer_durable",
 			},
 			"an internal host suffix without a dot": {
 				from: `egress_proxy_url = "http://egress-proxy.example.com:3128"`,

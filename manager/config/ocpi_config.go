@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"golang.org/x/exp/slog"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/ocpiurl"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 )
 
@@ -32,6 +34,21 @@ const (
 	defaultOcpiPageLimit      = 100
 )
 
+// The defaults of [ocpi.push].
+const (
+	defaultOcpiPushWorkers               = 4
+	defaultOcpiPushBatchSize             = 50
+	defaultOcpiPushPerConnectionInFlight = 4
+	defaultOcpiPushPollInterval          = "1s"
+	defaultOcpiPushLease                 = "2m"
+	defaultOcpiPushInitialBackoff        = "10s"
+	defaultOcpiPushMaxBackoff            = "1h"
+	defaultOcpiPushDeferWhileHeld        = "5m"
+	defaultOcpiPushMaxAge                = "24h"
+	defaultOcpiPushSyncFailedAfter       = 10
+	defaultOcpiPushFailedRetention       = "720h"
+)
+
 type OcpiConfig struct {
 	// Mode is "legacy" (also when empty) or "multi_party".
 	Mode string `mapstructure:"mode" toml:"mode" validate:"oneof=legacy multi_party"`
@@ -48,6 +65,26 @@ type OcpiConfig struct {
 	Peer              OcpiPeerConfig       `mapstructure:"peer" toml:"peer"`
 	Tokens            OcpiTokenConfig      `mapstructure:"tokens" toml:"tokens"`
 	Pagination        OcpiPaginationConfig `mapstructure:"pagination" toml:"pagination"`
+	Push              OcpiPushConfig       `mapstructure:"push" toml:"push"`
+}
+
+// OcpiPushConfig is the push worker of multi_party mode, which sends the objects of the
+// parties to the peers of their connections, and the consumer of the events that
+// enqueue the pushes.
+type OcpiPushConfig struct {
+	Enabled               *bool  `mapstructure:"enabled" toml:"enabled"` // nil is true
+	Workers               int    `mapstructure:"workers" toml:"workers"`
+	BatchSize             int    `mapstructure:"batch_size" toml:"batch_size"`
+	PerConnectionInFlight int    `mapstructure:"per_connection_in_flight" toml:"per_connection_in_flight"`
+	PollInterval          string `mapstructure:"poll_interval" toml:"poll_interval"`
+	Lease                 string `mapstructure:"lease" toml:"lease"`
+	InitialBackoff        string `mapstructure:"initial_backoff" toml:"initial_backoff"`
+	MaxBackoff            string `mapstructure:"max_backoff" toml:"max_backoff"`
+	DeferWhileHeld        string `mapstructure:"defer_while_held" toml:"defer_while_held"`
+	MaxAge                string `mapstructure:"max_age" toml:"max_age"` // "0s": never give up
+	SyncFailedAfter       int    `mapstructure:"sync_failed_after" toml:"sync_failed_after"`
+	FailedRetention       string `mapstructure:"failed_retention" toml:"failed_retention"` // "0s": keep them
+	ConsumerDurable       string `mapstructure:"consumer_durable" toml:"consumer_durable"`
 }
 
 type OcpiPeerConfig struct {
@@ -84,6 +121,18 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Tokens.TokenALifetime, defaultOcpiTokenALifetime)
 	setDefault(&o.Pagination.DefaultLimit, defaultOcpiPageLimit)
 	setDefault(&o.Pagination.MaxLimit, defaultOcpiPageLimit)
+	setDefault(&o.Push.Workers, defaultOcpiPushWorkers)
+	setDefault(&o.Push.BatchSize, defaultOcpiPushBatchSize)
+	setDefault(&o.Push.PerConnectionInFlight, defaultOcpiPushPerConnectionInFlight)
+	setDefault(&o.Push.PollInterval, defaultOcpiPushPollInterval)
+	setDefault(&o.Push.Lease, defaultOcpiPushLease)
+	setDefault(&o.Push.InitialBackoff, defaultOcpiPushInitialBackoff)
+	setDefault(&o.Push.MaxBackoff, defaultOcpiPushMaxBackoff)
+	setDefault(&o.Push.DeferWhileHeld, defaultOcpiPushDeferWhileHeld)
+	setDefault(&o.Push.MaxAge, defaultOcpiPushMaxAge)
+	setDefault(&o.Push.SyncFailedAfter, defaultOcpiPushSyncFailedAfter)
+	setDefault(&o.Push.FailedRetention, defaultOcpiPushFailedRetention)
+	setDefault(&o.Push.ConsumerDurable, push.DefaultConsumer)
 }
 
 func setDefault[T comparable](field *T, value T) {
@@ -97,6 +146,15 @@ func setDefault[T comparable](field *T, value T) {
 type ocpiSettings struct {
 	cpo  cpo.Config
 	peer peer.ClientConfig
+	// push is nil when [ocpi.push] is not enabled
+	push *ocpiPushSettings
+}
+
+// ocpiPushSettings are the parsed [ocpi.push] settings.
+type ocpiPushSettings struct {
+	worker   push.Config
+	retry    push.RetryPolicy
+	consumer string
 }
 
 // parseOcpiConfig checks the multi_party settings without reading the token keys. It
@@ -157,6 +215,55 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	}
 	if err := checkFilesSecretReference("ocpi.tokens.keys", o.Tokens.Keys, vault); err != nil {
 		return nil, err
+	}
+	if settings.push, err = parseOcpiPushConfig(&o.Push); err != nil {
+		return nil, err
+	}
+	return settings, nil
+}
+
+// parseOcpiPushConfig checks [ocpi.push]; it returns nil when the pushes are off.
+func parseOcpiPushConfig(p *OcpiPushConfig) (*ocpiPushSettings, error) {
+	if p.Enabled != nil && !*p.Enabled {
+		slog.Warn("ocpi: the objects of the parties are not pushed to the peers (ocpi.push.enabled = false)")
+		return nil, nil
+	}
+	switch {
+	case p.Workers < 1 || p.BatchSize < 1 || p.PerConnectionInFlight < 1:
+		return nil, fmt.Errorf("ocpi.push: workers (%d), batch_size (%d) and per_connection_in_flight (%d) must be at least 1",
+			p.Workers, p.BatchSize, p.PerConnectionInFlight)
+	case p.SyncFailedAfter < 0:
+		return nil, fmt.Errorf("ocpi.push.sync_failed_after must not be negative: %d", p.SyncFailedAfter)
+	case p.ConsumerDurable == "" || strings.ContainsAny(p.ConsumerDurable, ".*>/\\ \t\r\n"):
+		return nil, fmt.Errorf("ocpi.push.consumer_durable: not a valid consumer name: %q", p.ConsumerDurable)
+	}
+	settings := &ocpiPushSettings{
+		worker:   push.Config{Workers: p.Workers, BatchSize: p.BatchSize, PerConnectionInFlight: p.PerConnectionInFlight},
+		retry:    push.RetryPolicy{SyncFailedAfter: p.SyncFailedAfter},
+		consumer: p.ConsumerDurable,
+	}
+	for _, d := range []struct {
+		name      string
+		value     string
+		into      *time.Duration
+		allowZero bool
+	}{
+		{"ocpi.push.poll_interval", p.PollInterval, &settings.worker.PollInterval, false},
+		{"ocpi.push.lease", p.Lease, &settings.worker.Lease, false},
+		{"ocpi.push.initial_backoff", p.InitialBackoff, &settings.worker.InitialBackoff, false},
+		{"ocpi.push.max_backoff", p.MaxBackoff, &settings.worker.MaxBackoff, false},
+		{"ocpi.push.defer_while_held", p.DeferWhileHeld, &settings.worker.DeferWhileHeld, false},
+		{"ocpi.push.max_age", p.MaxAge, &settings.retry.MaxAge, true},
+		{"ocpi.push.failed_retention", p.FailedRetention, &settings.worker.FailedRetention, true},
+	} {
+		parsed, err := parsePositiveDuration(d.name, d.value, d.allowZero)
+		if err != nil {
+			return nil, err
+		}
+		*d.into = parsed
+	}
+	if settings.worker.MaxBackoff < settings.worker.InitialBackoff {
+		return nil, fmt.Errorf("ocpi.push: max_backoff (%s) must not be less than initial_backoff (%s)", p.MaxBackoff, p.InitialBackoff)
 	}
 	return settings, nil
 }

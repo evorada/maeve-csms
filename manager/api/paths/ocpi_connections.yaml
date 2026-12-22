@@ -471,3 +471,201 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /ocpi/connections/{connectionId}:sync:
+    post:
+      summary: Push all the objects of a module to the peer of an OCPI connection again
+      description: |
+        Queues a push of every object of the module that the connection sees: for
+        `locations` a `PUT` of each location of the party with `publish` on (all of them
+        for a connection of the kind `internal`), deleted ones too. The pushes are sent
+        in the background; `GET /ocpi/connections/{connectionId}/pushes` shows those that
+        wait or failed. Only `locations` can be synced so far. Works for a suspended
+        tenant too.
+      operationId: syncOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+      - name: connectionId
+        in: path
+        description: The id of the connection
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/schemas.yaml#/components/schemas/OcpiSyncRequest'
+      responses:
+        '202':
+          description: 'The pushes are queued'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/OcpiSyncResult'
+        '400':
+          description: 'An unknown module, or one that cannot be synced yet'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: 'Unauthorized'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: 'The caller does not have the permission of the operation'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: 'The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: 'The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, or the module is disabled), or the pushes are off (`[ocpi.push] enabled = false`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: 'Unexpected error'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/pushes:
+    get:
+      summary: List the queued pushes of an OCPI connection
+      description: |
+        The pushes to the peer of the connection that wait (`pending`, also those being
+        sent) or failed for good (`failed`), oldest first. A delivered push is not kept.
+      operationId: listOcpiConnectionPushes
+      x-permission: cpms.roaming.read
+      parameters:
+      - name: connectionId
+        in: path
+        description: The id of the connection
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: status
+        in: query
+        description: Only the pushes with the status; all when missing
+        required: false
+        schema:
+          $ref: '../schemas/schemas.yaml#/components/schemas/OcpiPushStatus'
+      - name: limit
+        in: query
+        description: The most pushes in the answer
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      responses:
+        '200':
+          description: 'The pushes'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/OcpiPushList'
+        '400':
+          description: 'A status or limit that is not valid'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: 'Unauthorized'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: 'The caller does not have the permission of the operation'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: 'The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: 'Unexpected error'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
+    post:
+      summary: Send a failed push of an OCPI connection again
+      description: |
+        Queues the failed push again, due at once. It renders the current state of its
+        object when it is sent. A push that fails again goes back to `failed` when it is
+        older than `[ocpi.push] max_age`.
+      operationId: retryOcpiConnectionPush
+      x-permission: cpms.roaming.write
+      parameters:
+      - name: connectionId
+        in: path
+        description: The id of the connection
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: pushId
+        in: path
+        description: The id of the push
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 'The push, queued again'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/OcpiPushItem'
+        '401':
+          description: 'Unauthorized'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: 'The caller does not have the permission of the operation'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: 'The connection or the push does not exist, the push is not one of the connection, or the connection belongs to an org outside the scope of the caller'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: 'The push is not `failed`, or the connection is closed'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: 'Unexpected error'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'

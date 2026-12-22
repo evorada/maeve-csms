@@ -655,3 +655,17 @@ type OcpiConnectionClosedData struct {
 	PeerName     string `json:"peer_name"`
 	By           string `json:"by"` // peer | us
 }
+
+// OcpiModuleSyncFailedData is the payload of ocpi.module.sync_failed: a push of an object
+// of a module to the peer of an OCPI connection failed for good, or the pushes of the
+// module failed ConsecutiveFailures times in a row. It is emitted in the org of the party;
+// its resource is the connection. Error says why in words that hold no token.
+type OcpiModuleSyncFailedData struct {
+	ConnectionId        string `json:"connection_id"`
+	PartyRef            string `json:"party_ref"`
+	Module              string `json:"module"`
+	Direction           string `json:"direction"` // push
+	ObjectKey           string `json:"object_key"`
+	ConsecutiveFailures int    `json:"consecutive_failures"`
+	Error               string `json:"error"`
+}

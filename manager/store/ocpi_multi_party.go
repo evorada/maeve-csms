@@ -533,6 +533,8 @@ type OcpiPushStore interface {
 	FailOcpiPushes(ctx context.Context, connectionId string, modules []string, errMsg string) (int64, error)
 	// PurgeFailedOcpiPushes deletes the failed items that last changed before olderThan.
 	PurgeFailedOcpiPushes(ctx context.Context, olderThan time.Time) (int64, error)
+	// CountDueOcpiPushes counts the pending items with next_attempt_at <= now.
+	CountDueOcpiPushes(ctx context.Context, now time.Time) (int64, error)
 }
 
 // ----- Location index (drives OCPI last_updated and date_from/date_to for locations) -----

@@ -875,6 +875,12 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		session.Module = "sessions"
 		enqueueOcpiPush(t, s, session)
 		enqueueOcpiPush(t, s, push(other, "LOC1", store.OcpiPushPut, "", later))
+		due, err := s.CountDueOcpiPushes(ctx, later.Add(-time.Second))
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), due, "the item in flight and those of later are not due")
+		due, err = s.CountDueOcpiPushes(ctx, later)
+		require.NoError(t, err)
+		assert.Equal(t, int64(3), due)
 
 		n, err := s.FailOcpiPushes(ctx, conn, []string{"locations"}, "the connection is suspended")
 		require.NoError(t, err)

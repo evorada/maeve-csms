@@ -36,7 +36,12 @@
 // and tenant.purge_failed when the purge ended without that. The OCPI connections of the
 // CPO parties of an org (multi-party OCPI) emit ocpi.connection.established,
 // ocpi.connection.failed and ocpi.connection.closed in the transaction that changes the
-// connection; their resource is the connection.
+// connection; their resource is the connection. The OCPI push worker emits
+// ocpi.module.sync_failed when a push fails for good or the pushes of a module of a
+// connection fail too often in a row; its resource is the connection.
+//
+// Consume hands the events of a durable JetStream consumer to a handler: the OCPI push
+// worker consumes the events that change what the peers see.
 //
 // # The envelope
 //

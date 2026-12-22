@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
@@ -57,6 +59,7 @@ func (p *stubPeer) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/2.2.1":
 		answer(http.StatusOK, 1000, map[string]any{"version": "2.2.1", "endpoints": []map[string]string{
 			{"identifier": "credentials", "role": "RECEIVER", "url": p.URL + "/credentials"},
+			{"identifier": "locations", "role": "RECEIVER", "url": p.URL + "/locations"},
 		}})
 	case r.URL.Path == "/credentials" && r.Method == http.MethodDelete:
 		answer(http.StatusOK, 1000, nil)
@@ -104,7 +107,8 @@ func (m *multiTenant) ocpiRouter(t *testing.T) *chi.Mux {
 	}
 	t.Cleanup(svc.Wait)
 	srv, err := api.NewServer(m.engine, m.clock, ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId), domainEvents,
-		api.WithScoper(m.scoper), api.WithOcpiConnections(svc))
+		api.WithScoper(m.scoper), api.WithOcpiConnections(svc),
+		api.WithOcpiSyncers(&push.LocationSyncer{Assets: m.engine, Index: m.engine, Pushes: m.engine}))
 	require.NoError(t, err)
 	return routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
 		p, _ := tenancy.FromContext(r.Context())
@@ -317,4 +321,107 @@ func TestOcpiConnectionsWithoutMultiPartyOcpi(t *testing.T) {
 		rr := serve(r, req)
 		assert.Equal(t, http.StatusNotFound, rr.Code, "%s %s", req.Method, req.URL)
 	}
+}
+
+func TestOcpiConnectionPushes(t *testing.T) {
+	m := newMultiTenant(t)
+	r := m.ocpiRouter(t)
+	ctx := context.Background()
+	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
+	stub := newStubPeer(t)
+	rr := serve(r, as(callerOfA, http.MethodPost, "/ocpi/parties/"+partyOfA+"/connections:register", registerBody(stub.URL, "peer-token-a")))
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	connection := "/ocpi/connections/" + decode[api.OcpiConnection](t, rr).Id
+	for i, publish := range []bool{true, true, false} {
+		require.NoError(t, m.engine.CreateAssetLocation(ctx, &store.AssetLocation{
+			OrgId: orgA, PartyRef: partyOfA, OcpiId: fmt.Sprintf("SYNC-%d", i),
+			Address: "Calle Mayor 1", City: "Madrid", Country: "ESP", Latitude: "40.416775", Longitude: "-3.703790",
+			TimeZone: "Europe/Madrid", Publish: publish,
+		}))
+	}
+	m.assetsOf(t, orgB, stationOfB) // of another tenant
+	sync := func(t *testing.T, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		// the specification helper of the tests does not match the :action paths
+		return serve(r, as(callerOfA, http.MethodPost, connection+":sync", body))
+	}
+	pushes := func(t *testing.T, query string) []api.OcpiPushItem {
+		t.Helper()
+		rr := inSpec(t, r, as(callerOfA, http.MethodGet, connection+"/pushes"+query, ""))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		return decode[api.OcpiPushList](t, rr).Items
+	}
+
+	// a PUT of each published location of the party
+	rr = sync(t, `{"module":"locations"}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.Equal(t, api.OcpiSyncResult{Module: "locations", Enqueued: 2}, decode[api.OcpiSyncResult](t, rr))
+	pending := pushes(t, "?status=pending")
+	require.Len(t, pending, 2)
+	for _, p := range pending {
+		assert.Equal(t, "locations", p.Module)
+		assert.Equal(t, api.OcpiPushOperationPut, p.Operation)
+		assert.Equal(t, api.OcpiPushStatusPending, p.Status)
+		assert.Zero(t, p.Attempts)
+	}
+	rr = sync(t, `{"module":"locations"}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.Len(t, pushes(t, ""), 2, "a sync again merges into the queued pushes")
+	assert.Empty(t, pushes(t, "?status=failed"))
+	assert.Len(t, pushes(t, "?limit=1"), 1)
+
+	// a failed push is queued again once
+	require.NoError(t, m.engine.FailOcpiPush(ctx, pending[0].Id, "HTTP 500"))
+	failed := pushes(t, "?status=failed")
+	require.Len(t, failed, 1)
+	assert.Equal(t, pending[0].Id, failed[0].Id)
+	assert.Equal(t, ptr("HTTP 500"), failed[0].LastError)
+	retry := fmt.Sprintf("%s/pushes/%d:retry", connection, failed[0].Id)
+	rr = serve(r, as(callerOfA, http.MethodPost, retry, ""))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	retried := decode[api.OcpiPushItem](t, rr)
+	assert.Equal(t, api.OcpiPushStatusPending, retried.Status)
+	assert.Equal(t, 2, retried.Attempts)
+	assert.Len(t, pushes(t, "?status=pending"), 2)
+	rr = serve(r, as(callerOfA, http.MethodPost, retry, ""))
+	assert.Equal(t, http.StatusConflict, rr.Code, "a pending push: %s", rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+"/pushes/999999:retry", ""))
+	assert.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+
+	// a suspended tenant syncs: roaming is charging
+	m.setTenantStatus(t, orgA, store.TenantStatusSuspended)
+	rr = sync(t, `{"module":"locations"}`)
+	assert.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	m.setTenantStatus(t, orgA, store.TenantStatusActive)
+
+	for _, c := range []struct {
+		name, patch, body string
+		want              int
+	}{
+		{name: "a module that cannot be synced yet", body: `{"module":"tariffs"}`, want: http.StatusBadRequest},
+		{name: "an unknown module", body: `{"module":"chargingprofiles"}`, want: http.StatusBadRequest},
+		{name: "a connection with the module disabled", patch: `{"disabled_modules":["locations"]}`, body: `{"module":"locations"}`, want: http.StatusConflict},
+		{name: "the module enabled again", patch: `{"disabled_modules":[]}`, body: `{"module":"locations"}`, want: http.StatusAccepted},
+		{name: "a suspended connection", patch: `{"suspended":true}`, body: `{"module":"locations"}`, want: http.StatusConflict},
+	} {
+		if c.patch != "" {
+			rr := serve(r, as(callerOfA, http.MethodPatch, connection, c.patch))
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		}
+		rr := sync(t, c.body)
+		assert.Equal(t, c.want, rr.Code, "%s: %s", c.name, rr.Body.String())
+	}
+
+	rr = serve(r, as(callerOfA, http.MethodGet, connection+"/pushes?limit=501", ""))
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	callerOfB := callerOf(orgB, tenancy.OrgScopeSelf)
+	for _, req := range []*http.Request{
+		as(callerOfB, http.MethodPost, connection+":sync", `{"module":"locations"}`),
+		as(callerOfB, http.MethodGet, connection+"/pushes", ""),
+		as(callerOfB, http.MethodPost, retry, ""),
+	} {
+		rr := serve(r, req)
+		assert.Equal(t, http.StatusNotFound, rr.Code, "%s %s: the connection of another tenant", req.Method, req.URL)
+	}
+	assert.NotContains(t, rr.Body.String(), "peer-token")
 }

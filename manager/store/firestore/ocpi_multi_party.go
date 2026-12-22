@@ -105,6 +105,10 @@ func (s *Store) FailOcpiPushes(context.Context, string, []string, string) (int64
 	return 0, fmt.Errorf("FailOcpiPushes: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) CountDueOcpiPushes(context.Context, time.Time) (int64, error) {
+	return 0, fmt.Errorf("CountDueOcpiPushes: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) PurgeFailedOcpiPushes(context.Context, time.Time) (int64, error) {
 	return 0, fmt.Errorf("PurgeFailedOcpiPushes: %w", store.ErrNotImplemented)
 }
