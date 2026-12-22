@@ -18,6 +18,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
@@ -225,10 +226,20 @@ the gateway and send appropriate responses.`,
 			}
 		}
 
-		if settings.OcpiApi != nil {
+		switch {
+		case settings.OcpiApi != nil:
 			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiHandler(settings.Storage, clock.RealClock{}, settings.OcpiApi, settings.MsgEmitter,
 				ocpi.WithCommands(settings.Commands, settings.TenantResolver),
 				ocpi.WithSessionRules(settings.SessionRules, settings.TenantResolver)))
+			ocpiServer.Start(errCh)
+		case settings.OcpiMode == config.OcpiModeMultiParty:
+			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiCpoHandler(cpo.NewServer(cpo.Deps{
+				Tenants:     settings.Storage,
+				Parties:     settings.Storage,
+				Connections: settings.Storage,
+				Clock:       clock.RealClock{},
+				Config:      settings.OcpiCpo,
+			})))
 			ocpiServer.Start(errCh)
 		}
 

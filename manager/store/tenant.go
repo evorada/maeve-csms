@@ -53,12 +53,17 @@ var (
 	ErrTenantPurged = errors.New("tenant is being purged or is purged")
 )
 
-// TenantParty is an OCPI party of a tenant.
+// TenantParty is an OCPI party of a tenant. Name, Website, LogoUrl and Status are
+// optional: "" when the platform did not send them.
 type TenantParty struct {
 	Id          string `json:"id"`
 	Role        string `json:"role"`         // CPO | EMSP
 	CountryCode string `json:"country_code"` // ISO 3166 alpha-2, or XX for internal identities
 	PartyId     string `json:"party_id"`     // 3 chars
+	Name        string `json:"name,omitempty"`
+	Website     string `json:"website,omitempty"`
+	LogoUrl     string `json:"logo_url,omitempty"`
+	Status      string `json:"status,omitempty"` // active | draft | retired; "" is active
 }
 
 // Tenant is the local copy of an organisation that is provisioned by the platform.

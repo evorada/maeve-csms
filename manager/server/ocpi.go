@@ -13,11 +13,23 @@ import (
 	"github.com/rs/cors"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"github.com/unrolled/secure"
 	"k8s.io/utils/clock"
 )
+
+// NewOcpiCpoHandler creates the handler of the OCPI listener in multi_party mode: the
+// server of the CPO parties of the tenants, behind the security headers and the request
+// logger. It has no CORS and no OpenAPI validation: peers are servers, not browsers, and
+// the server checks what it is sent.
+func NewOcpiCpoHandler(srv *cpo.Server) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer, securityHeaders(), middleware.RequestLogger(logFormatter{}))
+	r.Mount("/", srv.Handler())
+	return r
+}
 
 // NewOcpiHandler creates the handler of the OCPI listener. The options set up the OCPI
 // server (ocpi.WithCommands has the commands to the charge stations queued).

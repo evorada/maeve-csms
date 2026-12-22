@@ -85,14 +85,30 @@ func (s *Store) SyncOcpiTenantParties(_ context.Context, orgId string, parties [
 	parties2 := maps.Clone(s.ocpiParties)
 	listed := make(map[string]bool, len(parties))
 	for _, p := range parties {
+		listed[p.Id] = true
+	}
+	// first, so that a listed party can take the code of a party that is not listed any more
+	for id, p := range parties2 {
+		if p.OrgId == org && !listed[id] && p.Status != store.OcpiTenantPartyStatusRetired {
+			retired := copyOcpiTenantParty(p)
+			retired.Status = store.OcpiTenantPartyStatusRetired
+			retired.UpdatedAt = now
+			parties2[id] = retired
+		}
+	}
+	for _, p := range parties {
 		old := parties2[p.Id]
+		for id, other := range parties2 {
+			sameCode := other.CountryCode == p.CountryCode && other.PartyId == p.PartyId
+			// a code stays with the org that has or had it; within the org, one party that
+			// is not retired has it
+			if sameCode && (other.OrgId != org || (id != p.Id &&
+				other.Status != store.OcpiTenantPartyStatusRetired && p.Status != store.OcpiTenantPartyStatusRetired)) {
+				return fmt.Errorf("sync ocpi parties of %s: %w", orgId, &store.OcpiPartyCodeTakenError{PartyId: p.Id, Code: p.Code()})
+			}
+		}
 		if old != nil && old.OrgId != org {
 			return fmt.Errorf("sync ocpi parties of %s: the party %s is a party of another org: %w", orgId, p.Id, store.ErrAlreadyExists)
-		}
-		for id, other := range parties2 {
-			if id != p.Id && other.CountryCode == p.CountryCode && other.PartyId == p.PartyId {
-				return fmt.Errorf("sync ocpi parties of %s: party %s (%s): %w", orgId, p.Id, p.Code(), store.ErrOcpiPartyCodeTaken)
-			}
 		}
 		stored := copyOcpiTenantParty(p)
 		stored.OrgId = org
@@ -101,15 +117,6 @@ func (s *Store) SyncOcpiTenantParties(_ context.Context, orgId string, parties [
 			stored.CreatedAt = old.CreatedAt
 		}
 		parties2[p.Id] = stored
-		listed[p.Id] = true
-	}
-	for id, p := range parties2 {
-		if p.OrgId == org && !listed[id] && p.Status != store.OcpiTenantPartyStatusRetired {
-			retired := copyOcpiTenantParty(p)
-			retired.Status = store.OcpiTenantPartyStatusRetired
-			retired.UpdatedAt = now
-			parties2[id] = retired
-		}
 	}
 	s.ocpiParties = parties2
 	return nil
@@ -131,12 +138,31 @@ func (s *Store) LookupOcpiTenantParty(_ context.Context, orgId, countryCode, par
 	}
 	s.Lock()
 	defer s.Unlock()
+	// the order of PostgreSQL: not retired first, then the one changed last, then by id
+	var found *store.OcpiTenantParty
 	for _, p := range s.ocpiParties {
-		if p.OrgId == org && p.CountryCode == countryCode && p.PartyId == partyId {
-			return copyOcpiTenantParty(p), nil
+		if p.OrgId != org || p.CountryCode != countryCode || p.PartyId != partyId {
+			continue
+		}
+		if found == nil || cmp.Or(
+			cmp.Compare(retiredRank(p), retiredRank(found)),
+			found.UpdatedAt.Compare(p.UpdatedAt),
+			cmp.Compare(p.Id, found.Id)) < 0 {
+			found = p
 		}
 	}
-	return nil, nil
+	if found == nil {
+		return nil, nil
+	}
+	return copyOcpiTenantParty(found), nil
+}
+
+// retiredRank orders the parties that are not retired before the retired ones.
+func retiredRank(p *store.OcpiTenantParty) int {
+	if p.Status == store.OcpiTenantPartyStatusRetired {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) ListOcpiTenantParties(_ context.Context, orgId string) ([]*store.OcpiTenantParty, error) {

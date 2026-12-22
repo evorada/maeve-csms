@@ -24,7 +24,23 @@ WHERE org_id = $1 AND status <> 'retired' AND NOT (id = ANY (sqlc.arg(ids)::text
 SELECT * FROM ocpi_tenant_parties WHERE id = $1;
 
 -- name: LookupOcpiTenantParty :one
-SELECT * FROM ocpi_tenant_parties WHERE org_id = $1 AND country_code = $2 AND party_id = $3 AND role = 'CPO';
+-- The org may have retired parties with the code besides the one that has it now.
+SELECT * FROM ocpi_tenant_parties WHERE org_id = $1 AND country_code = $2 AND party_id = $3 AND role = 'CPO'
+ORDER BY (status = 'retired'), updated_at DESC, id
+LIMIT 1;
+
+-- Serialises the syncs that write a party code until the transaction ends, so that the
+-- check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
+-- of the store that names this lock (see LockStationCommands).
+-- name: LockOcpiTenantPartyCode :exec
+SELECT pg_advisory_xact_lock(sqlc.arg('lock_class')::int, hashtext(sqlc.arg('code')::text));
+
+-- name: OcpiTenantPartyCodeOfOtherOrg :one
+-- Whether a party of another org has or had the code: retired parties count.
+SELECT EXISTS (
+    SELECT 1 FROM ocpi_tenant_parties
+    WHERE country_code = $1 AND party_id = $2 AND role = 'CPO' AND org_id <> $3
+);
 
 -- name: ListOcpiTenantParties :many
 SELECT * FROM ocpi_tenant_parties WHERE org_id = $1 ORDER BY country_code, party_id, id;

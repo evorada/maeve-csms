@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-migrate/migrate/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -159,4 +160,74 @@ func TestMigration_CreateOcpiMultiParty(t *testing.T) {
 	// and up again
 	migrateTo(t, migrationConnString, versionAfter)
 	assert.Len(t, tables(), 8)
+}
+
+// Migration 000073 makes a party code unique among the parties that are not retired, so
+// that an org can give the code of a retired party to a new one. Down makes it unique
+// among all parties again; it fails, and changes nothing, while two parties share a code.
+func TestMigration_OcpiPartyCodeReuse(t *testing.T) {
+	ctx := context.Background()
+	const (
+		versionBefore = 72
+		versionAfter  = 73
+	)
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000073")
+	const orgA = "0193b2c4-0000-7000-8000-0000000000a1"
+	insertParty := func(id, status string) error {
+		_, err := pool.Exec(ctx, `INSERT INTO ocpi_tenant_parties (id, org_id, country_code, party_id, internal, name, status)
+			VALUES ($1, $2, 'GB', 'AAA', false, 'party', $3)`, id, orgA, status)
+		return err
+	}
+	codeConstraints := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint
+			WHERE conname = 'ocpi_tenant_parties_code_unique' AND contype = 'u'`).Scan(&n))
+		return n
+	}
+	partialIndexes := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes
+			WHERE indexname = 'ocpi_tenant_parties_code_unique' AND indexdef LIKE '%WHERE%'`).Scan(&n))
+		return n
+	}
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, 1, codeConstraints())
+	require.NoError(t, insertParty("party-a", "retired"))
+	assert.Error(t, insertParty("party-a2", "active"), "before: a retired party holds its code")
+
+	// up: a retired party does not hold its code, one party that is not retired does
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 0, codeConstraints())
+	assert.Equal(t, 1, partialIndexes())
+	require.NoError(t, insertParty("party-a2", "active"))
+	assert.Error(t, insertParty("party-a3", "draft"), "one party that is not retired has the code")
+
+	// down while two parties share the code fails and changes nothing
+	m, err := migrate.New("file://./migrations", migrationConnString)
+	require.NoError(t, err)
+	err = m.Migrate(versionBefore)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "more than one party with the same code")
+	assert.Equal(t, 0, codeConstraints())
+	assert.Equal(t, 1, partialIndexes())
+
+	// once the retired party is removed by hand (and the failed migration is cleared),
+	// down restores the constraint over all parties
+	_, err = pool.Exec(ctx, `DELETE FROM ocpi_tenant_parties WHERE id = 'party-a'`)
+	require.NoError(t, err)
+	require.NoError(t, m.Force(versionAfter))
+	sourceErr, dbErr := m.Close()
+	require.NoError(t, sourceErr)
+	require.NoError(t, dbErr)
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, 1, codeConstraints())
+	assert.Equal(t, 0, partialIndexes())
+	assert.Error(t, insertParty("party-a4", "retired"), "a retired party holds its code again")
+
+	// and up again with the party in the table
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 1, partialIndexes())
 }

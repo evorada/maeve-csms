@@ -29,7 +29,8 @@ const OcpiInternalCountryCode = "XX"
 
 var (
 	// ErrOcpiPartyCodeTaken is returned when the country code and party id of a party are
-	// those of another stored party: of another org, or of the org under another id.
+	// those that a party of another org has or had, or those of another party of the org
+	// that is not retired. The error that wraps it is an *OcpiPartyCodeTakenError.
 	ErrOcpiPartyCodeTaken = fmt.Errorf("ocpi party code is used by another party: %w", ErrAlreadyExists)
 	// ErrOcpiConnectionConflict is returned when a connection was changed since the caller
 	// read it.
@@ -73,6 +74,19 @@ type OcpiTenantParty struct {
 
 func (p *OcpiTenantParty) Code() string { return p.CountryCode + p.PartyId }
 
+// OcpiPartyCodeTakenError names the party of a sync whose code is taken. It is
+// ErrOcpiPartyCodeTaken for errors.Is.
+type OcpiPartyCodeTakenError struct {
+	PartyId string // the id of the party of the sync
+	Code    string // its country code and party id, e.g. "DEABC"
+}
+
+func (e *OcpiPartyCodeTakenError) Error() string {
+	return fmt.Sprintf("party %s (%s): %v", e.PartyId, e.Code, ErrOcpiPartyCodeTaken)
+}
+
+func (e *OcpiPartyCodeTakenError) Unwrap() error { return ErrOcpiPartyCodeTaken }
+
 var (
 	ocpiCountryCode = regexp.MustCompile(`^[A-Z]{2}$`)
 	ocpiPartyId     = regexp.MustCompile(`^[A-Z0-9]{3}$`)
@@ -108,15 +122,22 @@ func CheckOcpiTenantParty(p *OcpiTenantParty) error {
 
 type OcpiPartyStore interface {
 	// SyncOcpiTenantParties makes the stored parties of orgId equal to parties in one
-	// transaction: inserts new ids, updates existing ids, sets status=retired on stored
-	// parties of orgId that are not in the list. The parties are written in the order of
-	// the list. ErrOcpiPartyCodeTaken when a (country_code, party_id) belongs to another
-	// stored party; ErrAlreadyExists when an id belongs to a party of another org; an
-	// error of CheckOcpiTenantParty for a party that is not valid. Nothing is written then.
-	// The OrgId of a party is empty or orgId.
+	// transaction: sets status=retired on stored parties of orgId that are not in the
+	// list, then inserts new ids and updates existing ids in the order of the list.
+	//
+	// A code (country_code, party_id) is unique among the parties that are not retired,
+	// and it stays with its org: a party of the org may take the code of a retired party
+	// of the same org (which keeps its id and its connections), never a code that a party
+	// of another org has or had (only a purge of that org frees it). A party that breaks
+	// either rule is refused with an *OcpiPartyCodeTakenError (ErrOcpiPartyCodeTaken).
+	// ErrAlreadyExists when an id belongs to a party of another org; an error of
+	// CheckOcpiTenantParty for a party that is not valid. Nothing is written then. The
+	// OrgId of a party is empty or orgId.
 	SyncOcpiTenantParties(ctx context.Context, orgId string, parties []*OcpiTenantParty) error
 	GetOcpiTenantParty(ctx context.Context, id string) (*OcpiTenantParty, error)
-	// LookupOcpiTenantParty compares the codes as they are stored (upper case).
+	// LookupOcpiTenantParty compares the codes as they are stored (upper case). When the
+	// org has more than one party with the code (retired ones of an earlier id), the one
+	// that is not retired is returned, else the retired one that was changed last.
 	LookupOcpiTenantParty(ctx context.Context, orgId, countryCode, partyId string) (*OcpiTenantParty, error)
 	// ListOcpiTenantParties returns the parties of the org, retired ones included, ordered
 	// by country code and party id.

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package cpo is the inbound multi-party OCPI 2.2.1 server of the CPO role
+// ([ocpi] mode = "multi_party"). A request names its tenant by its host and its CPO party
+// by the first segment of its path (/{cc}{partyId}/cpo/...), and its token must be the
+// token of a connection of that party. The status of the tenant is only looked at to
+// refuse a tenant whose data is being purged or was purged: roaming is charging, and
+// charging never stops for the billing state of a tenant.
+package cpo
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"k8s.io/utils/clock"
+
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+)
+
+// Config is what the server takes from [ocpi].
+type Config struct {
+	// PublicURLTemplate is the public URL of the parties of a tenant, with "{slug}" for
+	// the slug of the tenant, e.g. "https://{slug}.ocpi.example.com".
+	PublicURLTemplate string
+	// MaxRequestBytes is the largest body of a request.
+	MaxRequestBytes int64
+	// DefaultLimit and MaxLimit are the limits of a page of a paginated GET.
+	DefaultLimit, MaxLimit int
+	// TokenALifetime is how long a token A works after its connection was created.
+	TokenALifetime time.Duration
+}
+
+// Deps are the stores and the clock of the server.
+type Deps struct {
+	Tenants     store.TenantStore
+	Parties     store.OcpiPartyStore
+	Connections store.OcpiConnectionStore
+	Clock       clock.PassiveClock
+	Config      Config
+}
+
+// Server is the inbound server.
+type Server struct {
+	deps Deps
+	// functional mounts the routes of the functional modules below /{party}/cpo/2.2.1,
+	// behind the routing headers
+	functional []func(chi.Router)
+}
+
+// NewServer makes the server.
+func NewServer(deps Deps) *Server {
+	if deps.Clock == nil {
+		deps.Clock = clock.RealClock{}
+	}
+	return &Server{deps: deps}
+}
+
+// Handler is the router of the server.
+func (s *Server) Handler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer, s.requestIDs, s.countRequests, s.bodyLimit)
+	// set before the routes, so that the routers below have them too
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		v221.WriteHTTPError(w, s.now(), http.StatusNotFound, v221.StatusClientError, "unknown endpoint")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		v221.WriteHTTPError(w, s.now(), http.StatusMethodNotAllowed, v221.StatusClientError, "method not allowed")
+	})
+	r.Route("/{partyCode}/cpo", func(r chi.Router) {
+		r.Use(s.resolveParty, s.authenticate)
+		r.Get("/versions", s.getVersions)
+		r.Route("/"+v221.Version221, func(r chi.Router) {
+			// the configuration modules (version details, credentials) carry no routing headers
+			r.Group(func(r chi.Router) {
+				r.Use(s.routingHeaders)
+				for _, mount := range s.functional {
+					mount(r)
+				}
+			})
+		})
+	})
+	return r
+}
+
+func (s *Server) now() time.Time {
+	return s.deps.Clock.Now()
+}

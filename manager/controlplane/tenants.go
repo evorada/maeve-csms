@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"golang.org/x/exp/slog"
@@ -31,15 +33,24 @@ const (
 	maxPathLabels = 64
 	// maxPartyRecordIdLength is the longest id of a party of a tenant, in characters.
 	maxPartyRecordIdLength = 64
+	// maxPartyNameLength is the longest name of a party, in characters.
+	maxPartyNameLength = 100
+	// maxPartyURLLength is the longest website or logo URL of a party, in bytes.
+	maxPartyURLLength = 255
 )
+
+// codePartyCodeTaken answers a tenant whose party has a code (country code and party id)
+// that is another party's.
+const codePartyCodeTaken = "party_code_taken"
 
 // The names of the fields in the answers to requests that are not valid.
 const (
-	fieldBody   = "body"
-	fieldOrgId  = "org_id"
-	fieldPath   = "path"
-	fieldParent = "parent_id"
-	fieldConfig = "config"
+	fieldBody    = "body"
+	fieldOrgId   = "org_id"
+	fieldPath    = "path"
+	fieldParent  = "parent_id"
+	fieldConfig  = "config"
+	fieldParties = "parties"
 )
 
 var (
@@ -86,12 +97,52 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 		s.storeError(w, "put tenant", id, err)
 		return
 	}
-	if stored := s.writeTenantState(w, r, id); stored != nil {
-		s.requestTenantCA(stored)
-		if s.TariffSync != nil && tenantDefaultTariff(stored) != before {
-			s.TariffSync.SyncOrgInBackground(r.Context(), id)
-		}
+	stored, err := s.Tenants.GetTenant(r.Context(), id)
+	if err != nil {
+		s.storeError(w, "get tenant", id, err)
+		return
 	}
+	if stored == nil {
+		writeError(w, http.StatusNotFound, codeTenantNotFound)
+		return
+	}
+	s.requestTenantCA(stored)
+	if s.TariffSync != nil && tenantDefaultTariff(stored) != before {
+		s.TariffSync.SyncOrgInBackground(r.Context(), id)
+	}
+	// the tenant is stored whatever becomes of its OCPI parties: the platform sends the
+	// document again
+	if !s.syncOcpiParties(w, r, stored) {
+		return
+	}
+	writeJSON(w, http.StatusOK, tenantState(stored))
+}
+
+// syncOcpiParties makes the OCPI parties of the tenant equal to the CPO parties of its
+// stored document. When they cannot be, it answers the request and returns false.
+func (s *Server) syncOcpiParties(w http.ResponseWriter, r *http.Request, tenant *store.Tenant) bool {
+	if s.OcpiParties == nil {
+		return true
+	}
+	err := cpo.SyncTenantParties(r.Context(), s.OcpiParties, tenant)
+	var taken *store.OcpiPartyCodeTakenError
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotImplemented):
+		slog.Debug("control plane: the storage keeps no OCPI parties: the parties of the tenant are not synced", "org", tenant.OrgId)
+		return true
+	case errors.As(err, &taken):
+		writeProblem(w, http.StatusConflict, codePartyCodeTaken, fieldParties, fmt.Sprintf(
+			"the code %s of party %s is used by another party: a party of another org, or another party of this tenant that is not retired",
+			taken.Code, taken.PartyId))
+	case errors.Is(err, store.ErrAlreadyExists):
+		writeProblem(w, http.StatusConflict, codeConflict, fieldParties, "the id of a party is the id of a party of another org")
+	default:
+		slog.Error("control plane: sync the OCPI parties of the tenant", "org", tenant.OrgId, "error", err)
+		writeError(w, http.StatusInternalServerError, codeInternal)
+	}
+	return false
 }
 
 // defaultTariff is the default tariff in the stored config of the tenant; "" when it has
@@ -246,14 +297,18 @@ func (s *Server) writeTenantState(w http.ResponseWriter, r *http.Request, orgId 
 		writeError(w, http.StatusNotFound, codeTenantNotFound)
 		return nil
 	}
-	writeJSON(w, http.StatusOK, TenantState{
+	writeJSON(w, http.StatusOK, tenantState(tenant))
+	return tenant
+}
+
+func tenantState(tenant *store.Tenant) TenantState {
+	return TenantState{
 		OrgId:               tenant.OrgId,
 		Status:              TenantStateStatus(tenant.Status),
 		EntitlementsVersion: tenant.EntitlementsVersion,
 		ConfigVersion:       tenant.ConfigVersion,
 		UpdatedAt:           tenant.UpdatedAt,
-	})
-	return tenant
+	}
 }
 
 // storeError answers a request that the tenant store refused or failed. What the store
@@ -349,12 +404,25 @@ func tenantFromDocument(orgId string, doc *TenantDocument) (*store.Tenant, *inva
 				return nil, invalid(field+"country_code", "must match "+countryCodePattern.String())
 			case !partyIdPattern.MatchString(party.PartyId):
 				return nil, invalid(field+"party_id", "must match "+partyIdPattern.String())
+			case party.Name != nil && !validPartyName(*party.Name):
+				return nil, invalid(field+"name", fmt.Sprintf("must be 1 to %d characters, without control characters", maxPartyNameLength))
+			case party.Website != nil && !validPartyURL(*party.Website):
+				return nil, invalid(field+"website", fmt.Sprintf("must be an absolute http or https URL of at most %d characters", maxPartyURLLength))
+			case party.LogoUrl != nil && !validPartyURL(*party.LogoUrl):
+				return nil, invalid(field+"logo_url", fmt.Sprintf("must be an absolute http or https URL of at most %d characters", maxPartyURLLength))
+			case party.Status != nil && *party.Status != TenantPartyStatusActive && *party.Status != TenantPartyStatusDraft &&
+				*party.Status != TenantPartyStatusRetired:
+				return nil, invalid(field+"status", "must be active, draft or retired")
 			}
 			parties = append(parties, store.TenantParty{
 				Id:          party.Id,
 				Role:        string(party.Role),
 				CountryCode: party.CountryCode,
 				PartyId:     party.PartyId,
+				Name:        deref(party.Name),
+				Website:     deref(party.Website),
+				LogoUrl:     deref(party.LogoUrl),
+				Status:      string(deref(party.Status)),
 			})
 		}
 	}
@@ -463,6 +531,28 @@ func containsNUL(document []byte) bool {
 			return true
 		}
 	}
+}
+
+func validPartyName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= maxPartyNameLength && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+// validPartyURL reports an absolute http or https URL with a host, as OCPI shows it to the
+// peers.
+func validPartyURL(raw string) bool {
+	if raw == "" || len(raw) > maxPartyURLLength || strings.ContainsFunc(raw, unicode.IsControl) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
+}
+
+func deref[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
 }
 
 func validPartyRecordId(id string) bool {

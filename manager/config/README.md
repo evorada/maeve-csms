@@ -5,6 +5,7 @@ Configuration is defined in TOML.
 ## Table of Contents
 
 * [General settings](#general-settings)
+  * [OCPI](#ocpi)
 * [Service settings](#service-settings)
 * [Transport](#transport-settings)
   * [NATS connection](#nats-connection)
@@ -183,6 +184,24 @@ Configuration is defined in TOML.
 | legal_archive.s3 | access_key_id            | string | A [secret reference](#the-file-store) to the id of the access key that writes the archive. Default `"file:/vault/secrets/maeve-legal-archive-s3-access-key-id"` |
 | legal_archive.s3 | secret_access_key        | string | A [secret reference](#the-file-store) to the secret of that access key. Default `"file:/vault/secrets/maeve-legal-archive-s3-secret-access-key"` |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
+| ocpi          | mode                        | string | `"legacy"` (the default, also when the key is missing: the single-party OCPI 2.2 server of before) or `"multi_party"` (the OCPI 2.2.1 server of the CPO parties of every tenant). See [OCPI](#ocpi) |
+| ocpi          | addr                        | string | Address that the OCPI server listens on, e.g. `":9411"`. Required in the section |
+| ocpi          | external_url                | string | `legacy` only, and required there: the URL at which peers reach the server |
+| ocpi          | country_code                | string | `legacy` only, and required there: the country code of the one party |
+| ocpi          | party_id                    | string | `legacy` only, and required there: the party id of the one party |
+| ocpi          | public_url_template         | string | `multi_party` only, and required there: the public URL of the parties of a tenant, with `{slug}` once in its host for the slug of the tenant, e.g. `"https://{slug}.ocpi.example.com"`. No path, query or credentials. The URLs of a party are below `<url>/{country code}{party id}/cpo` |
+| ocpi          | max_request_bytes           | int    | The largest body of a request of a peer. Default `1048576` (1 MiB); a larger one is answered `413` |
+| ocpi.peer     | egress_proxy_url            | string | The HTTP proxy through which every call to a peer goes, e.g. `"http://egress-proxy.example.com:3128"`. Required in `multi_party` mode unless `allow_direct = true` |
+| ocpi.peer     | allow_direct                | bool   | Development only: call the peers without a proxy when `egress_proxy_url` is empty. Default `false` |
+| ocpi.peer     | allow_http                  | bool   | Development only: call peers at `http://` URLs. Default `false`: only `https://` |
+| ocpi.peer     | timeout                     | string | How long a call to a peer may take, e.g. `"30s"` (the default) |
+| ocpi.peer     | max_response_bytes          | int    | The largest answer of a peer that is read. Default `16777216` (16 MiB) |
+| ocpi.peer     | internal_host_suffix        | string | The suffix of the hosts of the parties of this deployment, e.g. `".ocpi.example.com"`: a peer URL with it is a party of another tenant (internal connections). Empty or starting with a dot |
+| ocpi.tokens   | keys                        | string | A [secret reference](#the-file-store) (`file:`, `env:` or `vault-kv://`) to the keys that seal the tokens that the manager calls the peers with: `"k1:<base64 of 32 bytes>,k2:..."`. Default `"env:OCPI_TOKEN_KEYS"`. `multi_party` only |
+| ocpi.tokens   | active_key                  | string | The id of the key of `keys` that seals new tokens, e.g. `"k1"`. Required in `multi_party` mode |
+| ocpi.tokens   | token_a_lifetime            | string | How long a token A that the manager issued works, e.g. `"720h"` (the default) |
+| ocpi.pagination | default_limit             | int    | The number of objects in a page when a peer asks for no limit. Default `100` |
+| ocpi.pagination | max_limit                 | int    | The largest page a peer gets, whatever limit it asks for. Default `100`; not below `default_limit` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -362,6 +381,59 @@ gateway_client_names = ["spiffe://example.org/maeve-gateway"]
   `--manager-ca-cert` (see [the gateway](../../docs/gateway.md#calls-to-the-manager)). How the certificates are issued
   and renewed in a deployment, and the local certificates (`make internal-certs` in `config/certificates`), are
   described in [the manager documentation](../../docs/manager.md#internal-tls-between-the-gateway-and-the-manager).
+
+### OCPI
+
+The `[ocpi]` section turns the OCPI server on, at `addr`. Without it the manager serves no OCPI. It runs in one of
+two modes:
+
+* `legacy` (the default, and what a section without `mode` is): the single-party OCPI 2.2 server of before, with
+  `external_url`, `country_code` and `party_id`.
+* `multi_party`: an OCPI 2.2.1 server for the CPO parties of every tenant. The legacy keys are not needed, and the
+  legacy routes of the API that register OCPI parties answer `404` as they do without OCPI.
+
+```toml
+[ocpi]
+mode = "multi_party"
+addr = ":9411"
+public_url_template = "https://{slug}.ocpi.example.com"
+
+[ocpi.peer]
+egress_proxy_url = "http://egress-proxy.example.com:3128"
+internal_host_suffix = ".ocpi.example.com"
+
+[ocpi.tokens]
+keys = "env:OCPI_TOKEN_KEYS"   # "k1:<base64 of 32 bytes>,k2:..."
+active_key = "k1"
+```
+
+In `multi_party` mode:
+
+* The host of a request names the tenant: it must be one of the hostnames that the platform sent with the tenant
+  (the public URL of the template for its slug, e.g. `acme.ocpi.example.com`). The first segment of the path names
+  the CPO party of the tenant: `/{country code}{party id}/cpo/versions`, e.g. `/DEACM/cpo/versions`, in any case.
+  An unknown host, an unknown party, a party that is not `active` and a tenant whose data is being purged or was
+  purged are answered with a plain `404`. A suspended or a cancelled tenant is served: roaming is charging.
+* The parties are those of the tenant document that the platform puts (`PUT /_control/v1/tenants/{orgId}`), with
+  the role `CPO`, including the internal identities with the country code `XX`.
+* A request needs the token of a connection of the party of its path (`Authorization: Token <base64 of the
+  token>`; a token that is not base64-encoded works too). A token of another party, also of the same tenant, a
+  connection that is suspended, closed or failed, and a token A that expired (`token_a_lifetime`) are answered
+  `401`. A token A works only for the registration: `GET /versions`, `GET /2.2.1` and `POST /2.2.1/credentials`.
+* `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
+  the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
+* Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
+  (unless `allow_http`) and reads at most `max_response_bytes` of the answer. The tokens that the manager calls
+  the peers with are stored sealed (AES-256-GCM) with the key `active_key` of `keys`; tokens that peers call the
+  manager with are stored as hashes only. To change the key, add a new one to `keys` and make it `active_key`:
+  the tokens sealed with the old key are still read while it is in `keys`.
+* The manager does not start when `public_url_template` is missing or has no `{slug}` in its host, when there is
+  no egress proxy and `allow_direct` is not set, when `active_key` is missing, or when the keys cannot be read or
+  are not right (a key that does not have 32 bytes, an `active_key` that is not among them). The message names the
+  key of the setting and never shows a key. The Firestore storage has no OCPI parties: `multi_party` does not start
+  with it.
+* `maeve_ocpi_requests_total{module,method,status_code}` counts the requests of the peers by module, method and
+  the OCPI status code of the answer (`none` for a plain `404`).
 
 ## Transport settings
 

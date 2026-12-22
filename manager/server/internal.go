@@ -121,6 +121,7 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 		Usage:        d.Usage,
 		TenantCAs:    d.TenantCAs,
 		TenantData:   d.TenantData,
+		OcpiParties:  d.Engine,
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode

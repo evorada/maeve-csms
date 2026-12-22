@@ -177,6 +177,87 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		parties, err = s.ListOcpiTenantParties(ctx, ocpiOrg)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"party-a GBAAA active Party party-a"}, ocpiPartyLines(parties))
+
+		// a draft party is not retired either
+		draft := ocpiParty("party-a2", "GB", "AAA")
+		draft.Status = store.OcpiTenantPartyStatusDraft
+		err = s.SyncOcpiTenantParties(ctx, ocpiOrg, []*store.OcpiTenantParty{ocpiParty("party-a", "GB", "AAA"), draft})
+		var taken *store.OcpiPartyCodeTakenError
+		require.ErrorAs(t, err, &taken)
+		assert.Equal(t, store.OcpiPartyCodeTakenError{PartyId: "party-a2", Code: "GBAAA"}, *taken)
+	})
+
+	t.Run("a party of the org may take the code of a retired party of the org", func(t *testing.T) {
+		s := newStore(t)
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		conn := createOcpiConnection(t, s, newOcpiConnection(1, ocpiOrg, "party-a"))
+
+		// the platform deleted the party and made a new one with the same code
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a2", "GB", "AAA"))
+		parties, err := s.ListOcpiTenantParties(ctx, ocpiOrg)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"party-a GBAAA retired Party party-a", "party-a2 GBAAA active Party party-a2"}, ocpiPartyLines(parties))
+		got, err := s.LookupOcpiTenantParty(ctx, ocpiOrg, "GB", "AAA")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "party-a2", got.Id, "the lookup finds the party that is not retired")
+		stored, err := s.GetOcpiConnection(ctx, conn.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "party-a", stored.PartyRef, "the connection stays with the retired party")
+
+		// the retired party cannot come back while the new one has the code, but it may
+		// be listed as retired
+		err = s.SyncOcpiTenantParties(ctx, ocpiOrg, []*store.OcpiTenantParty{ocpiParty("party-a2", "GB", "AAA"), ocpiParty("party-a", "GB", "AAA")})
+		assert.ErrorIs(t, err, store.ErrOcpiPartyCodeTaken)
+		retired := ocpiParty("party-a", "GB", "AAA")
+		retired.Status = store.OcpiTenantPartyStatusRetired
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a2", "GB", "AAA"), retired)
+
+		// once every party with the code is retired, the lookup finds the one changed last
+		syncOcpiParties(t, s, ocpiOrg)
+		got, err = s.LookupOcpiTenantParty(ctx, ocpiOrg, "GB", "AAA")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, store.OcpiTenantPartyStatusRetired, got.Status)
+	})
+
+	t.Run("another org cannot take a code that a party of an org has or had", func(t *testing.T) {
+		s := newStore(t)
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		syncOcpiParties(t, s, ocpiOrg)
+		got, err := s.GetOcpiTenantParty(ctx, "party-a")
+		require.NoError(t, err)
+		require.Equal(t, store.OcpiTenantPartyStatusRetired, got.Status)
+
+		err = s.SyncOcpiTenantParties(ctx, ocpiOtherOrg, []*store.OcpiTenantParty{ocpiParty("party-c", "GB", "AAA")})
+		var taken *store.OcpiPartyCodeTakenError
+		require.ErrorAs(t, err, &taken)
+		assert.Equal(t, store.OcpiPartyCodeTakenError{PartyId: "party-c", Code: "GBAAA"}, *taken)
+		parties, err := s.ListOcpiTenantParties(ctx, ocpiOtherOrg)
+		require.NoError(t, err)
+		assert.Empty(t, parties)
+
+		// not even as a retired party
+		retired := ocpiParty("party-c", "GB", "AAA")
+		retired.Status = store.OcpiTenantPartyStatusRetired
+		assert.ErrorIs(t, s.SyncOcpiTenantParties(ctx, ocpiOtherOrg, []*store.OcpiTenantParty{retired}), store.ErrOcpiPartyCodeTaken)
+	})
+
+	t.Run("a code is free for another org once the parties of its org are purged", func(t *testing.T) {
+		s := newStore(t)
+		require.NoError(t, s.PutTenant(ctx, minimalTenant(ocpiOrg, "ocpi-org", "ocpi1")))
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		syncOcpiParties(t, s, ocpiOrg)
+		beginTestPurge(t, s, ocpiOrg)
+		deleted, err := s.PurgeTenantTable(ctx, ocpiOrg, "ocpi_tenant_parties", 100)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), deleted)
+
+		syncOcpiParties(t, s, ocpiOtherOrg, ocpiParty("party-c", "GB", "AAA"))
+		got, err := s.LookupOcpiTenantParty(ctx, ocpiOtherOrg, "GB", "AAA")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "party-c", got.Id)
 	})
 
 	t.Run("an id of a party of another org is refused", func(t *testing.T) {

@@ -485,6 +485,10 @@ type Querier interface {
 	// charging profiles and maybe its location. The station row is locked first, so that
 	// transfers of one station happen one after the other.
 	LockChargeStation(ctx context.Context, chargeStationID string) (LockChargeStationRow, error)
+	// Serialises the syncs that write a party code until the transaction ends, so that the
+	// check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
+	// of the store that names this lock (see LockStationCommands).
+	LockOcpiTenantPartyCode(ctx context.Context, arg LockOcpiTenantPartyCodeParams) error
 	// Serialises the onboarding connections of one org until the transaction ends, so that
 	// its pending stations are counted and created one connection at a time. lock_class is
 	// a constant of the store that names this lock (see LockStationCommands).
@@ -505,6 +509,7 @@ type Querier interface {
 	LockStationConnectors(ctx context.Context, stationKey string) ([]LockStationConnectorsRow, error)
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
+	// The org may have retired parties with the code besides the one that has it now.
 	LookupOcpiTenantParty(ctx context.Context, arg LookupOcpiTenantPartyParams) (OcpiTenantParty, error)
 	MarkCommandSent(ctx context.Context, arg MarkCommandSentParams) (Command, error)
 	// A message of the CSMS that a report of the charge station names keeps what the CSMS set.
@@ -526,6 +531,8 @@ type Querier interface {
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
 	OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (bool, error)
+	// Whether a party of another org has or had the code: retired parties count.
+	OcpiTenantPartyCodeOfOtherOrg(ctx context.Context, arg OcpiTenantPartyCodeOfOtherOrgParams) (bool, error)
 	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)
 	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
 	PurgeFailedOcpiPushes(ctx context.Context, updatedAt pgtype.Timestamptz) (int64, error)

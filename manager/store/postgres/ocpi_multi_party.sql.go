@@ -854,8 +854,27 @@ func (q *Queries) ListOcpiTenantParties(ctx context.Context, orgID pgtype.UUID) 
 	return items, nil
 }
 
+const LockOcpiTenantPartyCode = `-- name: LockOcpiTenantPartyCode :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))
+`
+
+type LockOcpiTenantPartyCodeParams struct {
+	LockClass int32  `db:"lock_class" json:"lock_class"`
+	Code      string `db:"code" json:"code"`
+}
+
+// Serialises the syncs that write a party code until the transaction ends, so that the
+// check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
+// of the store that names this lock (see LockStationCommands).
+func (q *Queries) LockOcpiTenantPartyCode(ctx context.Context, arg LockOcpiTenantPartyCodeParams) error {
+	_, err := q.db.Exec(ctx, LockOcpiTenantPartyCode, arg.LockClass, arg.Code)
+	return err
+}
+
 const LookupOcpiTenantParty = `-- name: LookupOcpiTenantParty :one
 SELECT id, org_id, role, country_code, party_id, internal, name, website, logo_url, status, created_at, updated_at FROM ocpi_tenant_parties WHERE org_id = $1 AND country_code = $2 AND party_id = $3 AND role = 'CPO'
+ORDER BY (status = 'retired'), updated_at DESC, id
+LIMIT 1
 `
 
 type LookupOcpiTenantPartyParams struct {
@@ -864,6 +883,7 @@ type LookupOcpiTenantPartyParams struct {
 	PartyID     string      `db:"party_id" json:"party_id"`
 }
 
+// The org may have retired parties with the code besides the one that has it now.
 func (q *Queries) LookupOcpiTenantParty(ctx context.Context, arg LookupOcpiTenantPartyParams) (OcpiTenantParty, error) {
 	row := q.db.QueryRow(ctx, LookupOcpiTenantParty, arg.OrgID, arg.CountryCode, arg.PartyID)
 	var i OcpiTenantParty
@@ -924,6 +944,27 @@ SELECT EXISTS (SELECT 1 FROM ocpi_connections WHERE id = $1)
 
 func (q *Queries) OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, OcpiConnectionExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const OcpiTenantPartyCodeOfOtherOrg = `-- name: OcpiTenantPartyCodeOfOtherOrg :one
+SELECT EXISTS (
+    SELECT 1 FROM ocpi_tenant_parties
+    WHERE country_code = $1 AND party_id = $2 AND role = 'CPO' AND org_id <> $3
+)
+`
+
+type OcpiTenantPartyCodeOfOtherOrgParams struct {
+	CountryCode string      `db:"country_code" json:"country_code"`
+	PartyID     string      `db:"party_id" json:"party_id"`
+	OrgID       pgtype.UUID `db:"org_id" json:"org_id"`
+}
+
+// Whether a party of another org has or had the code: retired parties count.
+func (q *Queries) OcpiTenantPartyCodeOfOtherOrg(ctx context.Context, arg OcpiTenantPartyCodeOfOtherOrgParams) (bool, error) {
+	row := q.db.QueryRow(ctx, OcpiTenantPartyCodeOfOtherOrg, arg.CountryCode, arg.PartyID, arg.OrgID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

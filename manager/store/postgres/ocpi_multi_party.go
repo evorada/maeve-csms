@@ -24,6 +24,12 @@ const (
 	ocpiPushPendingUnique = "ocpi_push_queue_pending_key"
 )
 
+// ocpiPartyCodeLockClass is the first key of the advisory lock that a sync of parties
+// holds on each code it writes until its transaction ends (the second key is a hash of
+// the code). The number has no meaning; it only has to differ from the first key of other
+// two-key advisory locks in the database.
+const ocpiPartyCodeLockClass int32 = 1868787811
+
 // ocpiWriteError maps a unique violation to ErrAlreadyExists and a reference to a row that
 // does not exist to ErrNotFound. Token values never get into the message: the statements
 // carry them as parameters only.
@@ -72,6 +78,7 @@ func (s *Store) SyncOcpiTenantParties(ctx context.Context, orgId string, parties
 		return fmt.Errorf("sync ocpi parties: invalid org id %q: %w", orgId, err)
 	}
 	ids := make([]string, len(parties))
+	codes := make([]string, 0, len(parties))
 	for i, p := range parties {
 		if err := store.CheckOcpiTenantParty(p); err != nil {
 			return fmt.Errorf("sync ocpi parties of %s: %w", orgId, err)
@@ -82,7 +89,12 @@ func (s *Store) SyncOcpiTenantParties(ctx context.Context, orgId string, parties
 			}
 		}
 		ids[i] = p.Id
+		codes = append(codes, p.Code())
 	}
+	// locked in one order, so that two syncs that write the same codes never wait for
+	// each other in a circle
+	slices.Sort(codes)
+	codes = slices.Compact(codes)
 
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -90,8 +102,27 @@ func (s *Store) SyncOcpiTenantParties(ctx context.Context, orgId string, parties
 	}
 	defer rollback(ctx, tx)
 	q := New(tx)
+	for _, code := range codes {
+		if err := q.LockOcpiTenantPartyCode(ctx, LockOcpiTenantPartyCodeParams{LockClass: ocpiPartyCodeLockClass, Code: code}); err != nil {
+			return fmt.Errorf("sync ocpi parties of %s: lock the code %s: %w", orgId, code, err)
+		}
+	}
+	// first, so that a listed party can take the code of a party that is not listed any more
+	if err := q.RetireOcpiTenantPartiesNotIn(ctx, RetireOcpiTenantPartiesNotInParams{OrgID: org, Ids: ids}); err != nil {
+		return fmt.Errorf("sync ocpi parties of %s: retire: %w", orgId, err)
+	}
 	for _, p := range parties {
-		_, err := q.UpsertOcpiTenantParty(ctx, UpsertOcpiTenantPartyParams{
+		taken := &store.OcpiPartyCodeTakenError{PartyId: p.Id, Code: p.Code()}
+		otherOrg, err := q.OcpiTenantPartyCodeOfOtherOrg(ctx, OcpiTenantPartyCodeOfOtherOrgParams{
+			CountryCode: p.CountryCode, PartyID: p.PartyId, OrgID: org,
+		})
+		switch {
+		case err != nil:
+			return fmt.Errorf("sync ocpi parties of %s: party %s: look for the code in other orgs: %w", orgId, p.Id, err)
+		case otherOrg:
+			return fmt.Errorf("sync ocpi parties of %s: %w", orgId, taken)
+		}
+		_, err = q.UpsertOcpiTenantParty(ctx, UpsertOcpiTenantPartyParams{
 			ID: p.Id, OrgID: org, CountryCode: p.CountryCode, PartyID: p.PartyId, Internal: p.Internal,
 			Name: p.BusinessDetails.Name, Website: textFromString(p.BusinessDetails.Website),
 			LogoUrl: textFromString(p.BusinessDetails.LogoUrl), Status: string(p.Status),
@@ -100,13 +131,10 @@ func (s *Store) SyncOcpiTenantParties(ctx context.Context, orgId string, parties
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("sync ocpi parties of %s: the party %s is a party of another org: %w", orgId, p.Id, store.ErrAlreadyExists)
 		case isUniqueViolation(err, ocpiPartyCodeUnique):
-			return fmt.Errorf("sync ocpi parties of %s: party %s (%s): %w", orgId, p.Id, p.Code(), store.ErrOcpiPartyCodeTaken)
+			return fmt.Errorf("sync ocpi parties of %s: %w", orgId, taken)
 		case err != nil:
 			return ocpiWriteError(fmt.Sprintf("sync ocpi parties of %s: party %s", orgId, p.Id), err)
 		}
-	}
-	if err := q.RetireOcpiTenantPartiesNotIn(ctx, RetireOcpiTenantPartiesNotInParams{OrgID: org, Ids: ids}); err != nil {
-		return fmt.Errorf("sync ocpi parties of %s: retire: %w", orgId, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("sync ocpi parties of %s: commit: %w", orgId, err)

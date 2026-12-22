@@ -70,6 +70,21 @@ ensure_stream = true
 [jobs]
 ensure_bucket = true
 
+# The single-party OCPI server of before (mode "legacy", the default). For the OCPI
+# 2.2.1 server of the CPO parties of every tenant, replace the section with:
+#
+# [ocpi]
+# mode = "multi_party"
+# addr = ":9411"
+# public_url_template = "https://{slug}.ocpi.example.com"
+#
+# [ocpi.peer]
+# egress_proxy_url = "http://egress-proxy.example.com:3128"
+# internal_host_suffix = ".ocpi.example.com"
+#
+# [ocpi.tokens]
+# keys = "env:OCPI_TOKEN_KEYS"   # "k1:<base64 of 32 bytes>,k2:..."
+# active_key = "k1"
 [ocpi]
 addr = ":9411"
 external_url = "http://manager:9411"

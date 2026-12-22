@@ -26,6 +26,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
@@ -96,7 +98,16 @@ type Config struct {
 	// CdrSweeper makes the CDRs of the ended transactions that have none. It is nil when
 	// CdrGenerator is.
 	CdrSweeper *cdrs.Sweeper
-	OcpiApi    ocpi.Api
+	// OcpiApi is the legacy OCPI server (ocpi.mode "legacy"); nil in multi_party mode.
+	OcpiApi ocpi.Api
+	// OcpiMode is the mode of the OCPI server, "" when OCPI is off.
+	OcpiMode string
+	// OcpiCpo, OcpiTokenSealer and OcpiPeer are the settings of the multi-party OCPI
+	// server, the sealer of the tokens that we call the peers with and the client of the
+	// peers: set in multi_party mode only.
+	OcpiCpo         cpo.Config
+	OcpiTokenSealer *peer.TokenSealer
+	OcpiPeer        *peer.Client
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -489,6 +500,14 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// the token keys are read at the end, once the rest is known to be right
+	var multiParty *ocpiSettings
+	if cfg.Ocpi != nil {
+		if multiParty, err = parseOcpiConfig(cfg.Ocpi, cfg.Storage.Type, c.PKI.Vault); err != nil {
+			return nil, err
+		}
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -772,7 +791,13 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	}
 
 	if cfg.Ocpi != nil {
-		c.OcpiApi, err = getOcpiApi(cfg.Ocpi, c.Storage, httpClient, c.DefaultOrgId)
+		c.OcpiMode = cfg.Ocpi.Mode
+		if multiParty == nil {
+			c.OcpiApi, err = getOcpiApi(cfg.Ocpi, c.Storage, httpClient, c.DefaultOrgId)
+		} else {
+			c.OcpiCpo = multiParty.cpo
+			c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
+		}
 		if err != nil {
 			return nil, err
 		}

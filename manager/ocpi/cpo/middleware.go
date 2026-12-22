@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cpo
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"golang.org/x/exp/slog"
+
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+)
+
+var requestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "maeve_ocpi_requests_total",
+	Help: "Requests of peers to the multi-party OCPI server by module, method and the OCPI status code of the answer (\"none\" for an answer without one, e.g. an unknown host).",
+}, []string{"module", "method", "status_code"})
+
+var partyCodePattern = regexp.MustCompile(`^[A-Za-z]{2}[A-Za-z0-9]{3}$`)
+
+// maxRequestIDLength is the longest X-Request-ID or X-Correlation-ID that is taken from a
+// request; a longer one, or one with other than printable ASCII, is replaced.
+const maxRequestIDLength = 255
+
+// requestIDs takes X-Request-ID and X-Correlation-ID from the request (new UUIDs when it
+// has none) and echoes them on the answer.
+func (s *Server) requestIDs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := &requestState{
+			requestID:     requestID(r.Header.Get(peer.HeaderRequestID)),
+			correlationID: requestID(r.Header.Get(peer.HeaderCorrelationID)),
+		}
+		w.Header().Set(peer.HeaderRequestID, state.requestID)
+		w.Header().Set(peer.HeaderCorrelationID, state.correlationID)
+		next.ServeHTTP(w, r.WithContext(withState(r.Context(), state)))
+	})
+}
+
+func requestID(value string) string {
+	if value == "" || len(value) > maxRequestIDLength {
+		return uuid.NewString()
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e {
+			return uuid.NewString()
+		}
+	}
+	return value
+}
+
+// statusRecorder remembers the OCPI status code of the answer for the metrics.
+type statusRecorder struct {
+	http.ResponseWriter
+	ocpiStatus string
+}
+
+func (s *statusRecorder) SetOcpiStatusCode(code int) { s.ocpiStatus = strconv.Itoa(code) }
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// countRequests counts the requests in maeve_ocpi_requests_total. The labels come from a
+// fixed set, so that a peer cannot make up new series.
+func (s *Server) countRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder := &statusRecorder{ResponseWriter: w, ocpiStatus: "none"}
+		next.ServeHTTP(recorder, r)
+		requestsTotal.WithLabelValues(moduleLabel(r.URL.Path), methodLabel(r.Method), recorder.ocpiStatus).Inc()
+	})
+}
+
+// moduleLabel is the module of a path /{party}/cpo/versions or /{party}/cpo/2.2.1[/{module}/...]:
+// "versions" for the version information, a known module, or "unknown".
+func moduleLabel(path string) string {
+	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(segments) < 3 || segments[1] != "cpo" {
+		return "unknown"
+	}
+	switch {
+	case segments[2] == string(v221.ModuleVersions) && len(segments) == 3:
+		return string(v221.ModuleVersions)
+	case segments[2] != v221.Version221:
+		return "unknown"
+	case len(segments) == 3 || segments[3] == "":
+		return string(v221.ModuleVersions)
+	}
+	switch module := v221.ModuleID(segments[3]); module {
+	case v221.ModuleCdrs, v221.ModuleChargingProfiles, v221.ModuleCommands, v221.ModuleCredentials,
+		v221.ModuleHubClientInfo, v221.ModuleLocations, v221.ModuleSessions, v221.ModuleTariffs, v221.ModuleTokens:
+		return string(module)
+	}
+	return "unknown"
+}
+
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return method
+	}
+	return "OTHER"
+}
+
+// bodyLimit caps the body of a request at MaxRequestBytes; decodeJSON answers 413 when a
+// body is larger.
+func (s *Server) bodyLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && s.deps.Config.MaxRequestBytes > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, s.deps.Config.MaxRequestBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// decodeJSON decodes the body of the request into v. When it cannot, it answers 413 with
+// the status code 2000 (body too large) or 400 with 2001 (not JSON of the expected shape)
+// and returns false.
+func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := json.NewDecoder(r.Body).Decode(v)
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		v221.WriteHTTPError(w, s.now(), http.StatusRequestEntityTooLarge, v221.StatusClientError, "request body too large")
+		return false
+	}
+	v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "request body is not valid JSON of the expected shape")
+	return false
+}
+
+// resolveParty finds the tenant by the host and our party by the path. An unknown host or
+// party, a party that is not active and a tenant whose data is being purged or was purged
+// get a plain 404 without an OCPI body: nothing is served there. A suspended or cancelled
+// tenant is served, as charging is.
+func (s *Server) resolveParty(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		tenant, err := s.deps.Tenants.GetTenantByHost(ctx, store.NormalizeHost(r.Host))
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Error("ocpi: looking up the tenant of the host", "err", err)
+			v221.WriteError(w, s.now(), v221.StatusServerError, "internal error")
+			return
+		}
+		if tenant == nil || tenant.Status.Purged() {
+			http.NotFound(w, r)
+			return
+		}
+		code := chi.URLParam(r, "partyCode")
+		if !partyCodePattern.MatchString(code) {
+			http.NotFound(w, r)
+			return
+		}
+		code = strings.ToUpper(code)
+		party, err := s.deps.Parties.LookupOcpiTenantParty(ctx, tenant.OrgId, code[:2], code[2:])
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Error("ocpi: looking up the party of the path", "org", tenant.OrgId, "err", err)
+			v221.WriteError(w, s.now(), v221.StatusServerError, "internal error")
+			return
+		}
+		if party == nil || party.Status != store.OcpiTenantPartyStatusActive {
+			http.NotFound(w, r)
+			return
+		}
+		state := stateFrom(ctx)
+		state.tenant, state.party = tenant, party
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authenticate finds the connection by the token of the request. The token is bound to
+// the party of the path: a token of another party, also of the same tenant, is refused,
+// as is the token of a connection that is suspended, closed or failed, an expired token
+// A, and a token A (pending or registering connection) outside the handshake.
+func (s *Server) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		state := stateFrom(ctx)
+		var conn *store.OcpiConnection
+		var token string
+		for _, candidate := range peer.TokenCandidates(r.Header.Get("Authorization")) {
+			found, err := s.deps.Connections.LookupOcpiConnectionByInboundToken(ctx, peer.HashToken(candidate))
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Error("ocpi: looking up the connection of a token", "party", state.party.Id, "err", err)
+				v221.WriteError(w, s.now(), v221.StatusServerError, "internal error")
+				return
+			}
+			if found != nil {
+				conn, token = found, candidate
+				break
+			}
+		}
+		if reason := s.refusal(r, state, conn); reason != "" {
+			if conn != nil {
+				slog.Info("ocpi: token refused", "connection_id", conn.Id, "party", state.party.Id, "reason", reason)
+			}
+			v221.WriteHTTPError(w, s.now(), http.StatusUnauthorized, v221.StatusClientError, "Unauthorized")
+			return
+		}
+		state.connection, state.presentedToken = conn, token
+		next.ServeHTTP(w, r)
+	})
+}
+
+// refusal says why the connection may not make the request, "" when it may.
+func (s *Server) refusal(r *http.Request, state *requestState, conn *store.OcpiConnection) string {
+	switch {
+	case conn == nil:
+		return "unknown token"
+	case conn.PartyRef != state.party.Id || conn.OrgId != state.tenant.OrgId:
+		return "token of another party"
+	}
+	switch conn.Status {
+	case store.OcpiConnectionStatusConnected:
+		return ""
+	case store.OcpiConnectionStatusPending, store.OcpiConnectionStatusRegistering:
+		if conn.Status == store.OcpiConnectionStatusPending && s.deps.Config.TokenALifetime > 0 &&
+			conn.CreatedAt.Add(s.deps.Config.TokenALifetime).Before(s.now()) {
+			return "token A expired"
+		}
+		if !handshakeRoute(r) {
+			return "token A outside the handshake"
+		}
+		return ""
+	}
+	return "connection " + string(conn.Status)
+}
+
+// handshakeRoute reports whether the request is one that a token A may make: GET of the
+// versions or of the version details, POST of the credentials.
+func handshakeRoute(r *http.Request) bool {
+	rest := strings.TrimPrefix(r.URL.Path, "/"+chi.URLParam(r, "partyCode")+"/cpo")
+	switch {
+	case r.Method == http.MethodGet:
+		return rest == "/versions" || rest == "/"+v221.Version221
+	case r.Method == http.MethodPost:
+		return rest == "/"+v221.Version221+"/"+string(v221.ModuleCredentials)
+	}
+	return false
+}
+
+// routingHeaders checks the routing headers of a request of a functional module and sets
+// them on the answer: OCPI-from-* is our party, OCPI-to-* the party the request came from.
+func (s *Server) routingHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := stateFrom(r.Context())
+		party, conn := state.party, state.connection
+
+		toCountry, toParty, ok := headerPair(r.Header, peer.HeaderToCountryCode, peer.HeaderToPartyId)
+		if !ok || (toCountry != "" && (toCountry != party.CountryCode || toParty != party.PartyId)) {
+			v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "OCPI-to does not match this endpoint")
+			return
+		}
+		fromCountry, fromParty, ok := headerPair(r.Header, peer.HeaderFromCountryCode, peer.HeaderFromPartyId)
+		if !ok {
+			v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "OCPI-from-country-code and OCPI-from-party-id go together")
+			return
+		}
+		if fromCountry == "" {
+			role, found := conn.PrimaryPeerRole()
+			if conn.Kind == store.OcpiConnectionKindHub {
+				if i := hubRole(conn); i >= 0 {
+					role, found = conn.PeerRoles[i], true
+				}
+			}
+			if found {
+				fromCountry, fromParty = strings.ToUpper(role.CountryCode), strings.ToUpper(role.PartyId)
+			}
+		} else if conn.Kind != store.OcpiConnectionKindHub && !conn.HasPeerParty(fromCountry, fromParty) {
+			// a hub routes for many parties; 12.8 checks them against the hub's party list
+			v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "OCPI-from is not a party of this connection")
+			return
+		}
+		state.peerCountryCode, state.peerPartyId = fromCountry, fromParty
+
+		w.Header().Set(peer.HeaderFromCountryCode, party.CountryCode)
+		w.Header().Set(peer.HeaderFromPartyId, party.PartyId)
+		if fromCountry != "" {
+			w.Header().Set(peer.HeaderToCountryCode, fromCountry)
+			w.Header().Set(peer.HeaderToPartyId, fromParty)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// headerPair reads the country code and party id headers upper-cased; ok is false when
+// only one of them is set.
+func headerPair(h http.Header, countryHeader, partyHeader string) (country, party string, ok bool) {
+	country = strings.ToUpper(strings.TrimSpace(h.Get(countryHeader)))
+	party = strings.ToUpper(strings.TrimSpace(h.Get(partyHeader)))
+	return country, party, (country == "") == (party == "")
+}
+
+func hubRole(conn *store.OcpiConnection) int {
+	for i, role := range conn.PeerRoles {
+		if role.Role == string(v221.RoleHUB) {
+			return i
+		}
+	}
+	return -1
+}
