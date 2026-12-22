@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
@@ -191,6 +192,25 @@ func TestAuthenticate(t *testing.T) {
 		credentials := "http://" + testHost + "/DEACM/cpo/2.2.1/credentials"
 		assert.Equal(t, http.StatusOK, f.call(t, http.MethodGet, credentials, tokenSuspended, nil).Code)
 		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodPost, credentials, tokenSuspended, strings.NewReader("{}")).Code)
+	})
+
+	t.Run("during a rotation the old and the new token both work", func(t *testing.T) {
+		f := withStubModule(newFixture(t))
+		ctx := context.Background()
+		conn, err := f.store.LookupOcpiConnectionByInboundToken(ctx, peer.HashToken(tokenA))
+		require.NoError(t, err)
+		const rotated = "the-new-token-of-a-rotation"
+		conn.InboundTokenHash, conn.PreviousInboundTokenHash = peer.HashToken(rotated), peer.HashToken(tokenA)
+		require.NoError(t, f.store.UpdateOcpiConnection(ctx, conn))
+		credentials := "http://" + testHost + "/DEACM/cpo/2.2.1/credentials"
+		for _, token := range []string{tokenA, rotated} {
+			rec := f.call(t, http.MethodGet, locationsURL, token, nil)
+			require.Equal(t, http.StatusOK, rec.Code, token)
+			assert.Contains(t, string(decodeEnvelope(t, rec).Data), conn.Id)
+			rec = f.call(t, http.MethodGet, credentials, token, nil)
+			require.Equal(t, http.StatusOK, rec.Code, token)
+			assert.Contains(t, string(decodeEnvelope(t, rec).Data), `"token":"`+token+`"`, "GET /credentials answers with the token presented")
+		}
 	})
 }
 

@@ -444,6 +444,10 @@ In `multi_party` mode:
   the connections are the events `ocpi.connection.established`, `ocpi.connection.failed` and
   `ocpi.connection.closed` (see [Domain events](#domain-events)). The calls to a peer of one registration,
   rotation or closing take at most 30 s together; a registration goes on when the caller of the API goes away.
+  During a rotation the old and the new token of the peer both work. The old one stops when the peer takes the
+  new credentials; when the peer refuses them (HTTP 4xx or an OCPI error status) the new one stops instead; when
+  the peer does not answer in time or answers HTTP 5xx, both keep working until the next rotation, new
+  credentials of the peer or the close of the connection (`last_error` says so).
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only

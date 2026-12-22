@@ -596,27 +596,28 @@ type MeterValue struct {
 }
 
 type OcpiConnection struct {
-	ID                      pgtype.UUID        `db:"id" json:"id"`
-	OrgID                   pgtype.UUID        `db:"org_id" json:"org_id"`
-	PartyRef                string             `db:"party_ref" json:"party_ref"`
-	Name                    string             `db:"name" json:"name"`
-	Kind                    string             `db:"kind" json:"kind"`
-	Purpose                 string             `db:"purpose" json:"purpose"`
-	Status                  string             `db:"status" json:"status"`
-	InitiatedBy             string             `db:"initiated_by" json:"initiated_by"`
-	Version                 pgtype.Text        `db:"version" json:"version"`
-	PeerVersionsUrl         pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
-	PeerVersionUrl          pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
-	PeerRoles               []byte             `db:"peer_roles" json:"peer_roles"`
-	PeerEndpoints           []byte             `db:"peer_endpoints" json:"peer_endpoints"`
-	InboundTokenHash        []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
-	OutboundTokenKeyID      pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
-	OutboundTokenCiphertext []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
-	DisabledModules         []string           `db:"disabled_modules" json:"disabled_modules"`
-	LastError               pgtype.Text        `db:"last_error" json:"last_error"`
-	RegisteredAt            pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
-	CreatedAt               pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt               pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	ID                       pgtype.UUID        `db:"id" json:"id"`
+	OrgID                    pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef                 string             `db:"party_ref" json:"party_ref"`
+	Name                     string             `db:"name" json:"name"`
+	Kind                     string             `db:"kind" json:"kind"`
+	Purpose                  string             `db:"purpose" json:"purpose"`
+	Status                   string             `db:"status" json:"status"`
+	InitiatedBy              string             `db:"initiated_by" json:"initiated_by"`
+	Version                  pgtype.Text        `db:"version" json:"version"`
+	PeerVersionsUrl          pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
+	PeerVersionUrl           pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
+	PeerRoles                []byte             `db:"peer_roles" json:"peer_roles"`
+	PeerEndpoints            []byte             `db:"peer_endpoints" json:"peer_endpoints"`
+	InboundTokenHash         []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
+	OutboundTokenKeyID       pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
+	OutboundTokenCiphertext  []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
+	DisabledModules          []string           `db:"disabled_modules" json:"disabled_modules"`
+	LastError                pgtype.Text        `db:"last_error" json:"last_error"`
+	RegisteredAt             pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
+	CreatedAt                pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	PreviousInboundTokenHash []byte             `db:"previous_inbound_token_hash" json:"previous_inbound_token_hash"`
 }
 
 type OcpiConnectionModule struct {

@@ -530,7 +530,8 @@ func TestRotateToken(t *testing.T) {
 	tokenB2, tokenC2 := e.emsp.OurToken(), e.outbound(t, rotated)
 	assert.NotEqual(t, tokenB, tokenB2)
 	assert.NotEqual(t, tokenC, tokenC2)
-	assert.Equal(t, http.StatusUnauthorized, e.call(t, http.MethodGet, ourVersions, tokenB, nil).HTTPStatus)
+	assert.Nil(t, rotated.PreviousInboundTokenHash)
+	assert.Equal(t, http.StatusUnauthorized, e.call(t, http.MethodGet, ourVersions, tokenB, nil).HTTPStatus, "the old token ends with the rotation")
 	assert.Equal(t, http.StatusOK, e.call(t, http.MethodGet, ourVersions, tokenB2, nil).HTTPStatus)
 	assert.True(t, e.emsp.Accepts(tokenC2))
 	puts := e.emsp.RequestsTo(http.MethodPut, "/2.2.1/credentials")
@@ -540,24 +541,177 @@ func TestRotateToken(t *testing.T) {
 	require.Len(t, evs, 1)
 	assert.Equal(t, events.OcpiConnectionUpdated, eventstest.Data[events.OcpiConnectionEstablishedData](t, evs[0]).Reason)
 
-	t.Run("a failed rotation keeps the tokens and sets the last error", func(t *testing.T) {
-		e.emsp.Script(http.MethodPut, "/2.2.1/credentials", ocpitest.Scripted{HTTPStatus: http.StatusServiceUnavailable, StatusCode: 3000, Times: 1})
-		_, err := e.svc.RotateToken(ctx, testOrg, conn.Id)
-		assert.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
-		after := e.get(t, conn.Id)
-		assert.Equal(t, store.OcpiConnectionStatusConnected, after.Status)
-		assert.Equal(t, tokenC2, e.outbound(t, after))
-		require.NotNil(t, after.LastError)
-		assert.Equal(t, http.StatusOK, e.call(t, http.MethodGet, ourVersions, tokenB2, nil).HTTPStatus, "the old token B works again")
-		assert.Empty(t, e.events.Take(t))
-	})
-
 	t.Run("only a connected connection rotates", func(t *testing.T) {
 		pending, _ := e.create(t)
 		_, err := e.svc.RotateToken(ctx, testOrg, pending.Id)
 		assert.Equal(t, http.StatusConflict, asError(t, err).HTTPStatus)
 		_, err = e.svc.RotateToken(ctx, testOtherOrg, conn.Id)
 		assert.Equal(t, http.StatusNotFound, asError(t, err).HTTPStatus, "a connection of another org")
+	})
+}
+
+// sentToken is the token of our credentials in the last PUT /credentials that the fake got.
+func (e *env) sentToken(t *testing.T) string {
+	t.Helper()
+	puts := e.emsp.RequestsTo(http.MethodPut, "/2.2.1/credentials")
+	require.NotEmpty(t, puts)
+	var creds v221.Credentials
+	require.NoError(t, json.Unmarshal(puts[len(puts)-1].Body, &creds))
+	require.NotEmpty(t, creds.Token)
+	return creds.Token
+}
+
+// works reports whether the manager takes the token.
+func (e *env) works(t *testing.T, token string) bool {
+	t.Helper()
+	return e.call(t, http.MethodGet, ourVersions, token, nil).HTTPStatus == http.StatusOK
+}
+
+// rotateUnanswered rotates the token of the connection while the fake does not answer the
+// PUT in time, and returns the new token that was sent.
+func (e *env) rotateUnanswered(t *testing.T, conn *store.OcpiConnection) string {
+	t.Helper()
+	e.svc.Config.HandshakeTimeout = 200 * time.Millisecond
+	defer func() { e.svc.Config.HandshakeTimeout = 5 * time.Second }()
+	e.emsp.Script(http.MethodPut, "/2.2.1/credentials", ocpitest.Scripted{Delay: 5 * time.Second, Times: 1})
+	_, err := e.svc.RotateToken(context.Background(), testOrg, conn.Id)
+	require.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
+	return e.sentToken(t)
+}
+
+func TestRotateTokenRefusedByThePeer(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		answer ocpitest.Scripted
+	}{
+		{"an OCPI error status", ocpitest.Scripted{StatusCode: v221.StatusInvalidParameters, Times: 1}},
+		{"HTTP 400", ocpitest.Scripted{HTTPStatus: http.StatusBadRequest, StatusCode: v221.StatusClientError, Times: 1}},
+		{"HTTP 401", ocpitest.Scripted{HTTPStatus: http.StatusUnauthorized, StatusCode: v221.StatusClientError, Times: 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			conn := e.connected(t)
+			tokenB, tokenC := e.emsp.OurToken(), e.outbound(t, conn)
+			e.events.Take(t)
+			e.emsp.Script(http.MethodPut, "/2.2.1/credentials", c.answer)
+
+			_, err := e.svc.RotateToken(context.Background(), testOrg, conn.Id)
+			assert.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
+			tokenB2 := e.sentToken(t)
+			assert.True(t, e.works(t, tokenB), "the old token works again")
+			assert.False(t, e.works(t, tokenB2), "the new token was refused")
+			after := e.get(t, conn.Id)
+			assert.Equal(t, store.OcpiConnectionStatusConnected, after.Status)
+			assert.Nil(t, after.PreviousInboundTokenHash)
+			assert.Equal(t, tokenC, e.outbound(t, after))
+			require.NotNil(t, after.LastError)
+			assert.NotContains(t, *after.LastError, "both work")
+			assert.Empty(t, e.events.Take(t))
+		})
+	}
+}
+
+func TestRotateTokenWithoutAnAnswerKeepsBothTokens(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		rotate func(t *testing.T, e *env, conn *store.OcpiConnection) string
+	}{
+		{"a timeout", func(t *testing.T, e *env, conn *store.OcpiConnection) string { return e.rotateUnanswered(t, conn) }},
+		{"HTTP 503", func(t *testing.T, e *env, conn *store.OcpiConnection) string {
+			e.emsp.Script(http.MethodPut, "/2.2.1/credentials", ocpitest.Scripted{HTTPStatus: http.StatusServiceUnavailable, StatusCode: 3000, Times: 1})
+			_, err := e.svc.RotateToken(context.Background(), testOrg, conn.Id)
+			require.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
+			return e.sentToken(t)
+		}},
+		{"an answer without our new token", func(t *testing.T, e *env, conn *store.OcpiConnection) string {
+			e.emsp.Script(http.MethodPut, "/2.2.1/credentials", ocpitest.Scripted{Data: map[string]any{"token": ""}, Times: 1})
+			_, err := e.svc.RotateToken(context.Background(), testOrg, conn.Id)
+			require.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
+			return e.sentToken(t)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			conn := e.connected(t)
+			tokenB, tokenC := e.emsp.OurToken(), e.outbound(t, conn)
+			e.events.Take(t)
+
+			tokenB2 := c.rotate(t, e, conn)
+			assert.True(t, e.works(t, tokenB), "the old token")
+			assert.True(t, e.works(t, tokenB2), "the new token")
+			after := e.get(t, conn.Id)
+			assert.Equal(t, store.OcpiConnectionStatusConnected, after.Status)
+			assert.Equal(t, peer.HashToken(tokenB2), after.InboundTokenHash)
+			assert.Equal(t, peer.HashToken(tokenB), after.PreviousInboundTokenHash)
+			assert.Equal(t, tokenC, e.outbound(t, after), "our token for the peer is kept")
+			require.NotNil(t, after.LastError)
+			assert.Contains(t, *after.LastError, "both work")
+			for _, token := range []string{tokenB, tokenB2, tokenC} {
+				assert.NotContains(t, *after.LastError, token)
+			}
+			assert.Empty(t, e.events.Take(t))
+		})
+	}
+}
+
+func TestRotationWindowEnds(t *testing.T) {
+	t.Run("a second rotation drops the oldest token", func(t *testing.T) {
+		e := newEnv(t)
+		conn := e.connected(t)
+		tokenB := e.emsp.OurToken()
+		tokenB2 := e.rotateUnanswered(t, conn)
+		tokenB3 := e.rotateUnanswered(t, conn)
+		assert.False(t, e.works(t, tokenB))
+		assert.True(t, e.works(t, tokenB2))
+		assert.True(t, e.works(t, tokenB3))
+
+		rotated, err := e.svc.RotateToken(context.Background(), testOrg, conn.Id)
+		require.NoError(t, err)
+		assert.Nil(t, rotated.PreviousInboundTokenHash)
+		assert.Nil(t, rotated.LastError)
+		assert.False(t, e.works(t, tokenB2))
+		assert.False(t, e.works(t, tokenB3))
+		assert.True(t, e.works(t, e.emsp.OurToken()))
+	})
+
+	t.Run("new credentials of the peer, sent with the old token", func(t *testing.T) {
+		e := newEnv(t)
+		conn := e.connected(t)
+		tokenB := e.emsp.OurToken()
+		tokenB2 := e.rotateUnanswered(t, conn)
+		answer, err := e.emsp.SendCredentials(context.Background(), e.client, http.MethodPut, ourCreds, tokenB)
+		require.NoError(t, err)
+		require.Equal(t, v221.StatusSuccess, answer.StatusCode, answer.StatusMessage)
+		assert.False(t, e.works(t, tokenB))
+		assert.False(t, e.works(t, tokenB2))
+		assert.True(t, e.works(t, e.emsp.OurToken()))
+		assert.Nil(t, e.get(t, conn.Id).PreviousInboundTokenHash)
+	})
+
+	t.Run("the peer closes with the new token", func(t *testing.T) {
+		e := newEnv(t)
+		conn := e.connected(t)
+		tokenB := e.emsp.OurToken()
+		tokenB2 := e.rotateUnanswered(t, conn)
+		require.Equal(t, http.StatusOK, e.call(t, http.MethodDelete, ourCreds, tokenB2, nil).HTTPStatus)
+		after := e.get(t, conn.Id)
+		assert.Equal(t, store.OcpiConnectionStatusClosed, after.Status)
+		assert.Nil(t, after.InboundTokenHash)
+		assert.Nil(t, after.PreviousInboundTokenHash)
+		assert.False(t, e.works(t, tokenB))
+	})
+
+	t.Run("we close", func(t *testing.T) {
+		e := newEnv(t)
+		conn := e.connected(t)
+		tokenB := e.emsp.OurToken()
+		tokenB2 := e.rotateUnanswered(t, conn)
+		closed, err := e.svc.Unregister(context.Background(), testOrg, conn.Id)
+		require.NoError(t, err)
+		assert.Nil(t, closed.InboundTokenHash)
+		assert.Nil(t, closed.PreviousInboundTokenHash)
+		assert.False(t, e.works(t, tokenB))
+		assert.False(t, e.works(t, tokenB2))
 	})
 }
 

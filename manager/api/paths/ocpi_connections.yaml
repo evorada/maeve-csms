@@ -412,9 +412,12 @@ paths:
       summary: Rotate the tokens of an OCPI connection
       description: |
         Gives the peer of a `connected` connection a new token to call the manager with and
-        takes its new token (OCPI 2.2.1 credentials, `PUT`). When the peer cannot be used
-        the connection keeps its tokens, gets the failure as `last_error`, and the answer is
-        502. Works for a suspended tenant too.
+        takes its new token (OCPI 2.2.1 credentials, `PUT`). While it runs, the old and the
+        new token of the peer both work; on success the old one stops. When the peer refuses
+        the new credentials the old token works again; when it does not answer in time or
+        answers HTTP 5xx, both keep working until the next rotation, new credentials of the
+        peer or a close. A failure keeps our token for the peer, sets `last_error` and
+        answers 502. Works for a suspended tenant too.
       operationId: rotateOcpiConnectionToken
       x-permission: cpms.roaming.write
       parameters:

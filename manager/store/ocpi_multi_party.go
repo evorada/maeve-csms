@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -199,7 +200,8 @@ type OcpiPeerEndpoint struct {
 // OutboundToken) and we answer with token C (InboundTokenHash). When we register with the
 // peer, its token A is the first OutboundToken, we send token B (InboundTokenHash) and the
 // peer answers with token C (the final OutboundToken). A token is only ever stored sealed
-// or hashed.
+// or hashed. While the platform rotates the token the peer calls us with, the old one
+// (PreviousInboundTokenHash) works as well as the new one.
 type OcpiConnection struct {
 	Id               string // UUID
 	OrgId            string // UUID; the org of the party
@@ -214,13 +216,16 @@ type OcpiConnection struct {
 	PeerVersionUrl   string // version details URL
 	PeerRoles        []OcpiPeerRole
 	PeerEndpoints    []OcpiPeerEndpoint
-	InboundTokenHash []byte        // SHA-256 of the token the peer calls us with; nil when none is valid
-	OutboundToken    *SealedSecret // token we call the peer with
-	DisabledModules  []string
-	LastError        *string
-	RegisteredAt     *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time // optimistic concurrency token for UpdateOcpiConnection
+	InboundTokenHash []byte // SHA-256 of the token the peer calls us with; nil when none is valid
+	// PreviousInboundTokenHash is the SHA-256 of the token the peer called us with before a
+	// rotation that is not confirmed yet; nil when none. Only set with InboundTokenHash.
+	PreviousInboundTokenHash []byte
+	OutboundToken            *SealedSecret // token we call the peer with
+	DisabledModules          []string
+	LastError                *string
+	RegisteredAt             *time.Time
+	CreatedAt                time.Time
+	UpdatedAt                time.Time // optimistic concurrency token for UpdateOcpiConnection
 }
 
 // Endpoint returns the peer URL for (module, role), e.g. ("locations", "RECEIVER").
@@ -272,9 +277,12 @@ func CheckOcpiConnection(c *OcpiConnection) error {
 		return fmt.Errorf("ocpi connection %s: the party must have 1 to %d characters", c.Id, MaxOcpiPartyRefLength)
 	case len(c.Version) > 8:
 		return fmt.Errorf("ocpi connection %s: the version has more than 8 characters", c.Id)
-	case len(c.InboundTokenHash) != 0 && len(c.InboundTokenHash) != sha256.Size:
+	case len(c.InboundTokenHash) != 0 && len(c.InboundTokenHash) != sha256.Size,
+		len(c.PreviousInboundTokenHash) != 0 && len(c.PreviousInboundTokenHash) != sha256.Size:
 		// a raw token passed by mistake is refused, not stored
 		return fmt.Errorf("ocpi connection %s: the inbound token hash is not a SHA-256", c.Id)
+	case len(c.PreviousInboundTokenHash) != 0 && (len(c.InboundTokenHash) == 0 || bytes.Equal(c.PreviousInboundTokenHash, c.InboundTokenHash)):
+		return fmt.Errorf("ocpi connection %s: a previous inbound token hash needs another current one", c.Id)
 	case c.OutboundToken != nil && (c.OutboundToken.KeyId == "" || len(c.OutboundToken.KeyId) > MaxOcpiTokenKeyIdLength ||
 		len(c.OutboundToken.Ciphertext) == 0):
 		return fmt.Errorf("ocpi connection %s: a sealed outbound token needs a key id of 1 to %d characters and a ciphertext",
@@ -375,10 +383,12 @@ type OcpiConnectionStore interface {
 	// CreateOcpiConnection inserts conn (Id, CreatedAt, UpdatedAt set by the caller; zero
 	// times are now) and appends events to the outbox in the same transaction. The times
 	// of conn are set to the stored ones. The party must be a party of conn.OrgId
-	// (ErrNotFound otherwise); ErrAlreadyExists when the id or the inbound token hash is
-	// taken.
+	// (ErrNotFound otherwise); ErrAlreadyExists when the id or an inbound token hash is
+	// taken (the current or the previous hash of another connection).
 	CreateOcpiConnection(ctx context.Context, conn *OcpiConnection, events ...*OutboxEvent) error
 	GetOcpiConnection(ctx context.Context, id string) (*OcpiConnection, error)
+	// LookupOcpiConnectionByInboundToken finds the connection whose current or previous
+	// inbound token hash is tokenHash.
 	LookupOcpiConnectionByInboundToken(ctx context.Context, tokenHash []byte) (*OcpiConnection, error)
 	// ListOcpiConnections returns the connections of the filter ordered by creation.
 	ListOcpiConnections(ctx context.Context, filter OcpiConnectionFilter) ([]*OcpiConnection, error)
@@ -386,7 +396,8 @@ type OcpiConnectionStore interface {
 	// conn.UpdatedAt, sets conn.UpdatedAt to the new value and appends events in the same
 	// transaction. ErrOcpiConnectionConflict otherwise, and nothing is written. Id, OrgId,
 	// PartyRef and CreatedAt are not changed. ErrNotFound when there is no connection
-	// with the id; ErrAlreadyExists when the inbound token hash is another connection's.
+	// with the id; ErrAlreadyExists when one of its inbound token hashes (current or
+	// previous) is one of another connection's.
 	UpdateOcpiConnection(ctx context.Context, conn *OcpiConnection, events ...*OutboxEvent) error
 	// FindOcpiConnectionsForPeerParty returns the non-closed, non-failed connections of
 	// partyRef whose PeerRoles contain (countryCode, partyId), followed by hub connections

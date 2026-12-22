@@ -50,15 +50,27 @@ SELECT * FROM ocpi_tenant_parties WHERE org_id = $1 ORDER BY country_code, party
 -- name: InsertOcpiConnection :one
 INSERT INTO ocpi_connections (id, org_id, party_ref, name, kind, purpose, status, initiated_by, version,
     peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id,
-    outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+    outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at,
+    previous_inbound_token_hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 RETURNING created_at, updated_at;
 
 -- name: GetOcpiConnection :one
 SELECT * FROM ocpi_connections WHERE id = $1;
 
 -- name: GetOcpiConnectionByInboundToken :one
-SELECT * FROM ocpi_connections WHERE inbound_token_hash = $1;
+-- The current or, during a rotation, the previous token of a connection.
+SELECT * FROM ocpi_connections WHERE inbound_token_hash = $1 OR previous_inbound_token_hash = $1
+ORDER BY (inbound_token_hash = $1) DESC
+LIMIT 1;
+
+-- name: OcpiInboundTokenHashTaken :one
+-- Whether another connection has one of the hashes as its current or previous token.
+SELECT EXISTS (
+    SELECT 1 FROM ocpi_connections
+    WHERE id <> $1
+      AND (inbound_token_hash = ANY (sqlc.arg(hashes)::bytea[]) OR previous_inbound_token_hash = ANY (sqlc.arg(hashes)::bytea[]))
+);
 
 -- name: ListOcpiConnections :many
 SELECT * FROM ocpi_connections
@@ -87,6 +99,7 @@ UPDATE ocpi_connections SET
     disabled_modules = $16,
     last_error = $17,
     registered_at = $18,
+    previous_inbound_token_hash = $19,
     updated_at = GREATEST(NOW(), updated_at + interval '1 microsecond')
 WHERE id = $1 AND updated_at = $2
 RETURNING updated_at;

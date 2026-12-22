@@ -428,6 +428,52 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		assert.Equal(t, first.Id, got.Id)
 	})
 
+	t.Run("a connection is found by its current and by its previous inbound token hash", func(t *testing.T) {
+		s := newStore(t)
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		first := newOcpiConnection(1, ocpiOrg, "party-a")
+		first.InboundTokenHash = ocpiTokenHash(1)
+		createOcpiConnection(t, s, first)
+		first.InboundTokenHash, first.PreviousInboundTokenHash = ocpiTokenHash(2), ocpiTokenHash(1)
+		require.NoError(t, s.UpdateOcpiConnection(ctx, first))
+		got, err := s.GetOcpiConnection(ctx, first.Id)
+		require.NoError(t, err)
+		assert.Equal(t, ocpiTokenHash(2), got.InboundTokenHash)
+		assert.Equal(t, ocpiTokenHash(1), got.PreviousInboundTokenHash)
+		for _, hash := range [][]byte{ocpiTokenHash(1), ocpiTokenHash(2)} {
+			got, err := s.LookupOcpiConnectionByInboundToken(ctx, hash)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, first.Id, got.Id)
+		}
+
+		// a hash in either column of another connection is taken
+		for _, hashes := range [][2][]byte{{ocpiTokenHash(1), nil}, {ocpiTokenHash(2), nil}, {ocpiTokenHash(3), ocpiTokenHash(1)}, {ocpiTokenHash(3), ocpiTokenHash(2)}} {
+			second := newOcpiConnection(2, ocpiOrg, "party-a")
+			second.InboundTokenHash, second.PreviousInboundTokenHash = hashes[0], hashes[1]
+			assert.ErrorIs(t, s.CreateOcpiConnection(ctx, second), store.ErrAlreadyExists)
+		}
+		second := createOcpiConnection(t, s, newOcpiConnection(2, ocpiOrg, "party-a"))
+		second.InboundTokenHash, second.PreviousInboundTokenHash = ocpiTokenHash(3), ocpiTokenHash(1)
+		assert.ErrorIs(t, s.UpdateOcpiConnection(ctx, second), store.ErrAlreadyExists)
+
+		// a previous hash needs another current one, and both are SHA-256 values
+		for _, hashes := range [][2][]byte{{nil, ocpiTokenHash(4)}, {ocpiTokenHash(4), ocpiTokenHash(4)}, {ocpiTokenHash(4), []byte("a token")}} {
+			second.InboundTokenHash, second.PreviousInboundTokenHash = hashes[0], hashes[1]
+			assert.Error(t, s.UpdateOcpiConnection(ctx, second))
+		}
+
+		// clearing the previous hash ends the old token
+		first.PreviousInboundTokenHash = nil
+		require.NoError(t, s.UpdateOcpiConnection(ctx, first))
+		got, err = s.LookupOcpiConnectionByInboundToken(ctx, ocpiTokenHash(1))
+		require.NoError(t, err)
+		assert.Nil(t, got)
+		got, err = s.GetOcpiConnection(ctx, first.Id)
+		require.NoError(t, err)
+		assert.Nil(t, got.PreviousInboundTokenHash)
+	})
+
 	t.Run("an update with a stale UpdatedAt is refused and writes none of its events", func(t *testing.T) {
 		s := newStore(t)
 		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"), ocpiParty("party-b", "GB", "BBB"))

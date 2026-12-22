@@ -5,6 +5,7 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -230,4 +231,47 @@ func TestMigration_OcpiPartyCodeReuse(t *testing.T) {
 	// and up again with the party in the table
 	migrateTo(t, migrationConnString, versionAfter)
 	assert.Equal(t, 1, partialIndexes())
+}
+
+// Migration 000074 adds the hash of the previous inbound token of a connection, a SHA-256
+// that is unique when set; down drops it.
+func TestMigration_OcpiPreviousInboundToken(t *testing.T) {
+	ctx := context.Background()
+	const (
+		versionBefore = 73
+		versionAfter  = 74
+	)
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000074")
+	const orgA = "0193b2c4-0000-7000-8000-0000000000a1"
+	columns := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'ocpi_connections' AND column_name = 'previous_inbound_token_hash'`).Scan(&n))
+		return n
+	}
+	insertConnection := func(id string, previous []byte) error {
+		_, err := pool.Exec(ctx, `INSERT INTO ocpi_connections (id, org_id, party_ref, name, kind, status, initiated_by,
+			previous_inbound_token_hash) VALUES ($1, $2, 'party-a', 'peer', 'direct', 'connected', 'us', $3)`, id, orgA, previous)
+		return err
+	}
+
+	migrateTo(t, migrationConnString, versionBefore)
+	_, err := pool.Exec(ctx, `INSERT INTO ocpi_tenant_parties (id, org_id, country_code, party_id, internal, name, status)
+		VALUES ('party-a', $1, 'GB', 'AAA', false, 'party', 'active')`, orgA)
+	require.NoError(t, err)
+	assert.Equal(t, 0, columns())
+
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 1, columns())
+	hash := bytes.Repeat([]byte{1}, 32)
+	require.NoError(t, insertConnection("0193b2c4-0000-7000-8000-00000000c001", hash))
+	require.NoError(t, insertConnection("0193b2c4-0000-7000-8000-00000000c002", nil))
+	assert.Error(t, insertConnection("0193b2c4-0000-7000-8000-00000000c003", hash), "unique when set")
+	assert.Error(t, insertConnection("0193b2c4-0000-7000-8000-00000000c004", []byte("a token")), "a SHA-256")
+
+	migrateTo(t, migrationConnString, versionBefore)
+	assert.Equal(t, 0, columns())
+	migrateTo(t, migrationConnString, versionAfter)
+	assert.Equal(t, 1, columns())
 }

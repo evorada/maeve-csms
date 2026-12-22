@@ -712,8 +712,9 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		BusinessDetails: store.OcpiBusinessDetails{Name: "Charging " + mark}, Status: store.OcpiTenantPartyStatusActive,
 	}}))
 	inboundHash := sha256.Sum256([]byte(f.secret("OCPI-INBOUND-TOKEN")))
+	previousHash := sha256.Sum256([]byte(f.secret("OCPI-PREVIOUS-INBOUND-TOKEN")))
 	ciphertext := []byte(f.secret("OCPI-OUTBOUND-TOKEN"))
-	for _, b := range [][]byte{inboundHash[:], ciphertext} {
+	for _, b := range [][]byte{inboundHash[:], previousHash[:], ciphertext} {
 		f.secrets = append(f.secrets, hex.EncodeToString(b), base64.StdEncoding.EncodeToString(b))
 	}
 	connectionId := fmt.Sprintf("0c0c0c0c-0000-4000-8000-%012d", n)
@@ -721,10 +722,11 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		Id: connectionId, OrgId: orgId, PartyRef: partyRef, Name: "Roaming " + mark, Kind: store.OcpiConnectionKindDirect,
 		Purpose: store.OcpiConnectionPurposeRoaming, Status: store.OcpiConnectionStatusConnected,
 		InitiatedBy: store.OcpiConnectionInitiatorUs, Version: "2.2.1",
-		PeerVersionsUrl:  "https://" + lower + ".emsp.example.com/ocpi/versions",
-		PeerRoles:        []store.OcpiPeerRole{{Role: "EMSP", CountryCode: "NL", PartyId: fmt.Sprintf("E%02d", n)}},
-		InboundTokenHash: inboundHash[:],
-		OutboundToken:    &store.SealedSecret{KeyId: f.secret("OCPI-KEY"), Ciphertext: ciphertext},
+		PeerVersionsUrl:          "https://" + lower + ".emsp.example.com/ocpi/versions",
+		PeerRoles:                []store.OcpiPeerRole{{Role: "EMSP", CountryCode: "NL", PartyId: fmt.Sprintf("E%02d", n)}},
+		InboundTokenHash:         inboundHash[:],
+		PreviousInboundTokenHash: previousHash[:],
+		OutboundToken:            &store.SealedSecret{KeyId: f.secret("OCPI-KEY"), Ciphertext: ciphertext},
 	}))
 	_, err := s.RecordOcpiModuleSync(ctx, connectionId, "locations", store.OcpiSyncPush, tenantDataT0, nil)
 	require.NoError(t, err)

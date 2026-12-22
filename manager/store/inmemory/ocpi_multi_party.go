@@ -204,9 +204,12 @@ func copyOcpiConnection(conn *store.OcpiConnection) *store.OcpiConnection {
 		c.PeerRoles[i] = role
 	}
 	c.PeerEndpoints = append([]store.OcpiPeerEndpoint{}, conn.PeerEndpoints...)
-	c.InboundTokenHash = nil
+	c.InboundTokenHash, c.PreviousInboundTokenHash = nil, nil
 	if len(conn.InboundTokenHash) > 0 {
 		c.InboundTokenHash = bytes.Clone(conn.InboundTokenHash)
+	}
+	if len(conn.PreviousInboundTokenHash) > 0 {
+		c.PreviousInboundTokenHash = bytes.Clone(conn.PreviousInboundTokenHash)
 	}
 	if conn.OutboundToken != nil {
 		c.OutboundToken = &store.SealedSecret{KeyId: conn.OutboundToken.KeyId, Ciphertext: bytes.Clone(conn.OutboundToken.Ciphertext)}
@@ -217,14 +220,17 @@ func copyOcpiConnection(conn *store.OcpiConnection) *store.OcpiConnection {
 	return &c
 }
 
-// ocpiInboundTokenTakenLocked says whether another connection than id has the hash.
-func (s *Store) ocpiInboundTokenTakenLocked(hash []byte, id string) bool {
-	if len(hash) == 0 {
-		return false
-	}
-	for otherId, other := range s.ocpiConnections {
-		if otherId != id && bytes.Equal(other.InboundTokenHash, hash) {
-			return true
+// ocpiInboundTokenTakenLocked says whether another connection than conn has one of its
+// hashes as its current or previous hash.
+func (s *Store) ocpiInboundTokenTakenLocked(conn *store.OcpiConnection, id string) bool {
+	for _, hash := range [][]byte{conn.InboundTokenHash, conn.PreviousInboundTokenHash} {
+		if len(hash) == 0 {
+			continue
+		}
+		for otherId, other := range s.ocpiConnections {
+			if otherId != id && (bytes.Equal(other.InboundTokenHash, hash) || bytes.Equal(other.PreviousInboundTokenHash, hash)) {
+				return true
+			}
 		}
 	}
 	return false
@@ -246,7 +252,7 @@ func (s *Store) CreateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 	if s.ocpiConnections[stored.Id] != nil {
 		return fmt.Errorf("create ocpi connection %s: %w", conn.Id, store.ErrAlreadyExists)
 	}
-	if s.ocpiInboundTokenTakenLocked(stored.InboundTokenHash, stored.Id) {
+	if s.ocpiInboundTokenTakenLocked(stored, stored.Id) {
 		return fmt.Errorf("create ocpi connection %s: the inbound token is taken: %w", conn.Id, store.ErrAlreadyExists)
 	}
 	now := s.clock.Now()
@@ -274,7 +280,7 @@ func (s *Store) LookupOcpiConnectionByInboundToken(_ context.Context, tokenHash 
 	s.Lock()
 	defer s.Unlock()
 	for _, conn := range s.ocpiConnections {
-		if bytes.Equal(conn.InboundTokenHash, tokenHash) {
+		if bytes.Equal(conn.InboundTokenHash, tokenHash) || bytes.Equal(conn.PreviousInboundTokenHash, tokenHash) {
 			return copyOcpiConnection(conn), nil
 		}
 	}
@@ -323,7 +329,7 @@ func (s *Store) UpdateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 		return fmt.Errorf("update ocpi connection %s: %w", conn.Id, store.ErrOcpiConnectionConflict)
 	}
 	stored := copyOcpiConnection(conn)
-	if s.ocpiInboundTokenTakenLocked(stored.InboundTokenHash, id) {
+	if s.ocpiInboundTokenTakenLocked(stored, id) {
 		return fmt.Errorf("update ocpi connection %s: the inbound token is taken: %w", conn.Id, store.ErrAlreadyExists)
 	}
 	stored.Id, stored.OrgId, stored.PartyRef, stored.CreatedAt = old.Id, old.OrgId, old.PartyRef, old.CreatedAt

@@ -195,7 +195,7 @@ type ocpiConnectionColumns struct {
 	keyId            pgtype.Text
 	ciphertext       []byte
 	disabled         []string
-	hash             []byte
+	hash, previous   []byte
 }
 
 func ocpiConnectionColumnsOf(conn *store.OcpiConnection) (ocpiConnectionColumns, error) {
@@ -222,28 +222,56 @@ func ocpiConnectionColumnsOf(conn *store.OcpiConnection) (ocpiConnectionColumns,
 	if len(conn.InboundTokenHash) > 0 {
 		c.hash = conn.InboundTokenHash
 	}
+	if len(conn.PreviousInboundTokenHash) > 0 {
+		c.previous = conn.PreviousInboundTokenHash
+	}
 	return c, nil
+}
+
+// tokenHashTaken refuses the hashes of the connection when another connection has one of
+// them, as its current or its previous hash: the unique indexes only compare a column with
+// itself. Hashes of random tokens only meet through a mistake, so the check is not
+// serialised with other writes.
+func (c ocpiConnectionColumns) tokenHashTaken(ctx context.Context, q *Queries, id pgtype.UUID) error {
+	var hashes [][]byte
+	for _, h := range [][]byte{c.hash, c.previous} {
+		if h != nil {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	taken, err := q.OcpiInboundTokenHashTaken(ctx, OcpiInboundTokenHashTakenParams{ID: id, Hashes: hashes})
+	if err != nil {
+		return err
+	}
+	if taken {
+		return fmt.Errorf("the inbound token is taken: %w", store.ErrAlreadyExists)
+	}
+	return nil
 }
 
 func ocpiConnectionFromRow(row *OcpiConnection) (*store.OcpiConnection, error) {
 	conn := &store.OcpiConnection{
-		Id:               uuidString(row.ID),
-		OrgId:            uuidString(row.OrgID),
-		PartyRef:         row.PartyRef,
-		Name:             row.Name,
-		Kind:             store.OcpiConnectionKind(row.Kind),
-		Purpose:          store.OcpiConnectionPurpose(row.Purpose),
-		Status:           store.OcpiConnectionStatus(row.Status),
-		InitiatedBy:      store.OcpiConnectionInitiator(row.InitiatedBy),
-		Version:          row.Version.String,
-		PeerVersionsUrl:  row.PeerVersionsUrl.String,
-		PeerVersionUrl:   row.PeerVersionUrl.String,
-		InboundTokenHash: row.InboundTokenHash,
-		DisabledModules:  row.DisabledModules,
-		LastError:        stringFromText(row.LastError),
-		RegisteredAt:     fromNullTimestamptz(row.RegisteredAt),
-		CreatedAt:        fromPgTimestamptz(row.CreatedAt),
-		UpdatedAt:        fromPgTimestamptz(row.UpdatedAt),
+		Id:                       uuidString(row.ID),
+		OrgId:                    uuidString(row.OrgID),
+		PartyRef:                 row.PartyRef,
+		Name:                     row.Name,
+		Kind:                     store.OcpiConnectionKind(row.Kind),
+		Purpose:                  store.OcpiConnectionPurpose(row.Purpose),
+		Status:                   store.OcpiConnectionStatus(row.Status),
+		InitiatedBy:              store.OcpiConnectionInitiator(row.InitiatedBy),
+		Version:                  row.Version.String,
+		PeerVersionsUrl:          row.PeerVersionsUrl.String,
+		PeerVersionUrl:           row.PeerVersionUrl.String,
+		InboundTokenHash:         row.InboundTokenHash,
+		PreviousInboundTokenHash: row.PreviousInboundTokenHash,
+		DisabledModules:          row.DisabledModules,
+		LastError:                stringFromText(row.LastError),
+		RegisteredAt:             fromNullTimestamptz(row.RegisteredAt),
+		CreatedAt:                fromPgTimestamptz(row.CreatedAt),
+		UpdatedAt:                fromPgTimestamptz(row.UpdatedAt),
 	}
 	if err := json.Unmarshal(row.PeerRoles, &conn.PeerRoles); err != nil {
 		return nil, fmt.Errorf("ocpi connection %s: peer roles: %w", conn.Id, err)
@@ -296,7 +324,11 @@ func (s *Store) CreateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 		return fmt.Errorf("create ocpi connection %s: begin transaction: %w", conn.Id, err)
 	}
 	defer rollback(ctx, tx)
-	row, err := New(tx).InsertOcpiConnection(ctx, InsertOcpiConnectionParams{
+	q := New(tx)
+	if err := columns.tokenHashTaken(ctx, q, id); err != nil {
+		return fmt.Errorf("create ocpi connection %s: %w", conn.Id, err)
+	}
+	row, err := q.InsertOcpiConnection(ctx, InsertOcpiConnectionParams{
 		ID: id, OrgID: org, PartyRef: conn.PartyRef, Name: conn.Name, Kind: string(conn.Kind),
 		Purpose: string(conn.Purpose), Status: string(conn.Status), InitiatedBy: string(conn.InitiatedBy),
 		Version: toNullableText(conn.Version), PeerVersionsUrl: toNullableText(conn.PeerVersionsUrl),
@@ -305,6 +337,7 @@ func (s *Store) CreateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 		DisabledModules: columns.disabled, LastError: textFromString(conn.LastError),
 		RegisteredAt: toNullTimestamptz(conn.RegisteredAt),
 		CreatedAt:    toPgTimestamptz(createdAt.UTC()), UpdatedAt: toPgTimestamptz(updatedAt.UTC()),
+		PreviousInboundTokenHash: columns.previous,
 	})
 	if err != nil {
 		return ocpiWriteError("create ocpi connection "+conn.Id, err)
@@ -386,6 +419,9 @@ func (s *Store) UpdateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 	}
 	defer rollback(ctx, tx)
 	q := New(tx)
+	if err := columns.tokenHashTaken(ctx, q, id); err != nil {
+		return fmt.Errorf("update ocpi connection %s: %w", conn.Id, err)
+	}
 	updatedAt, err := q.UpdateOcpiConnection(ctx, UpdateOcpiConnectionParams{
 		ID: id, UpdatedAt: toPgTimestamptz(conn.UpdatedAt.UTC()), Name: conn.Name, Kind: string(conn.Kind),
 		Purpose: string(conn.Purpose), Status: string(conn.Status), InitiatedBy: string(conn.InitiatedBy),
@@ -393,7 +429,7 @@ func (s *Store) UpdateOcpiConnection(ctx context.Context, conn *store.OcpiConnec
 		PeerVersionUrl: toNullableText(conn.PeerVersionUrl), PeerRoles: columns.roles, PeerEndpoints: columns.endpoints,
 		InboundTokenHash: columns.hash, OutboundTokenKeyID: columns.keyId, OutboundTokenCiphertext: columns.ciphertext,
 		DisabledModules: columns.disabled, LastError: textFromString(conn.LastError),
-		RegisteredAt: toNullTimestamptz(conn.RegisteredAt),
+		RegisteredAt: toNullTimestamptz(conn.RegisteredAt), PreviousInboundTokenHash: columns.previous,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		exists, err := q.OcpiConnectionExists(ctx, id)

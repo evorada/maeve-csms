@@ -250,6 +250,7 @@ type Querier interface {
 	GetMeterValues(ctx context.Context, arg GetMeterValuesParams) ([]TransactionMeterValue, error)
 	GetMeterValuesByStationAndEvse(ctx context.Context, arg GetMeterValuesByStationAndEvseParams) ([]MeterValue, error)
 	GetOcpiConnection(ctx context.Context, id pgtype.UUID) (OcpiConnection, error)
+	// The current or, during a rotation, the previous token of a connection.
 	GetOcpiConnectionByInboundToken(ctx context.Context, inboundTokenHash []byte) (OcpiConnection, error)
 	GetOcpiHubParty(ctx context.Context, arg GetOcpiHubPartyParams) (OcpiHubParty, error)
 	GetOcpiLocationIndex(ctx context.Context, locationID string) (OcpiLocationIndex, error)
@@ -531,6 +532,8 @@ type Querier interface {
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
 	OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (bool, error)
+	// Whether another connection has one of the hashes as its current or previous token.
+	OcpiInboundTokenHashTaken(ctx context.Context, arg OcpiInboundTokenHashTakenParams) (bool, error)
 	// Whether a party of another org has or had the code: retired parties count.
 	OcpiTenantPartyCodeOfOtherOrg(ctx context.Context, arg OcpiTenantPartyCodeOfOtherOrgParams) (bool, error)
 	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)

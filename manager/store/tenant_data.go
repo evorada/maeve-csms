@@ -853,9 +853,10 @@ func buildTenantDatasets() []TenantDatasetSpec {
 				"peer_versions_url", "peer_version_url", "peer_roles", "peer_endpoints", "disabled_modules", "last_error",
 				"registered_at", "created_at", "updated_at"),
 			Omitted: map[string]string{ // #nosec G101 -- reasons, not credentials
-				"inbound_token_hash":        "the hash of the OCPI token that the peer calls with",
-				"outbound_token_key_id":     "names the key that seals the OCPI token that the platform calls the peer with",
-				"outbound_token_ciphertext": "the sealed OCPI token that the platform calls the peer with",
+				"inbound_token_hash":          "the hash of the OCPI token that the peer calls with",
+				"previous_inbound_token_hash": "the hash of the OCPI token that the peer called with before a rotation",
+				"outbound_token_key_id":       "names the key that seals the OCPI token that the platform calls the peer with",
+				"outbound_token_ciphertext":   "the sealed OCPI token that the platform calls the peer with",
 			},
 			OrderBy: []string{"id"}},
 		{Name: "ocpi_locations", Table: "locations", Owner: TenantDataOwnerOrg,

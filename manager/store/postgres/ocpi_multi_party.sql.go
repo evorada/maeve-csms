@@ -212,7 +212,7 @@ func (q *Queries) FailOcpiPushesForConnection(ctx context.Context, arg FailOcpiP
 }
 
 const FindOcpiConnectionsByPeerRole = `-- name: FindOcpiConnectionsByPeerRole :many
-SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at FROM ocpi_connections
+SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at, previous_inbound_token_hash FROM ocpi_connections
 WHERE party_ref = $1 AND status NOT IN ('closed', 'failed')
   AND peer_roles @> jsonb_build_array(jsonb_build_object('country_code', $2::text,
                                                          'party_id', $3::text))
@@ -256,6 +256,7 @@ func (q *Queries) FindOcpiConnectionsByPeerRole(ctx context.Context, arg FindOcp
 			&i.RegisteredAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PreviousInboundTokenHash,
 		); err != nil {
 			return nil, err
 		}
@@ -268,7 +269,7 @@ func (q *Queries) FindOcpiConnectionsByPeerRole(ctx context.Context, arg FindOcp
 }
 
 const FindOcpiHubConnectionsForParty = `-- name: FindOcpiHubConnectionsForParty :many
-SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at FROM ocpi_connections c
+SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at, previous_inbound_token_hash FROM ocpi_connections c
 WHERE c.party_ref = $1 AND c.kind = 'hub' AND c.status NOT IN ('closed', 'failed')
   AND EXISTS (SELECT 1 FROM ocpi_hub_parties h
               WHERE h.connection_id = c.id AND h.country_code = $2 AND h.party_id = $3)
@@ -312,6 +313,7 @@ func (q *Queries) FindOcpiHubConnectionsForParty(ctx context.Context, arg FindOc
 			&i.RegisteredAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PreviousInboundTokenHash,
 		); err != nil {
 			return nil, err
 		}
@@ -324,7 +326,7 @@ func (q *Queries) FindOcpiHubConnectionsForParty(ctx context.Context, arg FindOc
 }
 
 const GetOcpiConnection = `-- name: GetOcpiConnection :one
-SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at FROM ocpi_connections WHERE id = $1
+SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at, previous_inbound_token_hash FROM ocpi_connections WHERE id = $1
 `
 
 func (q *Queries) GetOcpiConnection(ctx context.Context, id pgtype.UUID) (OcpiConnection, error) {
@@ -352,14 +354,18 @@ func (q *Queries) GetOcpiConnection(ctx context.Context, id pgtype.UUID) (OcpiCo
 		&i.RegisteredAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PreviousInboundTokenHash,
 	)
 	return i, err
 }
 
 const GetOcpiConnectionByInboundToken = `-- name: GetOcpiConnectionByInboundToken :one
-SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at FROM ocpi_connections WHERE inbound_token_hash = $1
+SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at, previous_inbound_token_hash FROM ocpi_connections WHERE inbound_token_hash = $1 OR previous_inbound_token_hash = $1
+ORDER BY (inbound_token_hash = $1) DESC
+LIMIT 1
 `
 
+// The current or, during a rotation, the previous token of a connection.
 func (q *Queries) GetOcpiConnectionByInboundToken(ctx context.Context, inboundTokenHash []byte) (OcpiConnection, error) {
 	row := q.db.QueryRow(ctx, GetOcpiConnectionByInboundToken, inboundTokenHash)
 	var i OcpiConnection
@@ -385,6 +391,7 @@ func (q *Queries) GetOcpiConnectionByInboundToken(ctx context.Context, inboundTo
 		&i.RegisteredAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PreviousInboundTokenHash,
 	)
 	return i, err
 }
@@ -532,33 +539,35 @@ const InsertOcpiConnection = `-- name: InsertOcpiConnection :one
 
 INSERT INTO ocpi_connections (id, org_id, party_ref, name, kind, purpose, status, initiated_by, version,
     peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id,
-    outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+    outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at,
+    previous_inbound_token_hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 RETURNING created_at, updated_at
 `
 
 type InsertOcpiConnectionParams struct {
-	ID                      pgtype.UUID        `db:"id" json:"id"`
-	OrgID                   pgtype.UUID        `db:"org_id" json:"org_id"`
-	PartyRef                string             `db:"party_ref" json:"party_ref"`
-	Name                    string             `db:"name" json:"name"`
-	Kind                    string             `db:"kind" json:"kind"`
-	Purpose                 string             `db:"purpose" json:"purpose"`
-	Status                  string             `db:"status" json:"status"`
-	InitiatedBy             string             `db:"initiated_by" json:"initiated_by"`
-	Version                 pgtype.Text        `db:"version" json:"version"`
-	PeerVersionsUrl         pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
-	PeerVersionUrl          pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
-	PeerRoles               []byte             `db:"peer_roles" json:"peer_roles"`
-	PeerEndpoints           []byte             `db:"peer_endpoints" json:"peer_endpoints"`
-	InboundTokenHash        []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
-	OutboundTokenKeyID      pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
-	OutboundTokenCiphertext []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
-	DisabledModules         []string           `db:"disabled_modules" json:"disabled_modules"`
-	LastError               pgtype.Text        `db:"last_error" json:"last_error"`
-	RegisteredAt            pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
-	CreatedAt               pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt               pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	ID                       pgtype.UUID        `db:"id" json:"id"`
+	OrgID                    pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef                 string             `db:"party_ref" json:"party_ref"`
+	Name                     string             `db:"name" json:"name"`
+	Kind                     string             `db:"kind" json:"kind"`
+	Purpose                  string             `db:"purpose" json:"purpose"`
+	Status                   string             `db:"status" json:"status"`
+	InitiatedBy              string             `db:"initiated_by" json:"initiated_by"`
+	Version                  pgtype.Text        `db:"version" json:"version"`
+	PeerVersionsUrl          pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
+	PeerVersionUrl           pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
+	PeerRoles                []byte             `db:"peer_roles" json:"peer_roles"`
+	PeerEndpoints            []byte             `db:"peer_endpoints" json:"peer_endpoints"`
+	InboundTokenHash         []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
+	OutboundTokenKeyID       pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
+	OutboundTokenCiphertext  []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
+	DisabledModules          []string           `db:"disabled_modules" json:"disabled_modules"`
+	LastError                pgtype.Text        `db:"last_error" json:"last_error"`
+	RegisteredAt             pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
+	CreatedAt                pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	PreviousInboundTokenHash []byte             `db:"previous_inbound_token_hash" json:"previous_inbound_token_hash"`
 }
 
 type InsertOcpiConnectionRow struct {
@@ -590,6 +599,7 @@ func (q *Queries) InsertOcpiConnection(ctx context.Context, arg InsertOcpiConnec
 		arg.RegisteredAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.PreviousInboundTokenHash,
 	)
 	var i InsertOcpiConnectionRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
@@ -597,7 +607,7 @@ func (q *Queries) InsertOcpiConnection(ctx context.Context, arg InsertOcpiConnec
 }
 
 const ListOcpiConnections = `-- name: ListOcpiConnections :many
-SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at FROM ocpi_connections
+SELECT id, org_id, party_ref, name, kind, purpose, status, initiated_by, version, peer_versions_url, peer_version_url, peer_roles, peer_endpoints, inbound_token_hash, outbound_token_key_id, outbound_token_ciphertext, disabled_modules, last_error, registered_at, created_at, updated_at, previous_inbound_token_hash FROM ocpi_connections
 WHERE org_id = $1
   AND ($2::text IS NULL OR party_ref = $2::text)
   AND (cardinality($3::text[]) = 0 OR status = ANY ($3::text[]))
@@ -641,6 +651,7 @@ func (q *Queries) ListOcpiConnections(ctx context.Context, arg ListOcpiConnectio
 			&i.RegisteredAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PreviousInboundTokenHash,
 		); err != nil {
 			return nil, err
 		}
@@ -949,6 +960,27 @@ func (q *Queries) OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (boo
 	return exists, err
 }
 
+const OcpiInboundTokenHashTaken = `-- name: OcpiInboundTokenHashTaken :one
+SELECT EXISTS (
+    SELECT 1 FROM ocpi_connections
+    WHERE id <> $1
+      AND (inbound_token_hash = ANY ($2::bytea[]) OR previous_inbound_token_hash = ANY ($2::bytea[]))
+)
+`
+
+type OcpiInboundTokenHashTakenParams struct {
+	ID     pgtype.UUID `db:"id" json:"id"`
+	Hashes [][]byte    `db:"hashes" json:"hashes"`
+}
+
+// Whether another connection has one of the hashes as its current or previous token.
+func (q *Queries) OcpiInboundTokenHashTaken(ctx context.Context, arg OcpiInboundTokenHashTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, OcpiInboundTokenHashTaken, arg.ID, arg.Hashes)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const OcpiTenantPartyCodeOfOtherOrg = `-- name: OcpiTenantPartyCodeOfOtherOrg :one
 SELECT EXISTS (
     SELECT 1 FROM ocpi_tenant_parties
@@ -1147,30 +1179,32 @@ UPDATE ocpi_connections SET
     disabled_modules = $16,
     last_error = $17,
     registered_at = $18,
+    previous_inbound_token_hash = $19,
     updated_at = GREATEST(NOW(), updated_at + interval '1 microsecond')
 WHERE id = $1 AND updated_at = $2
 RETURNING updated_at
 `
 
 type UpdateOcpiConnectionParams struct {
-	ID                      pgtype.UUID        `db:"id" json:"id"`
-	UpdatedAt               pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	Name                    string             `db:"name" json:"name"`
-	Kind                    string             `db:"kind" json:"kind"`
-	Purpose                 string             `db:"purpose" json:"purpose"`
-	Status                  string             `db:"status" json:"status"`
-	InitiatedBy             string             `db:"initiated_by" json:"initiated_by"`
-	Version                 pgtype.Text        `db:"version" json:"version"`
-	PeerVersionsUrl         pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
-	PeerVersionUrl          pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
-	PeerRoles               []byte             `db:"peer_roles" json:"peer_roles"`
-	PeerEndpoints           []byte             `db:"peer_endpoints" json:"peer_endpoints"`
-	InboundTokenHash        []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
-	OutboundTokenKeyID      pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
-	OutboundTokenCiphertext []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
-	DisabledModules         []string           `db:"disabled_modules" json:"disabled_modules"`
-	LastError               pgtype.Text        `db:"last_error" json:"last_error"`
-	RegisteredAt            pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
+	ID                       pgtype.UUID        `db:"id" json:"id"`
+	UpdatedAt                pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	Name                     string             `db:"name" json:"name"`
+	Kind                     string             `db:"kind" json:"kind"`
+	Purpose                  string             `db:"purpose" json:"purpose"`
+	Status                   string             `db:"status" json:"status"`
+	InitiatedBy              string             `db:"initiated_by" json:"initiated_by"`
+	Version                  pgtype.Text        `db:"version" json:"version"`
+	PeerVersionsUrl          pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
+	PeerVersionUrl           pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
+	PeerRoles                []byte             `db:"peer_roles" json:"peer_roles"`
+	PeerEndpoints            []byte             `db:"peer_endpoints" json:"peer_endpoints"`
+	InboundTokenHash         []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
+	OutboundTokenKeyID       pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
+	OutboundTokenCiphertext  []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
+	DisabledModules          []string           `db:"disabled_modules" json:"disabled_modules"`
+	LastError                pgtype.Text        `db:"last_error" json:"last_error"`
+	RegisteredAt             pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
+	PreviousInboundTokenHash []byte             `db:"previous_inbound_token_hash" json:"previous_inbound_token_hash"`
 }
 
 // The new updated_at is always later than the one it replaces, so that two updates never
@@ -1195,6 +1229,7 @@ func (q *Queries) UpdateOcpiConnection(ctx context.Context, arg UpdateOcpiConnec
 		arg.DisabledModules,
 		arg.LastError,
 		arg.RegisteredAt,
+		arg.PreviousInboundTokenHash,
 	)
 	var updated_at pgtype.Timestamptz
 	err := row.Scan(&updated_at)

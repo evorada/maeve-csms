@@ -10,6 +10,7 @@
 package connections
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -308,7 +309,7 @@ func (s *Service) fail(ctx context.Context, conn *store.OcpiConnection, p *store
 	msg := cause.Message
 	slog.Warn("ocpi: the registration with a peer failed", "connection_id", conn.Id, "party", p.Id, "err", msg)
 	failed, err := s.update(ctx, conn, func(c *store.OcpiConnection) error {
-		c.Status, c.LastError, c.OutboundToken, c.InboundTokenHash = store.OcpiConnectionStatusFailed, &msg, nil, nil
+		c.Status, c.LastError, c.OutboundToken, c.InboundTokenHash, c.PreviousInboundTokenHash = store.OcpiConnectionStatusFailed, &msg, nil, nil, nil
 		return nil
 	}, func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.event(c, events.TypeOcpiConnectionFailed, events.OcpiConnectionFailedData{
@@ -384,10 +385,15 @@ func (s *Service) Update(ctx context.Context, orgId, id string, in UpdateInput) 
 	}, nil)
 }
 
-// RotateToken gives a connected peer a new token B of ours and takes its new token C.
-// The new token B works from the start, as the peer may check it on our versions before
-// it answers; when the rotation fails the old one works again, the connection is
-// unchanged but for its last error, and a 502 Error is returned.
+// RotateToken gives a connected peer a new token B' of ours and takes its new token C'.
+// Both tokens work while the rotation runs, as the peer may check B' on our versions
+// before it answers and may still call with B (row 12-34). On success B stops working.
+// When the peer refuses (an HTTP 4xx or an OCPI error status) B works again and B' does
+// not. When the peer may have taken B' (no answer, a timeout, HTTP 5xx, or an answer that
+// cannot be used), both keep working until the next rotation, new credentials of the
+// peer or a close, and the old token C stays ours. A rotation that starts while an older
+// token still works drops that one. A failure sets the last error and returns a 502
+// Error.
 func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.OcpiConnection, error) {
 	conn, err := s.connection(ctx, orgId, id)
 	if err != nil {
@@ -404,12 +410,12 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	if err != nil {
 		return nil, err
 	}
-	oldHash := conn.InboundTokenHash
+	newHash := peer.HashToken(tokenB)
 	conn, err = s.update(ctx, conn, func(c *store.OcpiConnection) error {
 		if c.Status != store.OcpiConnectionStatusConnected {
 			return conflict("only a connected connection can rotate its token; it is " + string(c.Status))
 		}
-		c.InboundTokenHash = peer.HashToken(tokenB)
+		c.PreviousInboundTokenHash, c.InboundTokenHash = c.InboundTokenHash, newHash
 		return nil
 	}, nil)
 	if err != nil {
@@ -419,12 +425,19 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	ctx = context.WithoutCancel(ctx)
 	hctx, cancel := context.WithTimeout(ctx, s.handshakeTimeout())
 	defer cancel()
-	found, answer, peerErr := s.rotateWithPeer(hctx, conn, s.OwnCredentials(tenant, p, tokenB))
+	found, answer, peerErr, mayHold := s.rotateWithPeer(hctx, conn, s.OwnCredentials(tenant, p, tokenB))
 	if peerErr != nil {
 		msg := "the rotation of the token failed: " + peerErr.Message
-		slog.Warn("ocpi: the rotation of a token failed", "connection_id", conn.Id, "err", peerErr.Message)
+		if mayHold {
+			msg += "; the old and the new token both work until the next rotation"
+		}
+		slog.Warn("ocpi: the rotation of a token failed", "connection_id", conn.Id, "both_tokens_work", mayHold, "err", peerErr.Message)
 		if _, err := s.update(ctx, conn, func(c *store.OcpiConnection) error {
-			c.InboundTokenHash, c.LastError = oldHash, &msg
+			// new credentials that the peer sent during the rotation are kept as they are
+			if !mayHold && bytes.Equal(c.InboundTokenHash, newHash) {
+				c.InboundTokenHash, c.PreviousInboundTokenHash = c.PreviousInboundTokenHash, nil
+			}
+			c.LastError = &msg
 			return nil
 		}, nil); err != nil {
 			return nil, err
@@ -437,28 +450,42 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	}
 	return s.update(ctx, conn, func(c *store.OcpiConnection) error {
 		found.apply(c)
-		c.OutboundToken, c.LastError = &sealedC, nil
+		c.OutboundToken, c.PreviousInboundTokenHash, c.LastError = &sealedC, nil, nil
 		return nil
 	}, func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.established(c, p, events.OcpiConnectionUpdated)}
 	})
 }
 
-func (s *Service) rotateWithPeer(ctx context.Context, conn *store.OcpiConnection, ours v221.Credentials) (*discovered, *v221.Credentials, *Error) {
-	found := discoveredOf(conn)
+// rotateWithPeer puts our new credentials to the peer. With an error, mayHold reports
+// whether the peer may have taken them: false only when it was not called or refused them.
+func (s *Service) rotateWithPeer(ctx context.Context, conn *store.OcpiConnection, ours v221.Credentials) (found *discovered, answer *v221.Credentials, peerErr *Error, mayHold bool) {
+	found = discoveredOf(conn)
 	credentialsURL, ok := found.credentialsURL()
 	if !ok {
-		return nil, nil, peerFailed(v221.StatusNoMatchingEndpoints, "the peer has no credentials endpoint")
+		return nil, nil, peerFailed(v221.StatusNoMatchingEndpoints, "the peer has no credentials endpoint"), false
 	}
 	outbound, err := s.outboundToken(conn)
 	if err != nil {
-		return nil, nil, peerFailed(v221.StatusServerError, err.Error())
+		return nil, nil, peerFailed(v221.StatusServerError, err.Error()), false
 	}
-	answer, err := s.Peer.PutCredentials(ctx, credentialsURL, outbound, ours)
+	answer, err = s.Peer.PutCredentials(ctx, credentialsURL, outbound, ours)
 	if err != nil {
-		return nil, nil, peerFailed(v221.StatusUnableToUseClient, "the peer refused our new credentials: "+err.Error())
+		return nil, nil, peerFailed(v221.StatusUnableToUseClient, "the peer refused our new credentials: "+err.Error()), !refused(err)
 	}
-	return s.acceptAnswer(ctx, conn.Kind, found, answer)
+	found, answer, peerErr = s.acceptAnswer(ctx, conn.Kind, found, answer)
+	return found, answer, peerErr, true
+}
+
+// refused reports whether a call was not taken by the peer: not sent (a URL the client
+// does not call), or answered with HTTP 4xx or with an OCPI error status below HTTP 500.
+// No answer, a timeout, HTTP 5xx or an answer without an OCPI status leave it open.
+func refused(err error) bool {
+	if errors.Is(err, peer.ErrInvalidPeerURL) {
+		return true
+	}
+	var answer *peer.AnswerError
+	return errors.As(err, &answer) && answer.HTTPStatus < 500 && (answer.HTTPStatus >= 400 || answer.StatusCode != 0)
 }
 
 // Unregister closes a connection. A connected or suspended peer is told first (DELETE of
@@ -599,7 +626,8 @@ func (s *Service) takeCredentials(ctx context.Context, t *store.Tenant, p *store
 			return err
 		}
 		found.apply(c)
-		c.OutboundToken, c.InboundTokenHash, c.LastError = &sealedB, peer.HashToken(tokenC), nil
+		// new credentials of the peer end a rotation of ours that is under way
+		c.OutboundToken, c.InboundTokenHash, c.PreviousInboundTokenHash, c.LastError = &sealedB, peer.HashToken(tokenC), nil, nil
 		return nil
 	}, func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.established(c, p, reason)}
@@ -782,7 +810,7 @@ func (s *Service) close(ctx context.Context, conn *store.OcpiConnection, by stri
 			case c.Status == store.OcpiConnectionStatusClosed:
 				return errUnchanged
 			}
-			c.Status, c.InboundTokenHash, c.OutboundToken = store.OcpiConnectionStatusClosed, nil, nil
+			c.Status, c.InboundTokenHash, c.PreviousInboundTokenHash, c.OutboundToken = store.OcpiConnectionStatusClosed, nil, nil, nil
 			if lastError != nil {
 				c.LastError = lastError
 			}
