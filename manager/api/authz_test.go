@@ -131,7 +131,7 @@ func (s *spy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func permissionIndex(t *testing.T) map[string]string {
 	t.Helper()
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	index, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ var wantPermissions = map[string]string{
 }
 
 func TestEveryOperationHasPermission(t *testing.T) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	index, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)
@@ -1265,7 +1265,7 @@ func TestSingleModeDoesNotLookAtTheStatusOfATenant(t *testing.T) {
 }
 
 func TestSpecSaysWhichOperationsASuspendedTenantCannotCall(t *testing.T) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 
 	for path, item := range swagger.Paths.Map() {

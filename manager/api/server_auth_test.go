@@ -475,7 +475,7 @@ func TestRegisterChargeStationWhenTheConnectorLimitCannotBeChecked(t *testing.T)
 }
 
 func TestSpecNamesTheLimitWhereItIsEnforced(t *testing.T) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 
 	for path, item := range swagger.Paths.Map() {

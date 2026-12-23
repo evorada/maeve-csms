@@ -179,7 +179,7 @@ func certOrgNameFor(tenantConfig *tenancy.ConfigProvider, fallback string) func(
 }
 
 func getApiSwaggerJson(w http.ResponseWriter, r *http.Request) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return

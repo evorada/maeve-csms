@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/thoughtworks/maeve-csms/manager/cdrs"
 	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/entitlements"
@@ -22,10 +21,9 @@ import (
 )
 
 type Server struct {
-	store   store.Engine
-	clock   clock.PassiveClock
-	swagger *openapi3.T
-	ocpi    ocpi.Api
+	store store.Engine
+	clock clock.PassiveClock
+	ocpi  ocpi.Api
 	// scoper says which orgs the caller of a request may reach
 	scoper *tenancy.Scoper
 	// tenantConfig gives the config of the tenant that something is created for
@@ -191,16 +189,11 @@ func NewServer(engine store.Engine, clock clock.PassiveClock, ocpi ocpi.Api, dom
 	if domainEvents == nil {
 		return nil, errors.New("the api server needs an emitter of domain events")
 	}
-	swagger, err := GetSwagger()
-	if err != nil {
-		return nil, err
-	}
 	s := &Server{
-		store:   engine,
-		clock:   clock,
-		ocpi:    ocpi,
-		swagger: swagger,
-		events:  domainEvents,
+		store:  engine,
+		clock:  clock,
+		ocpi:   ocpi,
+		events: domainEvents,
 		scoper: &tenancy.Scoper{
 			Mode:         tenancy.ModeSingle,
 			Resolver:     &tenancy.Resolver{Mode: tenancy.ModeSingle, Stations: engine, DefaultOrgId: store.LegacyOrgId},

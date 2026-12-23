@@ -290,7 +290,7 @@ func TestApiAnswersNotFoundForTheChargeStationOfAnotherTenant(t *testing.T) {
 	// every operation on a charge station, with the prefix of the API and a query
 	// string: the charge station of another tenant is answered exactly like one that
 	// does not exist
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	permissions, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)

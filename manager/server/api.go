@@ -101,7 +101,7 @@ func NewApiHandler(d ApiDeps) http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	if err != nil {
 		panic(err)
 	}
