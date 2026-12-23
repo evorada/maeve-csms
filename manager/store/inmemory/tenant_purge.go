@@ -103,6 +103,43 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 				}
 			})
 	},
+	"ocpi_cdrs": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiCdrs, limit, func(_ string, c *store.OcpiCdrRecord) bool { return o.is(c.OrgId) }, nil)
+	},
+	"ocpi_sessions": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiSessions, limit, func(_ string, r *store.OcpiSessionRecord) bool { return o.is(r.OrgId) }, nil)
+	},
+	"ocpi_authorizations": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiAuthorizations, limit, func(_ string, a *store.OcpiAuthorization) bool { return o.is(a.OrgId) }, nil)
+	},
+	"ocpi_commands": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiCommands, limit, func(_ string, c *store.OcpiCommand) bool { return o.is(c.OrgId) }, nil)
+	},
+	"ocpi_reservations": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiReservations, limit, func(_ ocpiReservationKey, r *store.OcpiReservation) bool { return o.is(r.OrgId) }, nil)
+	},
+	"ocpi_tokens": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiTokens, limit, func(_ ocpiTokenKey, t *store.OcpiToken) bool { return o.is(t.OrgId) }, nil)
+	},
+	"ocpi_location_index": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiLocationIndex, limit, func(_ string, e *store.OcpiLocationIndexEntry) bool { return o.is(e.OrgId) }, nil)
+	},
+	"ocpi_connections": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiConnections, limit, func(_ string, c *store.OcpiConnection) bool { return o.is(c.OrgId) },
+			func(id string, _ *store.OcpiConnection) {
+				// the cascades of the tables that refer to the connection
+				delete(o.s.ocpiModuleSyncs, id)
+				delete(o.s.ocpiHubParties, id)
+				for pushId, item := range o.s.ocpiPushes {
+					if item.ConnectionId == id {
+						delete(o.s.ocpiPushes, pushId)
+					}
+				}
+			})
+	},
+	"ocpi_tenant_parties": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiParties, limit, func(_ string, p *store.OcpiTenantParty) bool { return o.is(p.OrgId) }, nil)
+	},
 	"ocpi_registrations": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.registrations, limit, func(_ string, r *store.OcpiRegistration) bool { return o.is(r.OrgId) }, nil)
 	},

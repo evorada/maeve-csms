@@ -18,7 +18,8 @@
 // tracker emits station.connected and station.disconnected, the OCPP 1.6 handlers
 // connector.status_changed and session.started, session.updated and session.completed,
 // the API location.updated for every change of a location, an EVSE or a connector, and
-// station.decommissioned, and tariff.updated for every change of a tariff, and the CDR
+// station.decommissioned, and tariff.updated for every change of a tariff, with
+// tariff.deleted next to it when the tariff is deleted, and the CDR
 // generator cdr.created, in the transaction that stores the CDR, and cdr.corrected, in
 // the transaction that stores the CDRs of a correction. The session rules emit
 // session.rule_triggered, in the transaction that records the trigger of a rule, in the
@@ -33,7 +34,19 @@
 // is the job. The legal archive of a tenant emits tenant.archive_completed when its
 // manifest is written and tenant.archive_failed when it ended without one, in the same
 // way, and the purge of a tenant tenant.purged when the data of the tenant is deleted
-// and tenant.purge_failed when the purge ended without that.
+// and tenant.purge_failed when the purge ended without that. The control plane emits
+// tenant.default_tariff_changed in the transaction that stores the config of a tenant with
+// another default tariff; its resource is the tenant. The OCPI connections of the
+// CPO parties of an org (multi-party OCPI) emit ocpi.connection.established,
+// ocpi.connection.failed and ocpi.connection.closed in the transaction that changes the
+// connection; their resource is the connection. The OCPI push worker emits
+// ocpi.module.sync_failed when a push fails for good or the pushes of a module of a
+// connection fail too often in a row; its resource is the connection.
+//
+// Consume hands the events of a durable JetStream consumer to a handler: the OCPI push
+// worker consumes the events that change what the peers see. It emits location.updated for
+// the locations whose tariff changed with another tariff (tariff.updated) or with the
+// default tariff of the tenant (tenant.default_tariff_changed).
 //
 // # The envelope
 //

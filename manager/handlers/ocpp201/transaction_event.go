@@ -121,6 +121,9 @@ type TransactionEventHandler struct {
 	// of the first event with one, the cost so far with the Updated event that sends a
 	// CostUpdated, and the final cost with the Ended event. Nil: no texts.
 	TariffDisplay *tariffdisplay.Service
+	// Roaming knows the tokens of the eMSPs, which are in no token group of the org. Nil:
+	// there are none.
+	Roaming store.RoamingTokenFinder
 }
 
 // SessionEnergyChecker checks a transaction that runs against the energy limits of the
@@ -162,6 +165,11 @@ func (t TransactionEventHandler) HandleCall(ctx context.Context, chargeStationId
 		return nil, err
 	}
 
+	existing, err := t.readTransaction(ctx, chargeStationId, e)
+	if err != nil {
+		return nil, err
+	}
+
 	response := &types.TransactionEventResponseJson{}
 	if req.IdToken != nil {
 		stage := sessionrules.StageStartTransaction
@@ -173,14 +181,15 @@ func (t TransactionEventHandler) HandleCall(ctx context.Context, chargeStationId
 		if req.Evse != nil {
 			evseId = &req.Evse.Id
 		}
-		idTokenInfo := t.TokenAuthService.AuthorizeAt(ctx, chargeStationId, *req.IdToken, stage, evseId)
+		authCtx := ctx
+		if existing != nil && (e.ends() || e.resentTo(existing) || strings.EqualFold(existing.IdToken, req.IdToken.IdToken)) {
+			// a station may send the token with every event: its eMSP was asked already
+			authCtx = services.WithTransaction(ctx, existing.TransactionId)
+		}
+		idTokenInfo := t.TokenAuthService.AuthorizeAt(authCtx, chargeStationId, *req.IdToken, stage, evseId)
 		response.IdTokenInfo = &idTokenInfo
 	}
 
-	existing, err := t.readTransaction(ctx, chargeStationId, e)
-	if err != nil {
-		return nil, err
-	}
 	if existing == nil && !allowed {
 		return refusedAnswer(ctx, chargeStationId, response, e), nil
 	}
@@ -1082,7 +1091,8 @@ func (t TransactionEventHandler) recordTokenGroup(ctx context.Context, chargeSta
 		return
 	}
 	if err == nil {
-		_, err = sessionrules.RecordTokenGroup(ctx, t.Store, t.Store, orgId, chargeStationId, transaction.TransactionId, idToken)
+		groups := sessionrules.LocalTokenGroups(t.Store, t.Roaming, chargeStationId, transaction.TransactionId)
+		_, err = sessionrules.RecordTokenGroup(ctx, groups, t.Store, orgId, chargeStationId, transaction.TransactionId, idToken)
 	}
 	if err != nil {
 		slog.Error("failed to record the token group of a transaction, its energy counts for no group",

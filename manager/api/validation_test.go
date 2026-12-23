@@ -145,7 +145,7 @@ func sampleOf(schema *openapi3.Schema) string {
 // server of the test); a request whose operation is not found would be answered with
 // 500, and went through unchecked before.
 func TestValidationFindsTheOperationOfEveryRequest(t *testing.T) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	permissions, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)

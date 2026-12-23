@@ -338,8 +338,9 @@ func maskToken(value json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(privacy.MaskTokenValue(text))
 }
 
-// cdrTokenMembers are the members of the token of a CDR that identify the token.
-var cdrTokenMembers = []string{"uid", "contract_id"}
+// cdrTokenMembers are the members of a token (of a CDR, or an OCPI Token) that identify
+// the token.
+var cdrTokenMembers = []string{"uid", "contract_id", "visual_number", "group_id"}
 
 // maskCdrToken masks the members of the token of a CDR that identify the token.
 func maskCdrToken(value json.RawMessage) (json.RawMessage, error) {
@@ -362,10 +363,31 @@ func maskCdrToken(value json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(token)
 }
 
+// maskOcpiObject masks the token of an OCPI Session or CDR (its member cdr_token).
+func maskOcpiObject(value json.RawMessage) (json.RawMessage, error) {
+	if isNull(value) {
+		return value, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(value, &object); err != nil || object == nil {
+		return maskedValue, nil
+	}
+	token, found := object["cdr_token"]
+	if !found {
+		return value, nil
+	}
+	masked, err := maskCdrToken(token)
+	if err != nil {
+		return nil, err
+	}
+	object["cdr_token"] = masked
+	return json.Marshal(object)
+}
+
 // MaskRow returns a row of the dataset with the identifiers of tokens masked, as the
 // columns of the dataset say (store.TenantDataColumn.Mask): all but the last 4 characters
-// of an identifier are replaced, in the columns that hold one, in the token of a CDR and
-// in the members that OCPP has for them in a payload.
+// of an identifier are replaced, in the columns that hold one, in the token of a CDR or
+// of an OCPI Session or CDR and in the members that OCPP has for them in a payload.
 func MaskRow(spec *store.TenantDatasetSpec, row json.RawMessage) (json.RawMessage, error) {
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(row, &values); err != nil || values == nil {
@@ -390,6 +412,8 @@ func MaskRow(spec *store.TenantDatasetSpec, row json.RawMessage) (json.RawMessag
 			value, err = maskToken(value)
 		case store.TenantDataMaskCdrToken:
 			value, err = maskCdrToken(value)
+		case store.TenantDataMaskOcpiObject:
+			value, err = maskOcpiObject(value)
 		case store.TenantDataMaskOcpp:
 			value = privacy.MaskReportedCustomerInformation(privacy.MaskTokenFields(value))
 		default:

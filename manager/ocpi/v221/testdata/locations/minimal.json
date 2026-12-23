@@ -1,0 +1,12 @@
+{
+  "country_code": "NL",
+  "party_id": "XMP",
+  "id": "LOC-0002",
+  "publish": true,
+  "address": "Voorbeeldstraat 1",
+  "city": "Voorbeeld",
+  "country": "NLD",
+  "coordinates": {"latitude": "52.37403", "longitude": "4.88969"},
+  "time_zone": "Europe/Amsterdam",
+  "last_updated": "2026-06-01T00:00:00Z"
+}

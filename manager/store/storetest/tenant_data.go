@@ -5,6 +5,9 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -558,7 +561,8 @@ var seededTenantDatasets = []store.TenantDataset{
 	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
 	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "display_messages",
 	"trust_anchors",
-	"files", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
+	"files", "ocpi_tenant_parties", "ocpi_connections", "ocpi_authorizations", "ocpi_tokens", "ocpi_commands",
+	"ocpi_reservations", "ocpi_sessions", "ocpi_cdrs", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
 // newTenantDataFixture stores data of every kind that the store API can write for the org,
@@ -699,6 +703,68 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 	credential.SecretHash = ptr(strings.Repeat(fmt.Sprintf("c0ffee%02d", n), 8))
 	f.secrets = append(f.secrets, *credential.SecretHash, credential.Username)
 	createFileCredential(t, s, credential)
+
+	// the multi-party OCPI data: a party, a connection with its tokens, its sync state, a
+	// party of a hub, a push and the location in the index. The tokens are exported as
+	// hex (PostgreSQL) or base64 (in-memory) when they are exported at all
+	partyRef := "party-" + lower
+	require.NoError(t, s.SyncOcpiTenantParties(ctx, orgId, []*store.OcpiTenantParty{{
+		Id: partyRef, CountryCode: "GB", PartyId: fmt.Sprintf("C%02d", n),
+		BusinessDetails: store.OcpiBusinessDetails{Name: "Charging " + mark}, Status: store.OcpiTenantPartyStatusActive,
+	}}))
+	inboundHash := sha256.Sum256([]byte(f.secret("OCPI-INBOUND-TOKEN")))
+	previousHash := sha256.Sum256([]byte(f.secret("OCPI-PREVIOUS-INBOUND-TOKEN")))
+	ciphertext := []byte(f.secret("OCPI-OUTBOUND-TOKEN"))
+	for _, b := range [][]byte{inboundHash[:], previousHash[:], ciphertext} {
+		f.secrets = append(f.secrets, hex.EncodeToString(b), base64.StdEncoding.EncodeToString(b))
+	}
+	connectionId := fmt.Sprintf("0c0c0c0c-0000-4000-8000-%012d", n)
+	require.NoError(t, s.CreateOcpiConnection(ctx, &store.OcpiConnection{
+		Id: connectionId, OrgId: orgId, PartyRef: partyRef, Name: "Roaming " + mark, Kind: store.OcpiConnectionKindDirect,
+		Purpose: store.OcpiConnectionPurposeRoaming, Status: store.OcpiConnectionStatusConnected,
+		InitiatedBy: store.OcpiConnectionInitiatorUs, Version: "2.2.1",
+		PeerVersionsUrl:          "https://" + lower + ".emsp.example.com/ocpi/versions",
+		PeerRoles:                []store.OcpiPeerRole{{Role: "EMSP", CountryCode: "NL", PartyId: fmt.Sprintf("E%02d", n)}},
+		InboundTokenHash:         inboundHash[:],
+		PreviousInboundTokenHash: previousHash[:],
+		OutboundToken:            &store.SealedSecret{KeyId: f.secret("OCPI-KEY"), Ciphertext: ciphertext},
+	}))
+	_, err := s.RecordOcpiModuleSync(ctx, connectionId, "locations", store.OcpiSyncPush, tenantDataT0, nil)
+	require.NoError(t, err)
+	require.True(t, setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: connectionId, CountryCode: "NL",
+		PartyId: fmt.Sprintf("H%02d", n), Role: "EMSP", Status: "CONNECTED", LastUpdated: tenantDataT0}))
+	require.NoError(t, s.EnqueueOcpiPush(ctx, &store.OcpiPushItem{ConnectionId: connectionId, Module: "locations",
+		ObjectKey: location.Id, Operation: store.OcpiPushPut}))
+	require.NoError(t, s.TouchOcpiLocation(ctx, &store.OcpiLocationIndexEntry{LocationId: location.Id, OrgId: orgId,
+		PartyRef: partyRef, Publish: true, LastUpdated: tenantDataT0}))
+	// a session of a roaming token, the authorization by its eMSP and its CDR
+	ocpiToken := []byte(`{"uid":"` + uid + `","contract_id":"` + token.ContractId + `","visual_number":"` + mark + `"}`)
+	authorization := &store.OcpiAuthorization{Id: fmt.Sprintf("0a0a0a0a-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, AuthMethod: store.OcpiAuthMethodWhitelist, Token: ocpiToken,
+		TokenUid: uid, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), StationKey: f.station,
+		LocationId: "LOC-" + mark, ExpiresAt: tenantDataT0.Add(time.Hour)}
+	require.NoError(t, s.CreateOcpiAuthorization(ctx, authorization))
+	_, err = s.UpsertOcpiToken(ctx, &store.OcpiToken{OrgId: orgId, PartyRef: partyRef, ConnectionId: connectionId,
+		CountryCode: "NL", PartyId: fmt.Sprintf("E%02d", n), Uid: uid, Type: "RFID", ContractId: token.ContractId,
+		VisualNumber: &mark, Issuer: "Issuer " + mark, Valid: true, Whitelist: "ALLOWED",
+		EnergyContract: []byte(`{"supplier_name":"Supplier ` + mark + `"}`), LastUpdated: tenantDataT0})
+	require.NoError(t, err)
+	ocppReservationId := store.MinOcppReservationId + n
+	require.NoError(t, s.CreateOcpiCommand(ctx, &store.OcpiCommand{Id: fmt.Sprintf("0c0c0c0c-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n),
+		Command: "RESERVE_NOW", ResponseUrl: "https://emsp.example.com/" + f.secret("OCPI-RESPONSE-URL"), StationKey: f.station,
+		OcppReservationId: &ocppReservationId, DeadlineAt: tenantDataT0}))
+	require.NoError(t, s.SaveOcpiReservation(ctx, &store.OcpiReservation{OrgId: orgId, PartyRef: partyRef, ConnectionId: connectionId,
+		EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), ReservationId: "RES-" + mark, OcppReservationId: ocppReservationId,
+		StationKey: f.station, ExpiryDate: tenantDataT0.Add(time.Hour)}))
+	ocpiSession := &store.OcpiSessionRecord{Id: fmt.Sprintf("0d0d0d0d-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n),
+		StationKey: f.station, TransactionId: txId, AuthorizationId: &authorization.Id, Status: store.OcpiSessionStatusCompleted,
+		Data: []byte(`{"location_id":"LOC-` + mark + `","cdr_token":` + string(ocpiToken) + `}`), LastUpdated: tenantDataT0}
+	require.NoError(t, s.UpsertOcpiSession(ctx, ocpiSession))
+	require.NoError(t, s.CreateOcpiCdr(ctx, &store.OcpiCdrRecord{Id: cdr.Id, OrgId: orgId, PartyRef: partyRef,
+		ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), SessionId: &ocpiSession.Id,
+		Data: []byte(`{"id":"` + cdr.OcpiId + `","cdr_token":` + string(ocpiToken) + `}`), LastUpdated: tenantDataT0}))
 
 	require.NoError(t, s.SetLocation(ctx, testLocation("loc-"+lower, orgId, "Legacy "+mark)))
 	require.NoError(t, s.SetPartyDetails(ctx, &store.OcpiParty{

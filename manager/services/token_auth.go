@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -59,6 +60,10 @@ type OcppTokenAuthService struct {
 	// keep the refusal. When the rules cannot be evaluated the decision of their policy
 	// stands. Nil: no rules apply.
 	SessionRules SessionRuleChecker
+	// Roaming authorizes a token that the token store does not know when it is one of an
+	// eMSP. A charge station that accepts any token accepts one that its eMSP refuses too.
+	// Nil: there are no tokens of eMSPs.
+	Roaming RoamingAuthorizer
 }
 
 // Authorize authorises the token for an Authorize request.
@@ -71,7 +76,7 @@ func (o *OcppTokenAuthService) AuthorizeAt(ctx context.Context, chargeStationId 
 	stage sessionrules.Stage, evseId *int) ocpp201.IdTokenInfoType {
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(
-		attribute.String("token_auth.id", token.IdToken),
+		attribute.String("token_auth.id", privacy.MaskTokenValue(token.IdToken)),
 		attribute.String("token_auth.type", string(token.Type)))
 
 	allowed, err := stations.ChargingAllowed(ctx, o.Registry, chargeStationId)
@@ -119,6 +124,9 @@ func (o *OcppTokenAuthService) AuthorizeAt(ctx context.Context, chargeStationId 
 			tokenInfo = &ocpp201.IdTokenInfoType{
 				Status: o.unknownTokenStatus(ctx, chargeStationId),
 			}
+			if roaming := o.authorizeRoaming(ctx, chargeStationId, orgId, token, stage, evseId, tokenInfo.Status); roaming != nil {
+				tokenInfo = roaming
+			}
 		} else {
 			status := ocpp201.AuthorizationStatusEnumTypeInvalid
 			now := o.Clock.Now()
@@ -149,7 +157,7 @@ func (o *OcppTokenAuthService) AuthorizeAt(ctx context.Context, chargeStationId 
 					Type:    ocpp201.IdTokenEnumTypeCentral,
 					IdToken: *foundToken.GroupId,
 				}
-				span.SetAttributes(attribute.String("token_auth.group_id", *foundToken.GroupId))
+				span.SetAttributes(attribute.String("token_auth.group_id", privacy.MaskTokenValue(*foundToken.GroupId)))
 			}
 
 			tokenInfo = &ocpp201.IdTokenInfoType{
@@ -184,6 +192,25 @@ func (o *OcppTokenAuthService) unknownTokenStatus(ctx context.Context, chargeSta
 	}
 	span.SetAttributes(attribute.Bool("token_auth.allow_any_token", true))
 	return ocpp201.AuthorizationStatusEnumTypeAccepted
+}
+
+// authorizeRoaming returns the answer for a token of an eMSP; nil leaves the token with
+// the status of an unknown token.
+func (o *OcppTokenAuthService) authorizeRoaming(ctx context.Context, chargeStationId, orgId string, token ocpp201.IdTokenType,
+	stage sessionrules.Stage, evseId *int, unknown ocpp201.AuthorizationStatusEnumType) *ocpp201.IdTokenInfoType {
+	if o.Roaming == nil {
+		return nil
+	}
+	anyToken := unknown == ocpp201.AuthorizationStatusEnumTypeAccepted
+	info := o.Roaming.AuthorizeRoaming(ctx, RoamingRequest{
+		OrgId: orgId, ChargeStationId: chargeStationId, Token: token, Stage: stage, EvseId: evseId,
+		TransactionId: transactionFrom(ctx), AnyTokenAccepted: anyToken,
+	})
+	if info == nil || (anyToken && info.Status != ocpp201.AuthorizationStatusEnumTypeAccepted) {
+		return nil
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("token_auth.roaming", true))
+	return info
 }
 
 // checkSessionRules refuses a token that the token store accepted when a session rule of

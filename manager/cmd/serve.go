@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/controlplane"
@@ -18,6 +19,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/server"
@@ -99,6 +102,12 @@ the gateway and send appropriate responses.`,
 		// what creates the CA of a tenant in the background as soon as the tenant needs
 		// one; nil, which asks for nothing, when the manager does not create them
 		tenantCAs := tenantCAProvisioner(settings)
+		if settings.OcpiTokenPuller != nil {
+			settings.OcpiTokenPuller.Background = ctx
+		}
+		if settings.OcpiHubs != nil {
+			settings.OcpiHubs.Background = ctx
+		}
 		apiDeps := server.ApiDeps{
 			Engine:       settings.Storage,
 			Ocpi:         settings.OcpiApi,
@@ -111,6 +120,8 @@ the gateway and send appropriate responses.`,
 			SessionRules: settings.SessionRules,
 			Files:        settings.Files,
 			TariffSync:   settings.TariffDisplay,
+			Connections:  settings.OcpiConnections,
+			Syncers:      settings.OcpiSyncers,
 
 			SessionLimitStackLevel: settings.SessionLimitStackLevel,
 		}
@@ -188,9 +199,11 @@ the gateway and send appropriate responses.`,
 		jobsDone := make(chan struct{})
 		go func() {
 			defer close(jobsDone)
+			pushDone := runOcpiPush(ctx, settings, &cfg.Events)
 			if err := settings.JobRunner.Run(ctx, jobList); err != nil {
 				slog.Error("running background jobs", "err", err)
 			}
+			<-pushDone
 		}()
 
 		// one slot for each sender below, so that none of them blocks when more than one fails
@@ -225,10 +238,31 @@ the gateway and send appropriate responses.`,
 			}
 		}
 
-		if settings.OcpiApi != nil {
+		switch {
+		case settings.OcpiApi != nil:
 			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiHandler(settings.Storage, clock.RealClock{}, settings.OcpiApi, settings.MsgEmitter,
 				ocpi.WithCommands(settings.Commands, settings.TenantResolver),
 				ocpi.WithSessionRules(settings.SessionRules, settings.TenantResolver)))
+			ocpiServer.Start(errCh)
+		case settings.OcpiMode == config.OcpiModeMultiParty:
+			ocpiServer := server.New("ocpi", cfg.Ocpi.Addr, nil, server.NewOcpiCpoHandler(cpo.NewServer(cpo.Deps{
+				Tenants:       settings.Storage,
+				Parties:       settings.Storage,
+				Connections:   settings.Storage,
+				Credentials:   settings.OcpiConnections,
+				Locations:     settings.OcpiLocations,
+				Assets:        settings.Storage,
+				LocationIndex: settings.Storage,
+				Sessions:      settings.Storage,
+				Cdrs:          settings.Storage,
+				Tariffs:       settings.Storage,
+				Tokens:        settings.Storage,
+				Tx:            settings.Storage,
+				Commands:      settings.OcpiCommands,
+				Hubs:          settings.OcpiHubs,
+				Clock:         clock.RealClock{},
+				Config:        settings.OcpiCpo,
+			})))
 			ocpiServer.Start(errCh)
 		}
 
@@ -365,8 +399,9 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
 // of the CDRs, the time limits and purge of the session rules, the maintenance of the
 // message log, the prune of the status history, the rollover and prune of the presence
-// ledger, the renewal of the tenant CAs and the retention of the files are left out when
-// the storage or the configuration has no use for them.
+// ledger, the renewal of the tenant CAs, the retention of the files and the pulls of the
+// OCPI tokens and of the parties of the OCPI hubs are left out when the storage or the
+// configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -431,7 +466,74 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	if settings.TenantData != nil {
 		jobList = append(jobList, settings.TenantData.Job())
 	}
+	// the tokens of the eMSPs whose connection was not pulled for the interval, or never
+	if settings.OcpiTokenPuller != nil && settings.OcpiTokenPuller.Interval > 0 {
+		jobList = append(jobList, settings.OcpiTokenPuller.Job())
+	}
+	// the parties of the OCPI hubs whose list was not pulled for a day, or never
+	if settings.OcpiHubs != nil {
+		jobList = append(jobList, settings.OcpiHubs.Job())
+	}
 	return jobList
+}
+
+// runOcpiPush runs the OCPI push worker and the consumer of the events that enqueue its
+// pushes until ctx is done; the returned channel is closed when both stopped. Without
+// NATS or domain events nothing enqueues the pushes of the changes: the worker still
+// sends the pushes of the sync operation of the API.
+func runOcpiPush(ctx context.Context, settings *config.Config, eventsCfg *config.EventsConfig) <-chan struct{} {
+	done := make(chan struct{})
+	if settings.OcpiPushWorker == nil {
+		close(done)
+		return done
+	}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		if err := settings.OcpiPushWorker.Run(ctx); err != nil {
+			slog.Error("running the ocpi push worker", "err", err)
+		}
+	}()
+	_, noEvents := settings.Events.(events.NopEmitter)
+	if settings.NatsConn == nil || noEvents {
+		slog.Warn("ocpi push: the changes of the locations are not pushed to the peers: they need NATS and the domain events")
+		go func() {
+			defer close(done)
+			<-workerDone
+		}()
+		return done
+	}
+	go func() {
+		defer close(done)
+		consumeOcpiPushEvents(ctx, settings, eventsCfg)
+		<-workerDone
+	}()
+	return done
+}
+
+// consumeOcpiPushEvents hands the events that make pushes to the enqueuer until ctx is
+// done. A consumer that cannot be created (the stream is missing) is tried again.
+func consumeOcpiPushEvents(ctx context.Context, settings *config.Config, eventsCfg *config.EventsConfig) {
+	js, err := jetstream.New(settings.NatsConn)
+	if err != nil {
+		slog.Error("ocpi push: create the jetstream context", "err", err)
+		return
+	}
+	subjects := push.Subjects(eventsCfg.SubjectPrefix)
+	for {
+		consumer, err := push.StartConsumer(ctx, js, eventsCfg.Stream, settings.OcpiPushConsumer, settings.OcpiPushEnqueuer, subjects)
+		if err == nil {
+			<-ctx.Done()
+			consumer.Stop()
+			return
+		}
+		slog.Error("ocpi push: start the consumer of the events, tried again in a minute", "stream", eventsCfg.Stream, "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
 }
 
 // stopJobsAndDrainNats stops the background jobs, waits for them at most jobsTimeout, and

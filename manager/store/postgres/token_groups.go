@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -217,7 +218,7 @@ func decodeTokenCursor(cursor string) (int64, error) {
 func (s *Store) FindTokenGroupForUid(ctx context.Context, orgId, uid string) (*store.TokenGroup, error) {
 	org, err := pgUUID(orgId)
 	if err != nil {
-		return nil, fmt.Errorf("find the token group of %s: invalid org id %q: %w", uid, orgId, err)
+		return nil, fmt.Errorf("find the token group of %s: invalid org id %q: %w", privacy.MaskTokenValue(uid), orgId, err)
 	}
 	q := s.readQueries(ctx)
 
@@ -226,7 +227,7 @@ func (s *Store) FindTokenGroupForUid(ctx context.Context, orgId, uid string) (*s
 		return tokenGroupFromRow(row), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("find the token group of %s in org %s: %w", uid, orgId, err)
+		return nil, fmt.Errorf("find the token group of %s in org %s: %w", privacy.MaskTokenValue(uid), orgId, err)
 	}
 
 	row, err = q.FindPrefixTokenGroup(ctx, FindPrefixTokenGroupParams{OrgID: org, Uid: uid})
@@ -234,7 +235,7 @@ func (s *Store) FindTokenGroupForUid(ctx context.Context, orgId, uid string) (*s
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("find the token group of %s in org %s: %w", uid, orgId, err)
+		return nil, fmt.Errorf("find the token group of %s in org %s: %w", privacy.MaskTokenValue(uid), orgId, err)
 	}
 	return tokenGroupFromRow(row), nil
 }

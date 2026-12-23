@@ -1,0 +1,21 @@
+{
+  "country_code": "ES",
+  "party_id": "CPO",
+  "id": "0193b2c4-1000-7000-8000-000000000002",
+  "start_date_time": "2026-12-01T09:00:00Z",
+  "kwh": 0,
+  "cdr_token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "012345678",
+    "type": "APP_USER",
+    "contract_id": "NLEMSC000000001"
+  },
+  "auth_method": "WHITELIST",
+  "location_id": "LOC-1",
+  "evse_uid": "EVSE-1",
+  "connector_id": "1",
+  "currency": "EUR",
+  "status": "ACTIVE",
+  "last_updated": "2026-12-01T09:00:00Z"
+}

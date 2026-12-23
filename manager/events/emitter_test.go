@@ -401,3 +401,54 @@ func TestEmitDropsTheEventsOfAPurgingTenant(t *testing.T) {
 	require.ErrorIs(t, emitter.Emit(context.Background(), sessionEvent()), errResolver)
 	assert.Zero(t, s.calls)
 }
+
+// OutboxEvents builds the rows that Emit stores, for a store method that writes them in
+// its own transaction, and stores nothing itself.
+func TestOutboxEventsBuildsTheRowsWithoutStoringThem(t *testing.T) {
+	s := &recordingStore{}
+	emitter := newEmitter(s)
+	emitter.NewId = func() string { return "0193b2c4-0000-7000-8000-0000000000e9" }
+	ofOrg := events.Event{Type: events.TypeOcpiConnectionClosed, OrgId: "0193b2c4-0000-7000-8000-0000000000b2",
+		ResourceType: events.ResourceOcpiConnection, ResourceId: "c-1", Data: events.OcpiConnectionClosedData{ConnectionId: "c-1", By: "peer"}}
+
+	rows, err := emitter.OutboxEvents(events.WithActor(context.Background(), "user:alice"), ofOrg)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Zero(t, s.calls, "nothing is stored")
+	assert.Equal(t, &store.OutboxEvent{
+		Id: "0193b2c4-0000-7000-8000-0000000000e9", OrgId: "0193b2c4-0000-7000-8000-0000000000b2",
+		Type: "ocpi.connection.closed", Subject: "urn:cpms:0193b2c4-0000-7000-8000-0000000000b2:ocpi_connection/c-1",
+		Actor: "user:alice", Time: testNow,
+		Data: []byte(`{"connection_id":"c-1","party_ref":"","party_code":"","peer_name":"","by":"peer"}`),
+	}, rows[0])
+
+	t.Run("none is no row", func(t *testing.T) {
+		rows, err := emitter.OutboxEvents(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	})
+
+	t.Run("an event that is not valid fails them all", func(t *testing.T) {
+		bad := ofOrg
+		bad.Type = "closed"
+		rows, err := emitter.OutboxEvents(context.Background(), ofOrg, bad)
+		require.Error(t, err)
+		assert.Nil(t, rows)
+	})
+
+	t.Run("an event of a purging tenant is left out", func(t *testing.T) {
+		emitter.Orgs = purgingStations{}
+		ofPurged := sessionEvent()
+		ofPurged.StationKey = "purged.cs001"
+		rows, err := emitter.OutboxEvents(context.Background(), ofPurged, ofOrg)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "ocpi.connection.closed", rows[0].Type)
+	})
+
+	t.Run("without a product", func(t *testing.T) {
+		emitter.Product = ""
+		_, err := emitter.OutboxEvents(context.Background(), ofOrg)
+		require.Error(t, err)
+	})
+}

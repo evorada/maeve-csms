@@ -141,9 +141,9 @@ func TestApiListenerValidatesEveryOperationThatNeedsABody(t *testing.T) {
 	require.NoError(t, engine.SetChargeStationAuth(context.Background(), "cs001", &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth}))
 	handler := newApiHandler(engine, devVerifier)
 
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
-	uuidParam := regexp.MustCompile(`\{(commandId|locationId|evseUid|connectorUid|cdrId|tariffId|groupId|ruleId)\}`)
+	uuidParam := regexp.MustCompile(`\{(commandId|locationId|evseUid|connectorUid|cdrId|tariffId|groupId|ruleId|connectionId)\}`)
 	otherParam := regexp.MustCompile(`\{[^}]+\}`)
 
 	walked := 0

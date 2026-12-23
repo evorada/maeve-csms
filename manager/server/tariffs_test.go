@@ -164,11 +164,11 @@ func TestTariffsAndTokenGroupsThroughTheApiHandler(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
 
 	// the events of the tariff are in the outbox, in its org, with the caller as their actor
-	var changes, actors []string
+	var types, changes, actors []string
 	_, err := engine.RelayOutboxEvents(ctx, 10, func(_ context.Context, evs []*store.OutboxEvent) (int, error) {
 		for _, ev := range evs {
 			assert.Equal(t, orgA, ev.OrgId)
-			assert.Equal(t, "tariff.updated", ev.Type)
+			types = append(types, ev.Type)
 			assert.Equal(t, "urn:cpms:"+orgA+":tariff/"+created.Id, ev.Subject)
 			var data struct {
 				Change string `json:"change"`
@@ -179,6 +179,7 @@ func TestTariffsAndTokenGroupsThroughTheApiHandler(t *testing.T) {
 		return len(evs), nil
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"created", "versioned", "deleted"}, changes)
-	assert.Equal(t, []string{"user:alice", "user:alice", "user:alice"}, actors)
+	assert.Equal(t, []string{"tariff.updated", "tariff.updated", "tariff.updated", "tariff.deleted"}, types)
+	assert.Equal(t, []string{"created", "versioned", "deleted", ""}, changes)
+	assert.Equal(t, []string{"user:alice", "user:alice", "user:alice", "user:alice"}, actors)
 }

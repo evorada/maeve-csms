@@ -176,6 +176,9 @@ func (s *Store) CreateAssetLocation(ctx context.Context, loc *store.AssetLocatio
 		ExternalRefs:       textArray(loc.ExternalRefs),
 		DefaultTariffRef:   defaultTariffRef,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("create asset location: OCPI id %s/%s: %w", loc.PartyRef, ocpiId, store.ErrAlreadyExists)
+	}
 	if err != nil {
 		return assetWriteError("create asset location", err)
 	}
@@ -229,7 +232,14 @@ func (s *Store) UpdateAssetLocation(ctx context.Context, loc *store.AssetLocatio
 		DefaultTariffRef:   defaultTariffRef,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, getErr := q.GetAssetLocation(ctx, id)
+		current, getErr := q.GetAssetLocation(ctx, id)
+		if getErr == nil && current.DeletedAt.Valid {
+			getErr = pgx.ErrNoRows
+		}
+		if getErr == nil && current.Version == loc.Version && (current.OcpiID != ocpiId || current.PartyRef != loc.PartyRef) {
+			// the only other reason the update changed no row
+			return fmt.Errorf("update asset location %s: %w", loc.Id, store.ErrOcpiIdPublished)
+		}
 		return versionMismatch("update asset location "+loc.Id, getErr)
 	}
 	if err != nil {
@@ -258,6 +268,22 @@ func versionMismatch(what string, lookupErr error) error {
 }
 
 func (s *Store) LookupAssetLocation(ctx context.Context, locationId string) (*store.AssetLocation, error) {
+	return liveAssetLocation(s.GetAssetLocation(ctx, locationId))
+}
+
+func (s *Store) LookupAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*store.AssetLocation, error) {
+	return liveAssetLocation(s.GetAssetLocationByOcpiId(ctx, partyRef, ocpiId))
+}
+
+// liveAssetLocation is the location of a get, or nil when it is deleted.
+func liveAssetLocation(loc *store.AssetLocation, err error) (*store.AssetLocation, error) {
+	if err != nil || loc == nil || loc.DeletedAt != nil {
+		return nil, err
+	}
+	return loc, nil
+}
+
+func (s *Store) GetAssetLocation(ctx context.Context, locationId string) (*store.AssetLocation, error) {
 	id, ok := assetId(locationId)
 	if !ok {
 		return nil, nil
@@ -267,20 +293,38 @@ func (s *Store) LookupAssetLocation(ctx context.Context, locationId string) (*st
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("lookup asset location %s: %w", locationId, err)
+		return nil, fmt.Errorf("get asset location %s: %w", locationId, err)
 	}
 	return assetLocationFromRow(row)
 }
 
-func (s *Store) LookupAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*store.AssetLocation, error) {
+func (s *Store) GetAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*store.AssetLocation, error) {
 	row, err := s.readQueries(ctx).GetAssetLocationByOcpiId(ctx, GetAssetLocationByOcpiIdParams{PartyRef: partyRef, OcpiID: ocpiId})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("lookup asset location %s/%s: %w", partyRef, ocpiId, err)
+		return nil, fmt.Errorf("get asset location %s/%s: %w", partyRef, ocpiId, err)
 	}
 	return assetLocationFromRow(row)
+}
+
+func (s *Store) ListAssetLocationsByParty(ctx context.Context, orgId, partyRef string) ([]*store.AssetLocation, error) {
+	org, ok := assetId(orgId)
+	if !ok {
+		return []*store.AssetLocation{}, nil
+	}
+	rows, err := s.readQueries(ctx).ListAssetLocationsByParty(ctx, ListAssetLocationsByPartyParams{OrgID: org, PartyRef: partyRef})
+	if err != nil {
+		return nil, fmt.Errorf("list asset locations of party %s: %w", partyRef, err)
+	}
+	locations := make([]*store.AssetLocation, len(rows))
+	for i, row := range rows {
+		if locations[i], err = assetLocationFromRow(row); err != nil {
+			return nil, err
+		}
+	}
+	return locations, nil
 }
 
 func (s *Store) ListAssetLocations(ctx context.Context, filter store.AssetLocationFilter) ([]*store.AssetLocation, string, error) {
@@ -338,10 +382,8 @@ func (s *Store) ListAssetLocations(ctx context.Context, filter store.AssetLocati
 	return locations, nextCursor, nil
 }
 
-// DeleteAssetLocation counts the EVSEs at the location first, so that a location in use
-// does not make a statement fail in the transaction of the caller. The foreign key of
-// the EVSEs still refuses the delete when an EVSE arrives in between; the savepoint then
-// keeps the transaction of the caller usable.
+// DeleteAssetLocation counts the EVSEs at the location first; the location is then
+// marked deleted and the stations at it lose it, together.
 func (s *Store) DeleteAssetLocation(ctx context.Context, locationId string) error {
 	id, ok := assetId(locationId)
 	if !ok {
@@ -361,12 +403,14 @@ func (s *Store) DeleteAssetLocation(ctx context.Context, locationId string) erro
 	if evses > 0 {
 		return fmt.Errorf("delete asset location %s: %d EVSEs: %w", locationId, evses, store.ErrInUse)
 	}
-	err = q.DeleteAssetLocation(ctx, id)
-	if isForeignKeyViolation(err) {
-		return fmt.Errorf("delete asset location %s: %w", locationId, store.ErrInUse)
-	}
+	deleted, err := q.DeleteAssetLocation(ctx, id)
 	if err != nil {
 		return fmt.Errorf("delete asset location %s: %w", locationId, err)
+	}
+	if deleted > 0 {
+		if err := q.UnsetStationsLocation(ctx, id); err != nil {
+			return fmt.Errorf("delete asset location %s: stations: %w", locationId, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("delete asset location %s: commit: %w", locationId, err)
@@ -398,6 +442,7 @@ func assetLocationFromRow(row AssetLocation) (*store.AssetLocation, error) {
 		Version:            row.Version,
 		CreatedAt:          fromPgTimestamptz(row.CreatedAt),
 		UpdatedAt:          fromPgTimestamptz(row.UpdatedAt),
+		DeletedAt:          fromNullTimestamptz(row.DeletedAt),
 	}
 	if len(row.OpeningTimes) > 0 {
 		loc.OpeningTimes = &store.OpeningTimes{}
@@ -439,6 +484,9 @@ func (s *Store) CreateAssetEvse(ctx context.Context, evse *store.AssetEvse) erro
 	defer rollback(ctx, tx)
 	q := New(tx)
 
+	if err := assetLocationLive(ctx, q, locationId); err != nil {
+		return fmt.Errorf("create asset EVSE: %w", err)
+	}
 	row, err := q.CreateAssetEvse(ctx, CreateAssetEvseParams{
 		ID:                id,
 		OrgID:             orgId,
@@ -449,8 +497,17 @@ func (s *Store) CreateAssetEvse(ctx context.Context, evse *store.AssetEvse) erro
 		PhysicalReference: toPgText(evse.PhysicalReference),
 		Status:            string(status),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("create asset EVSE %s/%d: %w", evse.StationKey, evse.OcppEvseId, store.ErrAlreadyExists)
+	}
 	if err != nil {
 		return assetWriteError("create asset EVSE", err)
+	}
+	if row.Version > 1 {
+		// a deleted EVSE came back: the connectors of the create replace its old ones
+		if err := q.DeleteAssetConnectorsOfEvse(ctx, row.ID); err != nil {
+			return fmt.Errorf("create asset EVSE: connectors: %w", err)
+		}
 	}
 	connectors := make([]*store.AssetConnector, len(evse.Connectors))
 	for i, c := range evse.Connectors {
@@ -495,6 +552,9 @@ func (s *Store) UpdateAssetEvse(ctx context.Context, evse *store.AssetEvse) erro
 	}
 
 	q := s.writeQueries(ctx)
+	if err := assetLocationLive(ctx, q, locationId); err != nil {
+		return fmt.Errorf("update asset EVSE %s: %w", evse.Id, err)
+	}
 	row, err := q.UpdateAssetEvse(ctx, UpdateAssetEvseParams{
 		ID:                id,
 		Version:           evse.Version,
@@ -506,7 +566,10 @@ func (s *Store) UpdateAssetEvse(ctx context.Context, evse *store.AssetEvse) erro
 		Status:            string(status),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, getErr := q.GetAssetEvse(ctx, id)
+		current, getErr := q.GetAssetEvse(ctx, id)
+		if getErr == nil && current.DeletedAt.Valid {
+			getErr = pgx.ErrNoRows
+		}
 		return versionMismatch("update asset EVSE "+evse.Id, getErr)
 	}
 	if err != nil {
@@ -529,7 +592,7 @@ func (s *Store) LookupAssetEvse(ctx context.Context, evseUid string) (*store.Ass
 	}
 	q := s.readQueries(ctx)
 	row, err := q.GetAssetEvse(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.DeletedAt.Valid {
 		return nil, nil
 	}
 	if err != nil {
@@ -549,7 +612,7 @@ func (s *Store) LookupAssetEvseByOcpp(ctx context.Context, stationKey string, oc
 	}
 	q := s.readQueries(ctx)
 	row, err := q.GetAssetEvseByOcpp(ctx, GetAssetEvseByOcppParams{StationKey: stationKey, OcppEvseID: evseId})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.DeletedAt.Valid {
 		return nil, nil
 	}
 	if err != nil {
@@ -579,6 +642,23 @@ func (s *Store) ListAssetEvsesForLocation(ctx context.Context, locationId string
 	return evses, nil
 }
 
+func (s *Store) ListAssetEvsesIncludingDeleted(ctx context.Context, locationId string) ([]*store.AssetEvse, error) {
+	id, ok := assetId(locationId)
+	if !ok {
+		return []*store.AssetEvse{}, nil
+	}
+	q := s.readQueries(ctx)
+	rows, err := q.ListAssetEvsesByLocationWithDeleted(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("list asset EVSEs of location %s: %w", locationId, err)
+	}
+	evses, err := withConnectors(ctx, q, rows)
+	if err != nil {
+		return nil, fmt.Errorf("list asset EVSEs of location %s: %w", locationId, err)
+	}
+	return evses, nil
+}
+
 func (s *Store) ListAssetEvsesForStation(ctx context.Context, stationKey string) ([]*store.AssetEvse, error) {
 	q := s.readQueries(ctx)
 	rows, err := q.ListAssetEvsesByStation(ctx, stationKey)
@@ -592,7 +672,7 @@ func (s *Store) ListAssetEvsesForStation(ctx context.Context, stationKey string)
 	return evses, nil
 }
 
-// DeleteAssetEvse deletes the EVSE; its connectors go with it (ON DELETE CASCADE).
+// DeleteAssetEvse marks the EVSE deleted; its connectors stay with it.
 func (s *Store) DeleteAssetEvse(ctx context.Context, evseUid string) error {
 	id, ok := assetId(evseUid)
 	if !ok {
@@ -657,7 +737,21 @@ func assetEvseFromRow(row AssetEvse) *store.AssetEvse {
 		Version:           row.Version,
 		CreatedAt:         fromPgTimestamptz(row.CreatedAt),
 		UpdatedAt:         fromPgTimestamptz(row.UpdatedAt),
+		DeletedAt:         fromNullTimestamptz(row.DeletedAt),
 	}
+}
+
+// assetLocationLive returns an error wrapping ErrNotFound when the location does not
+// exist or is deleted.
+func assetLocationLive(ctx context.Context, q *Queries, id pgtype.UUID) error {
+	live, err := q.AssetLocationLive(ctx, id)
+	if err != nil {
+		return fmt.Errorf("location %s: %w", uuidString(id), err)
+	}
+	if !live {
+		return fmt.Errorf("location %s: %w", uuidString(id), store.ErrNotFound)
+	}
+	return nil
 }
 
 func (s *Store) CreateAssetConnector(ctx context.Context, c *store.AssetConnector) error {
@@ -853,6 +947,9 @@ func (s *Store) MoveChargeStationToLocation(ctx context.Context, stationKey, loc
 	defer rollback(ctx, tx)
 	q := New(tx)
 
+	if err := assetLocationLive(ctx, q, id); err != nil {
+		return fmt.Errorf("move charge station %s: %w", stationKey, err)
+	}
 	rows, err := q.SetStationLocation(ctx, SetStationLocationParams{LocationID: id, ChargeStationID: stationKey})
 	if err != nil {
 		// a location that does not exist is a foreign key violation: ErrNotFound
@@ -946,6 +1043,15 @@ func (s *Store) TransferChargeStation(ctx context.Context, p store.TransferParam
 	if store.StationState(station.State) == store.StationStateDecommissioned {
 		return nil, fmt.Errorf("%s: the station is decommissioned: %w", what, store.ErrInvalidState)
 	}
+	if target.Valid {
+		if err := assetLocationLive(ctx, q, target); err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	// the deleted EVSEs of the station belong to the old org: they go for good
+	if err := q.PurgeDeletedStationEvses(ctx, p.StationKey); err != nil {
+		return nil, fmt.Errorf("%s: deleted EVSEs: %w", what, err)
+	}
 
 	result := &store.TransferResult{StationKey: p.StationKey, ClearedTariffRefs: []string{}}
 	// the tariffs of the old org that the transfer takes away
@@ -962,6 +1068,9 @@ func (s *Store) TransferChargeStation(ctx context.Context, p store.TransferParam
 		}
 		if defaultTariff.Valid {
 			tariffs[uuidString(defaultTariff)] = true
+		}
+		if err := q.PurgeDeletedLocationEvses(ctx, target); err != nil {
+			return nil, fmt.Errorf("%s: deleted EVSEs at location %s: %w", what, uuidString(target), err)
 		}
 		rows, err := q.TransferLocation(ctx, TransferLocationParams{
 			ToOrgID:    to,

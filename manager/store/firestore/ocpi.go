@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Store) SetRegistrationDetails(ctx context.Context, token string, registration *store.OcpiRegistration) error {
-	slog.Info("setting registration", "token", token, "status", registration.Status)
+	slog.Info("setting registration", "status", registration.Status)
 	regRef := s.client.Doc(fmt.Sprintf("OcpiRegistration/%s", token))
 	_, err := regRef.Set(ctx, registration)
 	if err != nil {

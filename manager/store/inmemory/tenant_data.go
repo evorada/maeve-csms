@@ -353,7 +353,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 					"publish": l.Publish, "opening_times": l.OpeningTimes, "facilities": l.Facilities,
 					"charging_when_closed": l.ChargingWhenClosed, "external_refs": l.ExternalRefs,
 					"default_tariff_ref": l.DefaultTariffRef, "version": l.Version, "created_at": l.CreatedAt,
-					"updated_at": l.UpdatedAt})
+					"updated_at": l.UpdatedAt, "deleted_at": l.DeletedAt})
 			}
 		}
 	},
@@ -362,7 +362,8 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			if o.is(e.OrgId) {
 				add(tenantDataRow{"id": e.Id, "org_id": e.OrgId, "location_id": e.LocationId, "station_key": e.StationKey,
 					"ocpp_evse_id": e.OcppEvseId, "evse_id": e.EvseId, "physical_reference": e.PhysicalReference,
-					"status": e.Status, "version": e.Version, "created_at": e.CreatedAt, "updated_at": e.UpdatedAt})
+					"status": e.Status, "version": e.Version, "created_at": e.CreatedAt, "updated_at": e.UpdatedAt,
+					"deleted_at": e.DeletedAt})
 			}
 		}
 	},
@@ -750,6 +751,94 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 					"station_key": f.StationKey, "command_id": f.CommandId, "upload_protocol": f.UploadProtocol,
 					"created_by": f.CreatedBy, "created_at": f.CreatedAt, "uploaded_at": f.UploadedAt,
 					"expires_at": f.ExpiresAt, "deleted_at": f.DeletedAt})
+			}
+		}
+	},
+	"ocpi_tenant_parties": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, p := range o.s.ocpiParties {
+			if o.is(p.OrgId) {
+				add(tenantDataRow{"id": p.Id, "org_id": p.OrgId, "role": "CPO", "country_code": p.CountryCode,
+					"party_id": p.PartyId, "internal": p.Internal, "name": p.BusinessDetails.Name,
+					"website": p.BusinessDetails.Website, "logo_url": p.BusinessDetails.LogoUrl, "status": p.Status,
+					"created_at": p.CreatedAt, "updated_at": p.UpdatedAt})
+			}
+		}
+	},
+	// the tokens of a connection are never put into a row
+	"ocpi_connections": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiConnections {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "name": c.Name, "kind": c.Kind,
+					"purpose": c.Purpose, "status": c.Status, "initiated_by": c.InitiatedBy, "version": c.Version,
+					"peer_versions_url": c.PeerVersionsUrl, "peer_version_url": c.PeerVersionUrl, "peer_roles": c.PeerRoles,
+					"peer_endpoints": c.PeerEndpoints, "disabled_modules": c.DisabledModules, "last_error": c.LastError,
+					"registered_at": c.RegisteredAt, "created_at": c.CreatedAt, "updated_at": c.UpdatedAt})
+			}
+		}
+	},
+	"ocpi_authorizations": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, a := range o.s.ocpiAuthorizations {
+			if o.is(a.OrgId) {
+				add(tenantDataRow{"id": a.Id, "org_id": a.OrgId, "party_ref": a.PartyRef, "connection_id": a.ConnectionId,
+					"auth_method": a.AuthMethod, "authorization_reference": a.AuthorizationReference,
+					"token": json.RawMessage(a.Token), "token_uid": a.TokenUid, "emsp_country_code": a.EmspCountryCode,
+					"emsp_party_id": a.EmspPartyId, "station_key": a.StationKey, "location_id": a.LocationId,
+					"evse_uid": a.EvseUid, "connector_id": a.ConnectorId, "expires_at": a.ExpiresAt,
+					"consumed_by_session": a.ConsumedBySession, "created_at": a.CreatedAt})
+			}
+		}
+	},
+	"ocpi_tokens": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, t := range o.s.ocpiTokens {
+			if o.is(t.OrgId) {
+				add(tenantDataRow{"org_id": t.OrgId, "party_ref": t.PartyRef, "connection_id": t.ConnectionId,
+					"country_code": t.CountryCode, "party_id": t.PartyId, "uid": t.Uid, "type": t.Type,
+					"contract_id": t.ContractId, "visual_number": t.VisualNumber, "issuer": t.Issuer, "group_id": t.GroupId,
+					"valid": t.Valid, "whitelist": t.Whitelist, "language": t.Language,
+					"default_profile_type": t.DefaultProfileType, "energy_contract": json.RawMessage(t.EnergyContract),
+					"last_updated": t.LastUpdated, "created_at": t.CreatedAt, "updated_at": t.UpdatedAt})
+			}
+		}
+	},
+	"ocpi_commands": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiCommands {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "connection_id": c.ConnectionId,
+					"emsp_country_code": c.EmspCountryCode, "emsp_party_id": c.EmspPartyId, "command": c.Command,
+					"station_key": c.StationKey, "ocpp_reservation_id": c.OcppReservationId, "deadline_at": c.DeadlineAt,
+					"result": c.Result, "result_message": c.ResultMessage, "delivered_at": c.DeliveredAt,
+					"created_at": c.CreatedAt, "updated_at": c.UpdatedAt})
+			}
+		}
+	},
+	"ocpi_reservations": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, r := range o.s.ocpiReservations {
+			if o.is(r.OrgId) {
+				add(tenantDataRow{"ocpp_reservation_id": r.OcppReservationId, "org_id": r.OrgId, "party_ref": r.PartyRef,
+					"connection_id": r.ConnectionId, "emsp_country_code": r.EmspCountryCode, "emsp_party_id": r.EmspPartyId,
+					"reservation_id": r.ReservationId, "station_key": r.StationKey, "evse_uid": r.EvseUid,
+					"expiry_date": r.ExpiryDate, "created_at": r.CreatedAt, "updated_at": r.UpdatedAt})
+			}
+		}
+	},
+	"ocpi_sessions": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, r := range o.s.ocpiSessions {
+			if o.is(r.OrgId) {
+				add(tenantDataRow{"id": r.Id, "org_id": r.OrgId, "party_ref": r.PartyRef, "connection_id": r.ConnectionId,
+					"emsp_country_code": r.EmspCountryCode, "emsp_party_id": r.EmspPartyId, "station_key": r.StationKey,
+					"transaction_id": r.TransactionId, "authorization_id": r.AuthorizationId, "status": r.Status,
+					"data": json.RawMessage(r.Data), "last_updated": r.LastUpdated, "last_pushed_at": r.LastPushedAt,
+					"created_at": r.CreatedAt})
+			}
+		}
+	},
+	"ocpi_cdrs": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiCdrs {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "connection_id": c.ConnectionId,
+					"emsp_country_code": c.EmspCountryCode, "emsp_party_id": c.EmspPartyId, "session_id": c.SessionId,
+					"credit": c.Credit, "data": json.RawMessage(c.Data), "last_updated": c.LastUpdated,
+					"delivered_at": c.DeliveredAt, "peer_location_url": c.PeerLocationUrl, "created_at": c.CreatedAt})
 			}
 		}
 	},

@@ -1,0 +1,8 @@
+{
+  "country_code": "ES",
+  "party_id": "CPO",
+  "id": "TARIFF-MINIMAL",
+  "currency": "SEK",
+  "elements": [{"price_components": [{"type": "ENERGY", "price": 3.5, "step_size": 1}]}],
+  "last_updated": "2026-12-01T10:16:00Z"
+}

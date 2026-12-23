@@ -12,6 +12,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
+	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -65,6 +66,9 @@ type StopTransactionHandler struct {
 	// TxProfiles of the transaction are removed once its end is stored, since the charge
 	// station discards them. Nil: they are kept.
 	ChargingProfiles store.ChargingProfileStore
+	// Roaming knows the idTags of the eMSPs; no eMSP is asked about a stop. Nil: there are
+	// none.
+	Roaming services.RoamingAuthorizer
 }
 
 func (s StopTransactionHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -91,6 +95,7 @@ func (s StopTransactionHandler) HandleCall(ctx context.Context, chargeStationId 
 		if err != nil {
 			return nil, err
 		}
+		authorizeRoaming(ctx, s.Roaming, chargeStationId, *req.IdTag, &auth, "", nil, transactionId)
 		idTagInfo = &types.StopTransactionResponseJsonIdTagInfo{
 			Status:      types.StopTransactionResponseJsonIdTagInfoStatus(auth.Status),
 			ExpiryDate:  auth.ExpiryDate,

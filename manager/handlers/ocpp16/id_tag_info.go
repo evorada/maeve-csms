@@ -11,6 +11,7 @@ import (
 	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
 
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -65,7 +66,7 @@ type idTagAuthorization struct {
 // one and a station without a record accept no unknown idTag.
 func authorizeIdTag(ctx context.Context, tokens store.TokenStore, registry store.ChargeStationRegistryStore, orgs tenancy.StationOrgResolver, clk clock.PassiveClock, chargeStationId, idTag string) (idTagAuthorization, error) {
 	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("authorize.token", idTag))
+	span.SetAttributes(attribute.String("authorize.token", privacy.MaskTokenValue(idTag)))
 
 	orgId, err := orgs.OrgIdForStation(ctx, chargeStationId)
 	if err != nil {
@@ -133,7 +134,7 @@ func parentIdTag(tok *store.Token) *string {
 	}
 	if len(*tok.GroupId) > idTokenMaxLength {
 		slog.Warn("token group is too long for an OCPP 1.6 parentIdTag, leaving it out",
-			slog.String("token", tok.Uid), slog.String("group", *tok.GroupId))
+			slog.String("token", privacy.MaskTokenValue(tok.Uid)), slog.String("group", privacy.MaskTokenValue(*tok.GroupId)))
 		return nil
 	}
 	parent := *tok.GroupId

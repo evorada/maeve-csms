@@ -258,6 +258,7 @@ func TestManifest(t *testing.T) {
 		"cpms.cdr.created",
 		"cpms.cdr.corrected",
 		"cpms.tariff.updated",
+		"cpms.tariff.deleted",
 		"cpms.session.rule_triggered",
 		"cpms.pki.intermediate_rotated",
 		"cpms.pki.certificate_issued",
@@ -267,7 +268,12 @@ func TestManifest(t *testing.T) {
 		"cpms.tenant.archive_completed",
 		"cpms.tenant.archive_failed",
 		"cpms.tenant.purged",
-		"cpms.tenant.purge_failed"
+		"cpms.tenant.purge_failed",
+		"cpms.tenant.default_tariff_changed",
+		"cpms.ocpi.connection.established",
+		"cpms.ocpi.connection.failed",
+		"cpms.ocpi.connection.closed",
+		"cpms.ocpi.module.sync_failed"
 	]`, string(manifest.Events))
 	// the meters whose usage facts the control plane answers
 	assert.JSONEq(t, `[{"key": "cpms.active_connectors", "unit": "connector-day", "aggregation": "subject_days"}]`, string(manifest.Meters))
@@ -560,6 +566,15 @@ func TestPutTenantRefusesWhatIsNotValid(t *testing.T) {
 		{name: "party with a long country code", changes: map[string]any{"parties": party(map[string]any{"country_code": "DEU"})}, field: "parties[1].country_code"},
 		{name: "party with a short party id", changes: map[string]any{"parties": party(map[string]any{"party_id": "AC"})}, field: "parties[1].party_id"},
 		{name: "party with a party id in lowercase", changes: map[string]any{"parties": party(map[string]any{"party_id": "acm"})}, field: "parties[1].party_id"},
+		{name: "party with an empty name", changes: map[string]any{"parties": party(map[string]any{"name": ""})}, field: "parties[1].name"},
+		{name: "party with a name that is too long", changes: map[string]any{"parties": party(map[string]any{"name": strings.Repeat("n", 101)})}, field: "parties[1].name"},
+		{name: "party with a control character in its name", changes: map[string]any{"parties": party(map[string]any{"name": "a\nb"})}, field: "parties[1].name"},
+		{name: "party with a website that is not a URL", changes: map[string]any{"parties": party(map[string]any{"website": "acme.example.com"})}, field: "parties[1].website"},
+		{name: "party with a website that is not http", changes: map[string]any{"parties": party(map[string]any{"website": "ftp://acme.example.com"})}, field: "parties[1].website"},
+		{name: "party with a website that is too long", changes: map[string]any{"parties": party(map[string]any{"website": "https://acme.example.com/" + strings.Repeat("p", 240)})}, field: "parties[1].website"},
+		{name: "party with a relative logo URL", changes: map[string]any{"parties": party(map[string]any{"logo_url": "/logo.png"})}, field: "parties[1].logo_url"},
+		{name: "party with an unknown status", changes: map[string]any{"parties": party(map[string]any{"status": "paused"})}, field: "parties[1].status"},
+		{name: "party with a status in uppercase", changes: map[string]any{"parties": party(map[string]any{"status": "ACTIVE"})}, field: "parties[1].status"},
 		{name: "entitlements is not an object", changes: map[string]any{"entitlements": []int{3}}, field: "entitlements"},
 		{name: "entitlements without a version", changes: map[string]any{"entitlements": map[string]any{"status": "active"}}, field: "entitlements.version"},
 		{name: "entitlements with a null version", changes: map[string]any{"entitlements": map[string]any{"version": nil}}, field: "entitlements.version"},

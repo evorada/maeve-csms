@@ -17,6 +17,7 @@ FROM asset_connectors c
 JOIN asset_evses e ON e.id = c.evse_uid
 JOIN charge_stations s ON s.charge_station_id = e.station_key
 WHERE c.org_id = $1::uuid
+  AND e.deleted_at IS NULL
   AND ((e.status <> 'REMOVED' AND s.state = 'active') OR $2::boolean)
 `
 
@@ -34,7 +35,7 @@ func (q *Queries) CountInventoryConnectors(ctx context.Context, arg CountInvento
 
 const CountInventoryLocations = `-- name: CountInventoryLocations :one
 SELECT count(*) FROM asset_locations
-WHERE org_id = $1::uuid
+WHERE org_id = $1::uuid AND deleted_at IS NULL
 `
 
 func (q *Queries) CountInventoryLocations(ctx context.Context, orgID pgtype.UUID) (int64, error) {
@@ -96,6 +97,7 @@ FROM (
     JOIN asset_evses e ON e.id = c.evse_uid
     JOIN charge_stations s ON s.charge_station_id = e.station_key
     WHERE c.org_id = $1::uuid
+      AND e.deleted_at IS NULL
       AND ((e.status <> 'REMOVED' AND s.state = 'active') OR $2::boolean)
 ) items
 WHERE id COLLATE "C" > $3::text
@@ -154,6 +156,7 @@ const ListInventoryLocations = `-- name: ListInventoryLocations :many
 SELECT id, ocpi_id, party_ref, publish
 FROM asset_locations
 WHERE org_id = $1::uuid
+  AND deleted_at IS NULL
   AND id::text COLLATE "C" > $2::text
 ORDER BY id::text COLLATE "C"
 LIMIT $3
@@ -226,7 +229,8 @@ type ListInventoryStationsRow struct {
 // own. A page holds the items whose id sorts after after_id, byte by byte (COLLATE "C",
 // as the other backends compare), and row_limit items at most. Without include_inactive
 // the decommissioned stations, the connectors of a REMOVED EVSE or of a station that is
-// not active, and the tokens that are not valid are left out.
+// not active, and the tokens that are not valid are left out. Deleted locations and EVSEs
+// (with their connectors) are never listed.
 func (q *Queries) ListInventoryStations(ctx context.Context, arg ListInventoryStationsParams) ([]ListInventoryStationsRow, error) {
 	rows, err := q.db.Query(ctx, ListInventoryStations,
 		arg.OrgID,

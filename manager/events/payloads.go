@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/money"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
 // The payloads (CloudEvents "data") of the event types. Field names are snake_case,
@@ -383,6 +384,25 @@ type CdrCorrectedData struct {
 	Adhoc         bool        `json:"adhoc"`
 }
 
+// LocationUpdated is the location.updated event of a change of the location in the org; an
+// empty actor is the one of the context (Emitter).
+func LocationUpdated(loc *store.AssetLocation, orgId, change, actor string) Event {
+	return Event{
+		Type:         TypeLocationUpdated,
+		OrgId:        orgId,
+		ResourceType: ResourceLocation,
+		ResourceId:   loc.Id,
+		Actor:        actor,
+		Data: LocationUpdatedData{
+			LocationId: loc.Id,
+			OcpiId:     loc.OcpiId,
+			PartyRef:   loc.PartyRef,
+			Change:     change,
+			Publish:    loc.Publish,
+		},
+	}
+}
+
 // TariffUpdatedData is the payload of tariff.updated: a tariff of an org was created, got
 // a new version, got a new name or was deleted. It is emitted in the org of the tariff,
 // in the database transaction of the change.
@@ -399,6 +419,26 @@ type TariffUpdatedData struct {
 	PartyRef string `json:"party_ref"`
 	Version  int    `json:"version"`
 	Change   string `json:"change"` // TariffChange*
+}
+
+// TariffDeletedData is the payload of tariff.deleted: a tariff of an org was deleted. It
+// is emitted in the org of the tariff, in the database transaction of the delete, next to
+// tariff.updated with the change "deleted". OcpiId is the OCPI id that the tariff was
+// published with and PartyRef the party of the org that published it.
+type TariffDeletedData struct {
+	TariffId string `json:"tariff_id"`
+	OcpiId   string `json:"ocpi_id"`
+	PartyRef string `json:"party_ref"`
+}
+
+// TenantDefaultTariffChangedData is the payload of tenant.default_tariff_changed: the
+// config of a tenant names another default tariff, or none any more. It is emitted in the
+// org of the tenant, in the database transaction that stores the config. TariffId is the
+// new default tariff and PreviousTariffId the one before, as the configs name them; null
+// is none.
+type TenantDefaultTariffChangedData struct {
+	TariffId         *string `json:"tariff_id"`
+	PreviousTariffId *string `json:"previous_tariff_id"`
 }
 
 // SessionRuleTriggeredData is the payload of session.rule_triggered: a session rule of an
@@ -605,4 +645,67 @@ type TenantPurgeFailedData struct {
 	JobId string `json:"job_id"`
 	OrgId string `json:"org_id"`
 	Error string `json:"error"`
+}
+
+// OcpiPeerRoleData is a role of the peer of an OCPI connection.
+type OcpiPeerRoleData struct {
+	Role        string `json:"role"`
+	CountryCode string `json:"country_code"`
+	PartyId     string `json:"party_id"`
+}
+
+// OcpiConnectionEstablishedData is the payload of ocpi.connection.established: an OCPI
+// connection of a CPO party of the org was registered (Reason "registered", by the peer's
+// POST /credentials or by our registration with the peer), or its credentials changed
+// (Reason "updated": the peer's PUT /credentials or a rotation of the tokens by us). It
+// is emitted in the org of the party; its resource is the connection. PartyRef is the id
+// of our party, PartyCode its country code and party id ("DEACM"), PeerName the name
+// that the platform gave the connection. No token is part of it.
+type OcpiConnectionEstablishedData struct {
+	ConnectionId string             `json:"connection_id"`
+	PartyRef     string             `json:"party_ref"`
+	PartyCode    string             `json:"party_code"`
+	PeerName     string             `json:"peer_name"`
+	Kind         string             `json:"kind"`    // direct | hub | internal
+	Purpose      string             `json:"purpose"` // roaming | adhoc
+	Version      string             `json:"version"`
+	PeerRoles    []OcpiPeerRoleData `json:"peer_roles"`
+	InitiatedBy  string             `json:"initiated_by"` // peer | us
+	Reason       string             `json:"reason"`       // registered | updated
+}
+
+// OcpiConnectionFailedData is the payload of ocpi.connection.failed: our registration
+// with a peer failed, and the connection is kept as failed. Error says why in words that
+// hold no token.
+type OcpiConnectionFailedData struct {
+	ConnectionId string `json:"connection_id"`
+	PartyRef     string `json:"party_ref"`
+	PartyCode    string `json:"party_code"`
+	PeerName     string `json:"peer_name"`
+	Kind         string `json:"kind"`
+	Error        string `json:"error"`
+}
+
+// OcpiConnectionClosedData is the payload of ocpi.connection.closed: an OCPI connection
+// was closed, by the peer (DELETE /credentials) or by us (through the API).
+type OcpiConnectionClosedData struct {
+	ConnectionId string `json:"connection_id"`
+	PartyRef     string `json:"party_ref"`
+	PartyCode    string `json:"party_code"`
+	PeerName     string `json:"peer_name"`
+	By           string `json:"by"` // peer | us
+}
+
+// OcpiModuleSyncFailedData is the payload of ocpi.module.sync_failed: a push of an object
+// of a module to the peer of an OCPI connection failed for good, or the pushes of the
+// module failed ConsecutiveFailures times in a row. It is emitted in the org of the party;
+// its resource is the connection. Error says why in words that hold no token.
+type OcpiModuleSyncFailedData struct {
+	ConnectionId        string `json:"connection_id"`
+	PartyRef            string `json:"party_ref"`
+	Module              string `json:"module"`
+	Direction           string `json:"direction"` // push
+	ObjectKey           string `json:"object_key"`
+	ConsecutiveFailures int    `json:"consecutive_failures"`
+	Error               string `json:"error"`
 }

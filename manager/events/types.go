@@ -30,6 +30,7 @@ const (
 	TypeCdrCreated             = "cdr.created"
 	TypeCdrCorrected           = "cdr.corrected"
 	TypeTariffUpdated          = "tariff.updated"
+	TypeTariffDeleted          = "tariff.deleted"
 	TypeSessionRuleTriggered   = "session.rule_triggered"
 	TypePkiIntermediateRotated = "pki.intermediate_rotated"
 	TypePkiCertificateIssued   = "pki.certificate_issued"
@@ -40,6 +41,14 @@ const (
 	TypeTenantArchiveFailed    = "tenant.archive_failed"
 	TypeTenantPurged           = "tenant.purged"
 	TypeTenantPurgeFailed      = "tenant.purge_failed"
+	// TypeTenantDefaultTariffChanged is a tenant whose config names another default tariff
+	TypeTenantDefaultTariffChanged = "tenant.default_tariff_changed"
+	// The OCPI connections of a CPO party of an org (multi-party OCPI)
+	TypeOcpiConnectionEstablished = "ocpi.connection.established"
+	TypeOcpiConnectionFailed      = "ocpi.connection.failed"
+	TypeOcpiConnectionClosed      = "ocpi.connection.closed"
+	// TypeOcpiModuleSyncFailed is a module of an OCPI connection whose pushes fail
+	TypeOcpiModuleSyncFailed = "ocpi.module.sync_failed"
 )
 
 // The types of the resources that the events are about, with the form of their ids.
@@ -51,6 +60,7 @@ const (
 	ResourceLocation  = "location"  // id: asset location id
 	ResourceCdr       = "cdr"       // id: CDR id
 	ResourceTariff    = "tariff"    // id: tariff id
+	ResourceTenant    = "tenant"    // id: the org id of the tenant
 	// ResourceSessionRule is a session rule; id: the id of the rule
 	ResourceSessionRule = "session_rule"
 	// ResourceTrustAnchor is a trust anchor of the station PKI of an org; id: the id of
@@ -63,6 +73,9 @@ const (
 	// ResourceTenantDataJob is a job on the data of a tenant: an export, a legal archive
 	// or a purge; id: the id of the job
 	ResourceTenantDataJob = "tenant_data_job"
+	// ResourceOcpiConnection is an OCPI connection of a CPO party of an org to a peer;
+	// id: the id of the connection
+	ResourceOcpiConnection = "ocpi_connection"
 )
 
 // AllTypes lists every type of the catalogue.
@@ -86,6 +99,7 @@ var AllTypes = []string{
 	TypeCdrCreated,
 	TypeCdrCorrected,
 	TypeTariffUpdated,
+	TypeTariffDeleted,
 	TypeSessionRuleTriggered,
 	TypePkiIntermediateRotated,
 	TypePkiCertificateIssued,
@@ -96,6 +110,11 @@ var AllTypes = []string{
 	TypeTenantArchiveFailed,
 	TypeTenantPurged,
 	TypeTenantPurgeFailed,
+	TypeTenantDefaultTariffChanged,
+	TypeOcpiConnectionEstablished,
+	TypeOcpiConnectionFailed,
+	TypeOcpiConnectionClosed,
+	TypeOcpiModuleSyncFailed,
 }
 
 // The changes that a location.updated event reports.
@@ -127,6 +146,21 @@ const (
 	// PasswordModeKeepOnboarding keeps the onboarding password of the tenant, which the
 	// station connected with.
 	PasswordModeKeepOnboarding = "keep_onboarding"
+)
+
+// The reasons of an ocpi.connection.established event.
+const (
+	// OcpiConnectionRegistered is a connection whose registration has just completed.
+	OcpiConnectionRegistered = "registered"
+	// OcpiConnectionUpdated is a connected connection whose credentials changed: the
+	// peer's PUT /credentials, or a rotation of the tokens by us.
+	OcpiConnectionUpdated = "updated"
+)
+
+// Who closed an OCPI connection (OcpiConnectionClosedData.By).
+const (
+	OcpiClosedByPeer = "peer"
+	OcpiClosedByUs   = "us"
 )
 
 // DisconnectReasonStale is the reason of a station.disconnected event when the station

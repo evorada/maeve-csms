@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -14,6 +15,32 @@ import (
 // (store.TokenGroupStore).
 type TokenGroupFinder interface {
 	FindTokenGroupForUid(ctx context.Context, orgId, uid string) (*store.TokenGroup, error)
+}
+
+// LocalTokenGroups gives the groups for the token of a transaction: the token of an eMSP
+// is in none, also when a prefix of a group matches its uid. A nil roaming knows none.
+func LocalTokenGroups(groups TokenGroupFinder, roaming store.RoamingTokenFinder, stationKey, transactionId string) TokenGroupFinder {
+	if roaming == nil {
+		return groups
+	}
+	return localTokenGroups{groups, roaming, stationKey, transactionId}
+}
+
+type localTokenGroups struct {
+	TokenGroupFinder
+	roaming                   store.RoamingTokenFinder
+	stationKey, transactionId string
+}
+
+func (g localTokenGroups) FindTokenGroupForUid(ctx context.Context, orgId, uid string) (*store.TokenGroup, error) {
+	group, err := g.TokenGroupFinder.FindTokenGroupForUid(ctx, orgId, uid)
+	if err != nil || group == nil {
+		return group, err
+	}
+	if g.roaming.FindRoamingToken(ctx, store.RoamingTokenQuery{OrgId: orgId, StationKey: g.stationKey, Uid: uid, TransactionId: g.transactionId}) != nil {
+		return nil, nil
+	}
+	return group, nil
 }
 
 // TransactionDetailsWriter writes details of a transaction (store.TransactionStore).
@@ -35,7 +62,7 @@ func TokenGroupOf(ctx context.Context, groups TokenGroupFinder, orgId, uid strin
 	case errors.Is(err, store.ErrNotImplemented):
 		return "", nil
 	case err != nil:
-		return "", fmt.Errorf("token group of %s in org %s: %w", uid, orgId, err)
+		return "", fmt.Errorf("token group of %s in org %s: %w", privacy.MaskTokenValue(uid), orgId, err)
 	case group == nil:
 		return "", nil
 	default:

@@ -33,6 +33,9 @@ type OcpiParty struct {
 	OrgId string `firestore:"-"`
 }
 
+// OcpiStore is the store of the legacy single-party OCPI server ([ocpi] mode = "legacy"),
+// and new code does not use it: the multi-party code uses OcpiPartyStore and
+// OcpiConnectionStore. The two never share data.
 type OcpiStore interface {
 	SetRegistrationDetails(ctx context.Context, token string, registration *OcpiRegistration) error
 	GetRegistrationDetails(ctx context.Context, token string) (*OcpiRegistration, error)

@@ -97,7 +97,8 @@ const (
 //     for the session has the location of the charge station; one without a place has
 //     none (RemarkNoAssetMapping); and one that belongs to another org by now has none
 //     either (RemarkOtherOrg);
-//   - the token of the org with the UID of the transaction and its token group. A token
+//   - the token of the org with the UID of the transaction and its token group, or the
+//     token of the eMSP whose session it is, which is in no token group. Any other token
 //     that the token store does not have is recorded by its UID, with a type that follows
 //     from its OCPP type;
 //   - the serial number of the meter that the charge station reported, which is a
@@ -137,6 +138,8 @@ type Generator struct {
 	// Tenants gives the parties of ad hoc payment of the tenant of a CDR that is
 	// corrected, for the cdr.corrected event. Nil: no tenant has such parties.
 	Tenants tariffs.TenantConfigs
+	// Roaming knows the tokens of the eMSPs. Nil: there are none.
+	Roaming store.RoamingTokenFinder
 	// Clock gives the time of a correction. Nil is the real clock.
 	Clock clock.PassiveClock
 	// Purges says for which orgs no CDR is made any more: the tenants that are being
@@ -634,7 +637,8 @@ func ocppVersion(station *store.ChargeStation) (string, bool) {
 // with the UID of the transaction or, when the token store has none (a charge station
 // that accepts any token, or one that charged while it was offline), the UID with the
 // type that follows from its OCPP type. The token group is the group of the org that the
-// UID belongs to, also by its prefix.
+// UID belongs to, also by its prefix. The token of an eMSP is recorded as the eMSP knows
+// it, without a group.
 func (g *Generator) token(ctx context.Context, tx *store.Transaction, orgId string) (store.CdrToken, error) {
 	uid := tx.IdToken
 	snapshot := store.CdrToken{Uid: uid, Type: unknownTokenType(tx.TokenType), ContractId: uid}
@@ -657,6 +661,15 @@ func (g *Generator) token(ctx context.Context, tx *store.Transaction, orgId stri
 			}
 			if snapshot.Type == "" {
 				snapshot.Type = unknownTokenType(tx.TokenType)
+			}
+		case g.Roaming != nil:
+			q := store.RoamingTokenQuery{OrgId: orgId, StationKey: tx.ChargeStationId, Uid: uid, TransactionId: tx.TransactionId}
+			if tx.StartedAt != nil {
+				q.At = *tx.StartedAt
+			}
+			if token := g.Roaming.FindRoamingToken(ctx, q); token != nil {
+				return store.CdrToken{Uid: token.Uid, Type: token.Type, ContractId: token.ContractId,
+					CountryCode: token.CountryCode, PartyId: token.PartyId}, nil
 			}
 		}
 	}

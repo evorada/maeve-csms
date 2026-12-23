@@ -1,0 +1,6 @@
+{
+  "response_url": "https://emsp.example.com/ocpi/2.2.1/commands/UNLOCK_CONNECTOR/7d0c6a52",
+  "location_id": "LOC-1",
+  "evse_uid": "0193b2c4-0000-7000-8000-00000000e001",
+  "connector_id": "1"
+}

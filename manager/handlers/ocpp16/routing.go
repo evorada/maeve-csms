@@ -47,7 +47,8 @@ import (
 // nil) queues the CertificateSigned command that answers a SignCertificate call of the
 // OCPP 1.6 security extension; without one that call is not routed (the charge station
 // gets NotImplemented) and the charge stations ask for their certificates with the Plug &
-// Charge DataTransfer messages only.
+// Charge DataTransfer messages only. roaming (may be nil) authorizes the tokens of the
+// eMSPs of multi-party OCPI.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -66,7 +67,8 @@ func NewRouter(emitter transport.Emitter,
 	sessionService *sessions.Service,
 	sessionRules *sessionrules.Evaluator,
 	statusRecorder *status.Recorder,
-	commandEnqueuer CommandEnqueuer) transport.MessageHandler {
+	commandEnqueuer CommandEnqueuer,
+	roaming services.RoamingAuthorizer) transport.MessageHandler {
 
 	standardCallMaker := NewCallMaker(emitter)
 	// a nil evaluator is no checker at all, not a checker that is nil
@@ -139,6 +141,7 @@ func NewRouter(emitter transport.Emitter,
 					OrgResolver:   orgResolver,
 					Clock:         clk,
 					SessionRules:  ruleChecker,
+					Roaming:       roaming,
 				},
 			},
 			"StartTransaction": {
@@ -158,6 +161,7 @@ func NewRouter(emitter transport.Emitter,
 					TariffSelector:   tariffSelector,
 					SessionRules:     ruleChecker,
 					TokenGroups:      engine,
+					Roaming:          roaming,
 				},
 			},
 			"StopTransaction": {
@@ -176,6 +180,7 @@ func NewRouter(emitter transport.Emitter,
 					Analyzer:         analyzer,
 					Sessions:         sessionService,
 					ChargingProfiles: engine,
+					Roaming:          roaming,
 				},
 			},
 			"MeterValues": {
@@ -260,6 +265,7 @@ func NewRouter(emitter transport.Emitter,
 										TokenStore:  engine,
 										OrgResolver: orgResolver,
 										Registry:    engine,
+										Roaming:     roaming,
 									},
 									CertificateValidationService: certValidationService,
 								},
@@ -302,6 +308,7 @@ func NewRouter(emitter transport.Emitter,
 											TokenStore:  engine,
 											OrgResolver: orgResolver,
 											Registry:    engine,
+											Roaming:     roaming,
 										},
 										CertificateValidationService: certValidationService,
 									},

@@ -7,16 +7,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/exp/slog"
 
 	"github.com/thoughtworks/maeve-csms/manager/money"
-	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
-// parkingGraceLanguage is the language of the text that RenderOcpiTariff writes about
-// the grace period of the parking time.
-const parkingGraceLanguage = "en"
+const (
+	// noteLanguage is the language of the notes that RenderOcpiTariff writes about what
+	// OCPI cannot say.
+	noteLanguage = "en"
+	// maxAltTextLength is the most characters of an OCPI DisplayText.
+	maxAltTextLength = 512
+	// idleDetectionNote is the note about the idle detection settings of a tariff.
+	idleDetectionNote = "Idle time starts when the vehicle draws almost no power."
+)
 
 // RenderOcpiTariff renders a version of a tariff as the OCPI Tariff of the party with
 // the country code and the party id. OCPI has no field for the extensions of a tariff
@@ -31,31 +41,33 @@ const parkingGraceLanguage = "en"
 //   - The grace period of the parking time (PARKING_TIME) starts when the session stops
 //     charging, which no restriction of OCPI can say. The component is rendered without
 //     it, and the alternative text of the tariff says it in English: it is added to the
-//     English text of the tariff, or is a text of its own when the tariff has none.
+//     English text of the tariff, or is a text of its own when the tariff has none or the
+//     two together are longer than OCPI allows.
 //   - The price of a component with a price per step is its price per hour, which is
 //     stored with it, with its step size.
-//   - The idle detection settings are left out.
+//   - The idle detection settings are left out. When the tariff charges parking time, the
+//     alternative text says in English when idle time starts.
 //
 // The id of the tariff is its OCPI id, and last_updated is when the version was made.
-// The amounts have the 4 decimals of the stored ones, as far as the numbers of the
-// generated OCPI types hold them.
-func RenderOcpiTariff(t *store.Tariff, v *store.TariffVersion, countryCode, partyId string) (*ocpi.Tariff, error) {
+// The amounts have the 4 decimals of the stored ones. An energy mix that is not one of
+// OCPI is left out: the prices are needed without it too.
+func RenderOcpiTariff(t *store.Tariff, v *store.TariffVersion, countryCode, partyId string) (*v221.Tariff, error) {
 	if t == nil || v == nil {
 		return nil, errors.New("render OCPI tariff: a tariff and a version of it are required")
 	}
-	out := &ocpi.Tariff{
+	out := &v221.Tariff{
 		CountryCode:  countryCode,
 		PartyId:      partyId,
 		Id:           t.OcpiId,
 		Currency:     v.Currency,
-		Elements:     []ocpi.TariffElement{},
+		Elements:     []v221.TariffElement{},
 		TariffAltUrl: v.AltUrl,
 		MinPrice:     ocpiPrice(v.MinPrice),
 		MaxPrice:     ocpiPrice(v.MaxPrice),
 		LastUpdated:  ocpiDateTime(v.CreatedAt),
 	}
 	if v.Type != nil {
-		tariffType := ocpi.TariffType(*v.Type)
+		tariffType := v221.TariffType(*v.Type)
 		out.Type = &tariffType
 	}
 	if v.StartDateTime != nil {
@@ -67,32 +79,33 @@ func RenderOcpiTariff(t *store.Tariff, v *store.TariffVersion, countryCode, part
 		out.EndDateTime = &end
 	}
 	if len(v.EnergyMix) > 0 {
-		mix := new(ocpi.EnergyMix)
+		mix := new(v221.EnergyMix)
 		if err := json.Unmarshal(v.EnergyMix, mix); err != nil {
-			return nil, fmt.Errorf("render OCPI tariff %s: energy mix: %w", t.Id, err)
+			slog.Warn("a tariff is rendered without its energy mix, which is not one of OCPI", "tariff", t.Id, "version", v.Version, "err", err)
+		} else {
+			out.EnergyMix = mix
 		}
-		out.EnergyMix = mix
 	}
 
 	// the grace period of the parking time is one for the whole tariff: the first
 	// component of the dimension says which
-	var parkingGrace *int32
+	var parkingGrace *int
 	for _, element := range v.Elements {
-		var components, timed []ocpi.PriceComponent
-		var timeGrace int32
+		var components, timed []v221.PriceComponent
+		var timeGrace int
 		for _, component := range element.PriceComponents {
-			rendered := ocpi.PriceComponent{
-				Type:     ocpi.PriceComponentType(component.Type),
+			rendered := v221.PriceComponent{
+				Type:     v221.TariffDimensionType(component.Type),
 				Price:    ocpiAmount(component.Price),
-				StepSize: component.StepSize,
+				StepSize: int(component.StepSize),
 			}
 			if component.Vat != nil {
-				vat := float32(float64(*component.Vat) / 100)
+				vat := float64(*component.Vat) / 100
 				rendered.Vat = &vat
 			}
-			grace := int32(0)
+			grace := 0
 			if component.GracePeriodS != nil {
-				grace = *component.GracePeriodS
+				grace = int(*component.GracePeriodS)
 			}
 			switch {
 			case component.Type == store.PriceComponentTime && grace > 0:
@@ -108,32 +121,35 @@ func RenderOcpiTariff(t *store.Tariff, v *store.TariffVersion, countryCode, part
 		restrictions := ocpiRestrictions(element.Restrictions)
 		if len(components) > 0 || len(timed) == 0 {
 			if components == nil {
-				components = []ocpi.PriceComponent{}
+				components = []v221.PriceComponent{}
 			}
-			out.Elements = append(out.Elements, ocpi.TariffElement{PriceComponents: components, Restrictions: restrictions})
+			out.Elements = append(out.Elements, v221.TariffElement{PriceComponents: components, Restrictions: restrictions})
 		}
 		if len(timed) > 0 {
 			// its own copy of the restrictions, with the grace period
 			graced := ocpiRestrictions(element.Restrictions)
 			if graced == nil {
-				graced = &ocpi.TariffRestrictions{}
+				graced = &v221.TariffRestrictions{}
 			}
 			if graced.MinDuration == nil || *graced.MinDuration < timeGrace {
 				graced.MinDuration = &timeGrace
 			}
-			out.Elements = append(out.Elements, ocpi.TariffElement{PriceComponents: timed, Restrictions: graced})
+			out.Elements = append(out.Elements, v221.TariffElement{PriceComponents: timed, Restrictions: graced})
 		}
 	}
 
-	texts := make([]ocpi.DisplayText, len(v.AltText))
-	for i, text := range v.AltText {
-		texts[i] = ocpi.DisplayText{Language: text.Language, Text: text.Text}
+	for _, text := range v.AltText {
+		out.TariffAltText = append(out.TariffAltText, v221.DisplayText{Language: text.Language, Text: text.Text})
 	}
+	var notes []string
 	if parkingGrace != nil && *parkingGrace > 0 {
-		texts = withParkingGrace(texts, *parkingGrace)
+		notes = append(notes, parkingGraceText(*parkingGrace))
 	}
-	if len(texts) > 0 {
-		out.TariffAltText = &texts
+	if parkingGrace != nil && v.IdleDetection != nil {
+		notes = append(notes, idleDetectionNote)
+	}
+	if len(notes) > 0 {
+		out.TariffAltText = withNote(out.TariffAltText, strings.Join(notes, " "))
 	}
 	return out, nil
 }
@@ -158,27 +174,23 @@ func OcpiIds(tariffs store.TariffStore) func(ctx context.Context, tariffRefs []s
 	}
 }
 
-// withParkingGrace returns the alternative texts of a tariff with the sentence about the
-// grace period of its parking time: at the end of its English text, or as an English text
-// when it has none.
-func withParkingGrace(texts []ocpi.DisplayText, graceS int32) []ocpi.DisplayText {
-	sentence := parkingGraceText(graceS)
+// withNote returns the alternative texts of a tariff with the note: at the end of its
+// English text, or as an English text of its own when it has none or has no room for it.
+func withNote(texts []v221.DisplayText, note string) []v221.DisplayText {
 	for i := range texts {
-		if texts[i].Language == parkingGraceLanguage {
-			if texts[i].Text != "" {
-				sentence = texts[i].Text + " " + sentence
-			}
-			texts[i].Text = sentence
+		joined := strings.TrimSpace(texts[i].Text + " " + note)
+		if texts[i].Language == noteLanguage && utf8.RuneCountInString(joined) <= maxAltTextLength {
+			texts[i].Text = joined
 			return texts
 		}
 	}
-	return append(texts, ocpi.DisplayText{Language: parkingGraceLanguage, Text: sentence})
+	return append(texts, v221.DisplayText{Language: noteLanguage, Text: note})
 }
 
 // parkingGraceText says how long a session may stay after it stopped charging before the
 // parking time is charged: in minutes, or in seconds when it is no whole number of
 // minutes.
-func parkingGraceText(graceS int32) string {
+func parkingGraceText(graceS int) string {
 	switch {
 	case graceS == 60:
 		return "The first minute of idle time after charging is free."
@@ -191,68 +203,56 @@ func parkingGraceText(graceS int32) string {
 	}
 }
 
-func ocpiRestrictions(r *store.TariffRestrictions) *ocpi.TariffRestrictions {
+func ocpiRestrictions(r *store.TariffRestrictions) *v221.TariffRestrictions {
 	if r == nil {
 		return nil
 	}
-	out := &ocpi.TariffRestrictions{
+	out := &v221.TariffRestrictions{
 		StartTime:   r.StartTime,
 		EndTime:     r.EndTime,
 		StartDate:   r.StartDate,
 		EndDate:     r.EndDate,
-		MinKwh:      ocpiNumber(r.MinKwh),
-		MaxKwh:      ocpiNumber(r.MaxKwh),
-		MinCurrent:  ocpiNumber(r.MinCurrent),
-		MaxCurrent:  ocpiNumber(r.MaxCurrent),
-		MinPower:    ocpiNumber(r.MinPower),
-		MaxPower:    ocpiNumber(r.MaxPower),
-		MinDuration: copyOf(r.MinDuration),
-		MaxDuration: copyOf(r.MaxDuration),
+		MinKwh:      r.MinKwh,
+		MaxKwh:      r.MaxKwh,
+		MinCurrent:  r.MinCurrent,
+		MaxCurrent:  r.MaxCurrent,
+		MinPower:    r.MinPower,
+		MaxPower:    r.MaxPower,
+		MinDuration: ocpiSeconds(r.MinDuration),
+		MaxDuration: ocpiSeconds(r.MaxDuration),
 	}
-	if len(r.DayOfWeek) > 0 {
-		days := make([]ocpi.TariffRestrictionsDayOfWeek, len(r.DayOfWeek))
-		for i, day := range r.DayOfWeek {
-			days[i] = ocpi.TariffRestrictionsDayOfWeek(day)
-		}
-		out.DayOfWeek = &days
+	for _, day := range r.DayOfWeek {
+		out.DayOfWeek = append(out.DayOfWeek, v221.DayOfWeek(day))
 	}
 	if r.Reservation != nil {
-		reservation := ocpi.TariffRestrictionsReservation(*r.Reservation)
+		reservation := v221.ReservationRestrictionType(*r.Reservation)
 		out.Reservation = &reservation
 	}
 	return out
 }
 
-func ocpiPrice(price *money.Price) *ocpi.Price {
+func ocpiPrice(price *money.Price) *v221.Price {
 	if price == nil {
 		return nil
 	}
-	return &ocpi.Price{ExclVat: ocpiAmount(price.ExclVat), InclVat: ocpiAmount(price.InclVat)}
+	inclVat := ocpiAmount(price.InclVat)
+	return &v221.Price{ExclVat: ocpiAmount(price.ExclVat), InclVat: &inclVat}
 }
 
-// ocpiAmount returns an amount as the number of the generated OCPI types.
-func ocpiAmount(amount money.Amount) float32 {
-	value, _ := amount.Rat().Float32()
-	return value
+// ocpiAmount returns an amount as the OCPI number that is written with the same decimals.
+func ocpiAmount(amount money.Amount) float64 {
+	return float64(amount) / 10000
 }
 
-func ocpiNumber(value *float64) *float32 {
+func ocpiSeconds(value *int32) *int {
 	if value == nil {
 		return nil
 	}
-	number := float32(*value)
-	return &number
+	seconds := int(*value)
+	return &seconds
 }
 
-func copyOf[T any](value *T) *T {
-	if value == nil {
-		return nil
-	}
-	c := *value
-	return &c
-}
-
-// ocpiDateTime formats a time as an OCPI DateTime: UTC, to the second.
-func ocpiDateTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
+// ocpiDateTime returns a time as an OCPI DateTime: UTC, to the second.
+func ocpiDateTime(t time.Time) v221.DateTime {
+	return v221.DateTime{Time: t.UTC().Truncate(time.Second)}
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
+	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -88,12 +90,17 @@ type StartTransactionHandler struct {
 	// TokenGroups finds the token group that the idTag belongs to, which is recorded with
 	// the transaction, whether rules apply or not. Nil: no group is recorded.
 	TokenGroups sessionrules.TokenGroupFinder
+	// Roaming authorizes the idTags of the eMSPs, which are in no token group of the org.
+	// Nil: there are none.
+	Roaming services.RoamingAuthorizer
 }
 
 func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
 	req := request.(*types.StartTransactionJson)
 
-	slog.Info("starting transaction", slog.Any("request", req))
+	logged := *req
+	logged.IdTag = privacy.MaskTokenValue(req.IdTag)
+	slog.Info("starting transaction", slog.Any("request", &logged))
 
 	allowed, err := chargingAllowed(ctx, t.RegistryStore, chargeStationId)
 	if err != nil {
@@ -113,6 +120,7 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 		return nil, err
 	}
 	connectorId := req.ConnectorId
+	authorizeRoaming(ctx, t.Roaming, chargeStationId, req.IdTag, &auth, sessionrules.StageStartTransaction, &connectorId, "")
 	checkSessionRules(ctx, t.SessionRules, t.Clock, chargeStationId, &auth, sessionrules.StageStartTransaction, &connectorId)
 
 	startedAt, err := time.Parse(time.RFC3339, req.Timestamp)
@@ -147,6 +155,8 @@ func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId
 		}
 		if auth.Token != nil {
 			details.IdTokenGroup = auth.Token.GroupId
+		} else {
+			details.IdTokenGroup = auth.ParentIdTag
 		}
 		err = t.TransactionStore.UpdateTransactionDetails(ctx, chargeStationId, transactionUuid, details)
 		if errors.Is(err, store.ErrNotImplemented) {
@@ -241,7 +251,8 @@ func (t StartTransactionHandler) recordTokenGroup(ctx context.Context, chargeSta
 	if orgId == "" {
 		orgId = stationOrgId
 	}
-	if _, err := sessionrules.RecordTokenGroup(ctx, t.TokenGroups, t.TransactionStore, orgId, chargeStationId, transactionUuid, idTag); err != nil {
+	groups := sessionrules.LocalTokenGroups(t.TokenGroups, t.Roaming, chargeStationId, transactionUuid)
+	if _, err := sessionrules.RecordTokenGroup(ctx, groups, t.TransactionStore, orgId, chargeStationId, transactionUuid, idTag); err != nil {
 		slog.Error("failed to record the token group of a transaction, its energy counts for no group",
 			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transactionUuid), "err", err)
 		trace.SpanFromContext(ctx).RecordError(err)
@@ -371,7 +382,7 @@ func (t StartTransactionHandler) consumeReservation(ctx context.Context, chargeS
 		slog.String("chargeStationId", chargeStationId),
 		slog.Int("reservationId", reservationId),
 		slog.Int("connectorId", req.ConnectorId),
-		slog.String("idTag", req.IdTag),
+		slog.String("idTag", privacy.MaskTokenValue(req.IdTag)),
 	}
 
 	reservation, err := t.ReservationStore.GetReservation(ctx, reservationId)

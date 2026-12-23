@@ -39,6 +39,7 @@ type AssetEvse struct {
 	Version           int64              `db:"version" json:"version"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
 type AssetLocation struct {
@@ -65,6 +66,7 @@ type AssetLocation struct {
 	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	DefaultTariffRef   pgtype.UUID        `db:"default_tariff_ref" json:"default_tariff_ref"`
+	DeletedAt          pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
 type Cdr struct {
@@ -595,6 +597,113 @@ type MeterValue struct {
 	OrgID           pgtype.UUID      `db:"org_id" json:"org_id"`
 }
 
+type OcpiAuthorization struct {
+	ID                     pgtype.UUID        `db:"id" json:"id"`
+	OrgID                  pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef               string             `db:"party_ref" json:"party_ref"`
+	ConnectionID           pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	AuthMethod             string             `db:"auth_method" json:"auth_method"`
+	AuthorizationReference pgtype.Text        `db:"authorization_reference" json:"authorization_reference"`
+	Token                  []byte             `db:"token" json:"token"`
+	TokenUid               string             `db:"token_uid" json:"token_uid"`
+	EmspCountryCode        string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID            string             `db:"emsp_party_id" json:"emsp_party_id"`
+	StationKey             string             `db:"station_key" json:"station_key"`
+	LocationID             string             `db:"location_id" json:"location_id"`
+	EvseUid                pgtype.Text        `db:"evse_uid" json:"evse_uid"`
+	ConnectorID            pgtype.Text        `db:"connector_id" json:"connector_id"`
+	ExpiresAt              pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	ConsumedBySession      pgtype.UUID        `db:"consumed_by_session" json:"consumed_by_session"`
+	CreatedAt              pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type OcpiCdr struct {
+	ID              string             `db:"id" json:"id"`
+	OrgID           pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef        string             `db:"party_ref" json:"party_ref"`
+	ConnectionID    pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID     string             `db:"emsp_party_id" json:"emsp_party_id"`
+	SessionID       pgtype.UUID        `db:"session_id" json:"session_id"`
+	Credit          bool               `db:"credit" json:"credit"`
+	Data            []byte             `db:"data" json:"data"`
+	LastUpdated     pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+	DeliveredAt     pgtype.Timestamptz `db:"delivered_at" json:"delivered_at"`
+	PeerLocationUrl pgtype.Text        `db:"peer_location_url" json:"peer_location_url"`
+	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type OcpiCommand struct {
+	ID                pgtype.UUID        `db:"id" json:"id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef          string             `db:"party_ref" json:"party_ref"`
+	ConnectionID      pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode   string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID       string             `db:"emsp_party_id" json:"emsp_party_id"`
+	Command           string             `db:"command" json:"command"`
+	ResponseUrl       string             `db:"response_url" json:"response_url"`
+	StationKey        string             `db:"station_key" json:"station_key"`
+	OcppReservationID pgtype.Int4        `db:"ocpp_reservation_id" json:"ocpp_reservation_id"`
+	DeadlineAt        pgtype.Timestamptz `db:"deadline_at" json:"deadline_at"`
+	Result            pgtype.Text        `db:"result" json:"result"`
+	ResultMessage     pgtype.Text        `db:"result_message" json:"result_message"`
+	DeliveredAt       pgtype.Timestamptz `db:"delivered_at" json:"delivered_at"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type OcpiConnection struct {
+	ID                       pgtype.UUID        `db:"id" json:"id"`
+	OrgID                    pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef                 string             `db:"party_ref" json:"party_ref"`
+	Name                     string             `db:"name" json:"name"`
+	Kind                     string             `db:"kind" json:"kind"`
+	Purpose                  string             `db:"purpose" json:"purpose"`
+	Status                   string             `db:"status" json:"status"`
+	InitiatedBy              string             `db:"initiated_by" json:"initiated_by"`
+	Version                  pgtype.Text        `db:"version" json:"version"`
+	PeerVersionsUrl          pgtype.Text        `db:"peer_versions_url" json:"peer_versions_url"`
+	PeerVersionUrl           pgtype.Text        `db:"peer_version_url" json:"peer_version_url"`
+	PeerRoles                []byte             `db:"peer_roles" json:"peer_roles"`
+	PeerEndpoints            []byte             `db:"peer_endpoints" json:"peer_endpoints"`
+	InboundTokenHash         []byte             `db:"inbound_token_hash" json:"inbound_token_hash"`
+	OutboundTokenKeyID       pgtype.Text        `db:"outbound_token_key_id" json:"outbound_token_key_id"`
+	OutboundTokenCiphertext  []byte             `db:"outbound_token_ciphertext" json:"outbound_token_ciphertext"`
+	DisabledModules          []string           `db:"disabled_modules" json:"disabled_modules"`
+	LastError                pgtype.Text        `db:"last_error" json:"last_error"`
+	RegisteredAt             pgtype.Timestamptz `db:"registered_at" json:"registered_at"`
+	CreatedAt                pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	PreviousInboundTokenHash []byte             `db:"previous_inbound_token_hash" json:"previous_inbound_token_hash"`
+}
+
+type OcpiConnectionModule struct {
+	ConnectionID        pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	Module              string             `db:"module" json:"module"`
+	Direction           string             `db:"direction" json:"direction"`
+	LastSuccessAt       pgtype.Timestamptz `db:"last_success_at" json:"last_success_at"`
+	LastFailureAt       pgtype.Timestamptz `db:"last_failure_at" json:"last_failure_at"`
+	LastError           pgtype.Text        `db:"last_error" json:"last_error"`
+	ConsecutiveFailures int32              `db:"consecutive_failures" json:"consecutive_failures"`
+}
+
+type OcpiHubParty struct {
+	ConnectionID pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	CountryCode  string             `db:"country_code" json:"country_code"`
+	PartyID      string             `db:"party_id" json:"party_id"`
+	Role         string             `db:"role" json:"role"`
+	Status       string             `db:"status" json:"status"`
+	LastUpdated  pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+}
+
+type OcpiLocationIndex struct {
+	LocationID  string             `db:"location_id" json:"location_id"`
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef    string             `db:"party_ref" json:"party_ref"`
+	Publish     bool               `db:"publish" json:"publish"`
+	LastUpdated pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+}
+
 type OcpiParty struct {
 	ID          int64            `db:"id" json:"id"`
 	Role        string           `db:"role" json:"role"`
@@ -607,12 +716,99 @@ type OcpiParty struct {
 	OrgID       pgtype.UUID      `db:"org_id" json:"org_id"`
 }
 
+type OcpiPushQueue struct {
+	ID            int64              `db:"id" json:"id"`
+	ConnectionID  pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	Module        string             `db:"module" json:"module"`
+	ObjectKey     string             `db:"object_key" json:"object_key"`
+	Operation     string             `db:"operation" json:"operation"`
+	Payload       []byte             `db:"payload" json:"payload"`
+	ToCountryCode pgtype.Text        `db:"to_country_code" json:"to_country_code"`
+	ToPartyID     pgtype.Text        `db:"to_party_id" json:"to_party_id"`
+	Status        string             `db:"status" json:"status"`
+	Attempts      int32              `db:"attempts" json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `db:"next_attempt_at" json:"next_attempt_at"`
+	ClaimedUntil  pgtype.Timestamptz `db:"claimed_until" json:"claimed_until"`
+	LastError     pgtype.Text        `db:"last_error" json:"last_error"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type OcpiRegistration struct {
 	Token     string           `db:"token" json:"token"`
 	Status    string           `db:"status" json:"status"`
 	CreatedAt pgtype.Timestamp `db:"created_at" json:"created_at"`
 	UpdatedAt pgtype.Timestamp `db:"updated_at" json:"updated_at"`
 	OrgID     pgtype.UUID      `db:"org_id" json:"org_id"`
+}
+
+type OcpiReservation struct {
+	OcppReservationID int32              `db:"ocpp_reservation_id" json:"ocpp_reservation_id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef          string             `db:"party_ref" json:"party_ref"`
+	ConnectionID      pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode   string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID       string             `db:"emsp_party_id" json:"emsp_party_id"`
+	ReservationID     string             `db:"reservation_id" json:"reservation_id"`
+	StationKey        string             `db:"station_key" json:"station_key"`
+	EvseUid           pgtype.Text        `db:"evse_uid" json:"evse_uid"`
+	ExpiryDate        pgtype.Timestamptz `db:"expiry_date" json:"expiry_date"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type OcpiSession struct {
+	ID              pgtype.UUID        `db:"id" json:"id"`
+	OrgID           pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef        string             `db:"party_ref" json:"party_ref"`
+	ConnectionID    pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID     string             `db:"emsp_party_id" json:"emsp_party_id"`
+	StationKey      string             `db:"station_key" json:"station_key"`
+	TransactionID   string             `db:"transaction_id" json:"transaction_id"`
+	AuthorizationID pgtype.UUID        `db:"authorization_id" json:"authorization_id"`
+	Status          string             `db:"status" json:"status"`
+	Data            []byte             `db:"data" json:"data"`
+	LastUpdated     pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+	LastPushedAt    pgtype.Timestamptz `db:"last_pushed_at" json:"last_pushed_at"`
+	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+type OcpiTenantParty struct {
+	ID          string             `db:"id" json:"id"`
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	Role        string             `db:"role" json:"role"`
+	CountryCode string             `db:"country_code" json:"country_code"`
+	PartyID     string             `db:"party_id" json:"party_id"`
+	Internal    bool               `db:"internal" json:"internal"`
+	Name        string             `db:"name" json:"name"`
+	Website     pgtype.Text        `db:"website" json:"website"`
+	LogoUrl     pgtype.Text        `db:"logo_url" json:"logo_url"`
+	Status      string             `db:"status" json:"status"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+type OcpiToken struct {
+	OrgID              pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef           string             `db:"party_ref" json:"party_ref"`
+	ConnectionID       pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	CountryCode        string             `db:"country_code" json:"country_code"`
+	PartyID            string             `db:"party_id" json:"party_id"`
+	Uid                string             `db:"uid" json:"uid"`
+	Type               string             `db:"type" json:"type"`
+	ContractID         string             `db:"contract_id" json:"contract_id"`
+	VisualNumber       pgtype.Text        `db:"visual_number" json:"visual_number"`
+	Issuer             string             `db:"issuer" json:"issuer"`
+	GroupID            pgtype.Text        `db:"group_id" json:"group_id"`
+	Valid              bool               `db:"valid" json:"valid"`
+	Whitelist          string             `db:"whitelist" json:"whitelist"`
+	Language           pgtype.Text        `db:"language" json:"language"`
+	DefaultProfileType pgtype.Text        `db:"default_profile_type" json:"default_profile_type"`
+	EnergyContract     []byte             `db:"energy_contract" json:"energy_contract"`
+	LastUpdated        pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
 type OcppMessageLog struct {

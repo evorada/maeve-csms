@@ -56,7 +56,7 @@ func TestOcppTokenAuthServiceAcceptsNoAuthorization(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "NoAuthorization",
-		"token_auth.id":     "",
+		"token_auth.id":     "****",
 		"token_auth.status": "Accepted",
 	})
 }
@@ -92,7 +92,7 @@ func TestOcppTokenAuthServiceAcceptsCentral(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "Central",
-		"token_auth.id":     "SomeToken",
+		"token_auth.id":     "*****oken",
 		"token_auth.status": "Accepted",
 	})
 }
@@ -128,7 +128,7 @@ func TestOcppTokenAuthServiceRejectsLocalAuth(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "Local",
-		"token_auth.id":     "some-local-id",
+		"token_auth.id":     "*********l-id",
 		"token_auth.status": "Invalid",
 	})
 }
@@ -164,7 +164,7 @@ func TestOcppTokenAuthServiceReturnsUnknownIfNoTokenRegistered(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "ISO14443",
-		"token_auth.id":     "DEADBEEF",
+		"token_auth.id":     "****BEEF",
 		"token_auth.status": "Unknown",
 	})
 }
@@ -214,7 +214,7 @@ func TestOcppTokenAuthServiceReturnsInvalidIfTokenIsInvalid(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "ISO14443",
-		"token_auth.id":     "DEADBEEF",
+		"token_auth.id":     "****BEEF",
 		"token_auth.status": "Invalid",
 	})
 }
@@ -264,7 +264,7 @@ func TestOcppTokenAuthServiceReturnsAcceptedIfTokenIsValid(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "ISO14443",
-		"token_auth.id":     "DEADBEEF",
+		"token_auth.id":     "****BEEF",
 		"token_auth.status": "Accepted",
 	})
 }
@@ -318,9 +318,9 @@ func TestOcppTokenAuthServiceIncludesGroupIdIfConfigured(t *testing.T) {
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":     "ISO14443",
-		"token_auth.id":       "DEADBEEF",
+		"token_auth.id":       "****BEEF",
 		"token_auth.status":   "Accepted",
-		"token_auth.group_id": "SOMEGROUP",
+		"token_auth.group_id": "*****ROUP",
 	})
 }
 
@@ -370,7 +370,7 @@ func TestOcppTokenAuthServiceSetsExpiryTimeToNowIfCacheModeIsNever(t *testing.T)
 
 	testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 		"token_auth.type":   "ISO14443",
-		"token_auth.id":     "DEADBEEF",
+		"token_auth.id":     "****BEEF",
 		"token_auth.status": "Accepted",
 	})
 }
@@ -478,7 +478,7 @@ func TestOcppTokenAuthServiceHonoursTheExpiryTimeOfTheToken(t *testing.T) {
 
 			testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 				"token_auth.type":   "ISO14443",
-				"token_auth.id":     "DEADBEEF",
+				"token_auth.id":     "****BEEF",
 				"token_auth.status": string(tt.want.Status),
 			})
 		})

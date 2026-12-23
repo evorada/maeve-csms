@@ -226,7 +226,7 @@ func historyApi(t *testing.T, orgId string) http.Handler {
 	}
 	srv, err := api.NewServer(testStore, clock.RealClock{}, nil, events.NopEmitter{}, api.WithScoper(scoper))
 	require.NoError(t, err)
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	permissions, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)
