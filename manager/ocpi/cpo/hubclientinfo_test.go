@@ -99,16 +99,16 @@ func TestAPartyOfAHubThatIsRefusedChangesNothing(t *testing.T) {
 		body       *strings.Reader
 		http, code int
 	}{
-		"a direct connection":     {tokenA, "NL/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusBadRequest, v221.StatusClientError},
-		"an internal connection":  {tokenB, "NL/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusBadRequest, v221.StatusClientError},
-		"another party":           {tokenHub, "NL/OTH", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"another country":         {tokenHub, "BE/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"an unknown role":         {tokenHub, "NL/EMS", clientInfo("NLEMS", "DRIVER", "CONNECTED", at), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"an unknown status":       {tokenHub, "NL/EMS", clientInfo("NLEMS", "EMSP", "ONLINE", at), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"codes that are too long": {tokenHub, "NL/EMSP", clientInfo("NLEMSP", "EMSP", "CONNECTED", at), http.StatusBadRequest, v221.StatusInvalidParameters},
+		"a direct connection":     {tokenA, "NL/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusOK, v221.StatusClientError},
+		"an internal connection":  {tokenB, "NL/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusOK, v221.StatusClientError},
+		"another party":           {tokenHub, "NL/OTH", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusOK, v221.StatusInvalidParameters},
+		"another country":         {tokenHub, "BE/EMS", clientInfo("NLEMS", "EMSP", "CONNECTED", at), http.StatusOK, v221.StatusInvalidParameters},
+		"an unknown role":         {tokenHub, "NL/EMS", clientInfo("NLEMS", "DRIVER", "CONNECTED", at), http.StatusOK, v221.StatusInvalidParameters},
+		"an unknown status":       {tokenHub, "NL/EMS", clientInfo("NLEMS", "EMSP", "ONLINE", at), http.StatusOK, v221.StatusInvalidParameters},
+		"codes that are too long": {tokenHub, "NL/EMSP", clientInfo("NLEMSP", "EMSP", "CONNECTED", at), http.StatusOK, v221.StatusInvalidParameters},
 		"no JSON":                 {tokenHub, "NL/EMS", strings.NewReader(`{"country_code":`), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"null":                    {tokenHub, "NL/EMS", strings.NewReader(`null`), http.StatusBadRequest, v221.StatusInvalidParameters},
-		"a list":                  {tokenHub, "NL/EMS", strings.NewReader(`[1]`), http.StatusBadRequest, v221.StatusInvalidParameters},
+		"null":                    {tokenHub, "NL/EMS", strings.NewReader(`null`), http.StatusOK, v221.StatusInvalidParameters},
+		"a list":                  {tokenHub, "NL/EMS", strings.NewReader(`[1]`), http.StatusOK, v221.StatusInvalidParameters},
 		"no body":                 {tokenHub, "NL/EMS", strings.NewReader(``), http.StatusBadRequest, v221.StatusInvalidParameters},
 	} {
 		t.Run(name, func(t *testing.T) {

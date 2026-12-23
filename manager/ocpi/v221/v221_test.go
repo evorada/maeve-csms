@@ -51,7 +51,7 @@ func TestDateTimeIsReadWithAndWithoutFractionsAndZone(t *testing.T) {
 func TestHTTPStatusOfTheStatusCodes(t *testing.T) {
 	for code, status := range map[int]int{
 		1000: 200,
-		2000: 400, 2001: 400, 2002: 400, 2003: 404, 2004: 404,
+		2000: 200, 2001: 200, 2002: 200, 2003: 200, 2004: 200,
 		3000: 500, 3001: 200, 3002: 200, 3003: 200,
 		4000: 502, 4001: 502, 4002: 502, 4003: 502,
 	} {
@@ -62,7 +62,7 @@ func TestHTTPStatusOfTheStatusCodes(t *testing.T) {
 func TestWriteErrorAnswersTheEnvelope(t *testing.T) {
 	rec := httptest.NewRecorder()
 	v221.WriteError(rec, time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), v221.StatusUnknownLocation, "unknown location")
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.JSONEq(t, `{"status_code":2003,"status_message":"unknown location","timestamp":"2026-12-01T09:00:00Z"}`, rec.Body.String())
 

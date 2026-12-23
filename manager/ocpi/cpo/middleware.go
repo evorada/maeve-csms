@@ -5,6 +5,7 @@ package cpo
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -58,23 +59,37 @@ func requestID(value string) string {
 	return value
 }
 
-// statusRecorder remembers the OCPI status code of the answer for the metrics.
+// statusRecorder remembers the OCPI status code of the answer for the metrics and the log.
 type statusRecorder struct {
 	http.ResponseWriter
 	ocpiStatus string
+	refused    bool
 }
 
-func (s *statusRecorder) SetOcpiStatusCode(code int) { s.ocpiStatus = strconv.Itoa(code) }
+func (s *statusRecorder) SetOcpiStatusCode(code int) {
+	s.ocpiStatus, s.refused = strconv.Itoa(code), code >= v221.StatusClientError
+}
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // countRequests counts the requests in maeve_ocpi_requests_total. The labels come from a
-// fixed set, so that a peer cannot make up new series.
+// fixed set, so that a peer cannot make up new series. A refusal is logged too: most go
+// with HTTP 200, so the log of the requests does not show them.
 func (s *Server) countRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := &statusRecorder{ResponseWriter: w, ocpiStatus: "none"}
 		next.ServeHTTP(recorder, r)
 		requestsTotal.WithLabelValues(moduleLabel(r.URL.Path), methodLabel(r.Method), recorder.ocpiStatus).Inc()
+		if recorder.refused {
+			state := stateFrom(r.Context())
+			// without the path, which can have the uid of a card
+			attrs := []any{"module", moduleLabel(r.URL.Path), "method", methodLabel(r.Method), "ocpi_status", recorder.ocpiStatus,
+				"request_id", state.requestID, "correlation_id", state.correlationID}
+			if state.connection != nil {
+				attrs = append(attrs, "connection_id", state.connection.Id)
+			}
+			slog.Info("ocpi: a request was refused", attrs...)
+		}
 	})
 }
 
@@ -121,8 +136,8 @@ func (s *Server) bodyLimit(next http.Handler) http.Handler {
 }
 
 // decodeJSON decodes the body of the request into v. When it cannot, it answers 413 with
-// the status code 2000 (body too large) or 400 with 2001 (not JSON of the expected shape)
-// and returns false.
+// the status code 2000 (body too large), 400 with 2001 (not JSON) or 200 with 2001 (JSON of
+// another shape: OCPI wants no HTTP error for it) and returns false.
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	err := json.NewDecoder(r.Body).Decode(v)
 	if err == nil {
@@ -133,7 +148,12 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool 
 		v221.WriteHTTPError(w, s.now(), http.StatusRequestEntityTooLarge, v221.StatusClientError, "request body too large")
 		return false
 	}
-	v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "request body is not valid JSON of the expected shape")
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		v221.WriteHTTPError(w, s.now(), http.StatusBadRequest, v221.StatusInvalidParameters, "request body is not valid JSON")
+		return false
+	}
+	v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "request body is not JSON of the expected shape")
 	return false
 }
 

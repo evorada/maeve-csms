@@ -34,7 +34,7 @@ func (s *Server) postCommand(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &invalid):
 		v221.WriteError(w, s.now(), v221.StatusInvalidParameters, invalid.Message)
 	case errors.Is(err, commands.ErrUnknownLocation):
-		v221.WriteHTTPError(w, s.now(), http.StatusNotFound, v221.StatusUnknownLocation, "Unknown location, EVSE or connector")
+		v221.WriteError(w, s.now(), v221.StatusUnknownLocation, "Unknown location, EVSE or connector")
 	case err != nil:
 		s.internalError(w, r, "handle a command", err)
 	default:

@@ -141,7 +141,7 @@ func TestPostCredentials(t *testing.T) {
 		{"no credentials endpoint", func(f *ocpitest.FakeEMSP) {
 			f.Endpoints = []v221.Endpoint{{Identifier: v221.ModuleTokens, Role: v221.InterfaceRoleSender, Url: f.ModuleURL(v221.ModuleTokens)}}
 		}, http.StatusOK, v221.StatusNoMatchingEndpoints},
-		{"no role", func(f *ocpitest.FakeEMSP) { f.Roles = []v221.CredentialsRole{} }, http.StatusBadRequest, v221.StatusInvalidParameters},
+		{"no role", func(f *ocpitest.FakeEMSP) { f.Roles = []v221.CredentialsRole{} }, http.StatusOK, v221.StatusInvalidParameters},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)

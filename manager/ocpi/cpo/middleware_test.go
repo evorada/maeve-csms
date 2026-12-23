@@ -3,8 +3,10 @@
 package cpo
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/exp/slog"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
@@ -172,8 +175,8 @@ func TestAuthenticate(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, f.call(t, http.MethodGet, locationsURL, tokenPending, nil).Code)
 		assert.Equal(t, http.StatusOK, f.call(t, http.MethodGet, "http://"+testHost+"/DEACM/cpo/2.2.1", tokenPending, nil).Code)
 		// past the token check the credentials module answers by the state of the connection
-		assert.Equal(t, http.StatusBadRequest,
-			f.call(t, http.MethodPost, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, strings.NewReader("{}")).Code)
+		assertStatus(t, f.call(t, http.MethodPost, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, strings.NewReader("{}")),
+			http.StatusOK, v221.StatusInvalidParameters)
 		assert.Equal(t, http.StatusMethodNotAllowed,
 			f.call(t, http.MethodPut, "http://"+testHost+"/DEACM/cpo/2.2.1/credentials", tokenPending, strings.NewReader("{}")).Code)
 		assert.Equal(t, http.StatusMethodNotAllowed,
@@ -255,28 +258,28 @@ func TestRoutingHeaders(t *testing.T) {
 		assert.Equal(t, "NL", rec.Header().Get("OCPI-to-country-code"))
 	})
 
-	t.Run("OCPI-to of another party is 400 with 2001", func(t *testing.T) {
+	t.Run("OCPI-to of another party is 2001", func(t *testing.T) {
 		f := withStubModule(newFixture(t))
 		rec := f.call(t, http.MethodGet, locationsURL, tokenA, nil, "OCPI-to-country-code", "DE", "OCPI-to-party-id", "BCM")
-		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, http.StatusOK, rec.Code)
 		env := decodeEnvelope(t, rec)
 		assert.Equal(t, v221.StatusInvalidParameters, env.StatusCode)
 		assert.Equal(t, "OCPI-to does not match this endpoint", env.StatusMessage)
 	})
 
-	t.Run("OCPI-from that is not a party of the connection is 400 with 2001", func(t *testing.T) {
+	t.Run("OCPI-from that is not a party of the connection is 2001", func(t *testing.T) {
 		f := withStubModule(newFixture(t))
 		rec := f.call(t, http.MethodGet, locationsURL, tokenA, nil, "OCPI-from-country-code", "FR", "OCPI-from-party-id", "XYZ")
-		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, v221.StatusInvalidParameters, decodeEnvelope(t, rec).StatusCode)
 	})
 
-	t.Run("half of a header pair is 400 with 2001", func(t *testing.T) {
+	t.Run("half of a header pair is 2001", func(t *testing.T) {
 		f := withStubModule(newFixture(t))
 		rec := f.call(t, http.MethodGet, locationsURL, tokenA, nil, "OCPI-from-country-code", "NL")
-		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assertStatus(t, rec, http.StatusOK, v221.StatusInvalidParameters)
 		rec = f.call(t, http.MethodGet, locationsURL, tokenA, nil, "OCPI-to-party-id", "ACM")
-		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assertStatus(t, rec, http.StatusOK, v221.StatusInvalidParameters)
 	})
 
 	t.Run("a hub without a list routes for any party and for itself, but not without a sender", func(t *testing.T) {
@@ -287,7 +290,7 @@ func TestRoutingHeaders(t *testing.T) {
 		rec = f.call(t, http.MethodGet, locationsURL, tokenHub, nil, fromHub...)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, string(decodeEnvelope(t, rec).Data), `"peer":"DEHUB"`)
-		assertStatus(t, f.call(t, http.MethodGet, locationsURL, tokenHub, nil), http.StatusBadRequest, v221.StatusInvalidParameters)
+		assertStatus(t, f.call(t, http.MethodGet, locationsURL, tokenHub, nil), http.StatusOK, v221.StatusInvalidParameters)
 	})
 
 	t.Run("the version information carries no routing headers", func(t *testing.T) {
@@ -296,6 +299,22 @@ func TestRoutingHeaders(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, "not checked outside the functional modules")
 		assert.Empty(t, rec.Header().Get("OCPI-from-country-code"))
 	})
+}
+
+// A refusal goes with HTTP 200, so the log of the requests does not show it.
+func TestARefusalIsLogged(t *testing.T) {
+	f := withTokens(t)
+	logs := new(bytes.Buffer)
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenA, tokenBody(t, nil)), http.StatusOK, v221.StatusSuccess)
+	assert.NotContains(t, logs.String(), "refused")
+	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenA, strings.NewReader("[]"), "X-Request-ID", "req-1"), http.StatusOK, v221.StatusInvalidParameters)
+	assert.Contains(t, logs.String(), `msg="ocpi: a request was refused" module=tokens method=PUT ocpi_status=2001 request_id=req-1`)
+	assert.Contains(t, logs.String(), "connection_id=00000000-0000-4000-8000-000000000001")
+	assert.NotContains(t, logs.String(), path.Base(cardURL), "the uid of the card")
 }
 
 func TestBodyLimit(t *testing.T) {
@@ -307,6 +326,8 @@ func TestBodyLimit(t *testing.T) {
 	rec = f.call(t, http.MethodPost, locationsURL, tokenA, strings.NewReader(`{"id":`))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Equal(t, v221.StatusInvalidParameters, decodeEnvelope(t, rec).StatusCode)
+
+	assertStatus(t, f.call(t, http.MethodPost, locationsURL, tokenA, strings.NewReader(`[]`)), http.StatusOK, v221.StatusInvalidParameters, "JSON of another shape")
 
 	rec = f.call(t, http.MethodPost, locationsURL, tokenA, strings.NewReader(`{"id":"LOC1"}`))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

@@ -598,7 +598,7 @@ In `multi_party` mode:
   * A `START_SESSION` or `RESERVE_NOW` of a hub itself is one of the eMSP of its token, when that may send through
     the hub: the session, the CDR and the result go to this eMSP. A hub does not own the sessions and reservations
     of its eMSPs, so it cannot stop or cancel them.
-  * A location that the connection does not see is unknown (`404` with `2003`). The answer is `REJECTED`, with a
+  * A location that the connection does not see is unknown (`2003`). The answer is `REJECTED`, with a
     `message`, for a station that is offline, has not started yet or may not charge, for an EVSE that is planned or
     deleted, and without an `evse_uid` at a location with more than one EVSE (a reservation takes any EVSE when all
     are of one station).
@@ -629,7 +629,7 @@ In `multi_party` mode:
 * The hubclientinfo module (`/{party}/cpo/2.2.1/hubclientinfo/{country_code}/{party_id}`, `RECEIVER`) takes the
   parties that are connected to a hub: `PUT` stores one, for its role, and `GET` answers one (`404` with `2003` when
   it is not there; one with several roles as `EMSP` first). Only a connection of the kind `hub` has the module, any
-  other is answered `400` with `2000`. A party with an older `last_updated` than the stored one changes nothing;
+  other is answered `2000`. A party with an older `last_updated` than the stored one changes nothing;
   without `last_updated` it is the time of the request. The manager also pulls the whole list of a hub with a
   `SENDER` endpoint for it: after a registration, once a day (the job `ocpi-hub-client-info-pull`) and on a `:sync`
   with `{"module": "hubclientinfo"}`. An entry that is not valid is skipped, and a party that the list no longer
@@ -643,7 +643,7 @@ In `multi_party` mode:
   path or left out, and `OCPI-from-*` a party of the connection or left out (`2001` otherwise).
 * A request through a hub must have `OCPI-from-*`. The hub itself may send, and every party of its list in any
   role, unless it is `SUSPENDED` in all of them. A party that is `OFFLINE` in the list may send: its request shows
-  that it is online. Any other sender is refused (`400` with `2001`, "unknown sender party"), and the list of the
+  that it is online. Any other sender is refused (`2001`, "unknown sender party"), and the list of the
   hub is pulled in the background then, at most once in 5 minutes, so that a party that is new at the hub gets in
   soon. Until the whole list of the hub was pulled once, a party that is missing in it may send too, because single
   parties that the hub pushed say nothing of the others. That is always so for a hub that offers no list to pull. The
@@ -666,6 +666,11 @@ In `multi_party` mode:
   are not right (a key that does not have 32 bytes, an `active_key` that is not among them). The message names the
   key of the setting and never shows a key. The Firestore storage has no OCPI parties: `multi_party` does not start
   with it.
+* A request that is refused by its content is answered with HTTP 200 and the OCPI status code (`2000` to `2004`), as
+  OCPI 2.2.1 asks for: look at the `status_code` of the answer, not at the HTTP status. An HTTP error says that the
+  request did not get that far: `400` for a body that is not JSON, `401` for a token, `404` for an object, a module or
+  a URL that does not exist, `405`, `413`, and `500` for a failure of the manager. The log has a line "ocpi: a request
+  was refused" with the `ocpi_status`, the `connection_id` and the `request_id` for each answer that is not a success.
 * `maeve_ocpi_requests_total{module,method,status_code}` counts the requests of the peers by module, method and
   the OCPI status code of the answer (`none` for a plain `404`).
 * `maeve_ocpi_push_total{module,outcome}` counts the pushes by outcome (`delivered`, `retried`, `failed`,

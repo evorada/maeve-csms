@@ -268,16 +268,16 @@ func TestPeerRegistrationRefused(t *testing.T) {
 		}, http.StatusOK, v221.StatusNoMatchingEndpoints},
 		{"roles without EMSP are 2001", func(f *ocpitest.FakeEMSP) {
 			f.Roles = []v221.CredentialsRole{{Role: v221.RoleCPO, CountryCode: "NL", PartyId: "CPO", BusinessDetails: v221.BusinessDetails{Name: "A CPO"}}}
-		}, http.StatusBadRequest, v221.StatusInvalidParameters},
+		}, http.StatusOK, v221.StatusInvalidParameters},
 		{"a HUB role on a direct connection is 2001", func(f *ocpitest.FakeEMSP) {
 			f.Roles = []v221.CredentialsRole{
 				{Role: v221.RoleEMSP, CountryCode: "NL", PartyId: "EMS", BusinessDetails: v221.BusinessDetails{Name: "eMSP"}},
 				{Role: v221.RoleHUB, CountryCode: "DE", PartyId: "HUB", BusinessDetails: v221.BusinessDetails{Name: "Hub"}},
 			}
-		}, http.StatusBadRequest, v221.StatusInvalidParameters},
+		}, http.StatusOK, v221.StatusInvalidParameters},
 		{"a role without a business name is 2001", func(f *ocpitest.FakeEMSP) {
 			f.Roles = []v221.CredentialsRole{{Role: v221.RoleEMSP, CountryCode: "NL", PartyId: "EMS"}}
-		}, http.StatusBadRequest, v221.StatusInvalidParameters},
+		}, http.StatusOK, v221.StatusInvalidParameters},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)

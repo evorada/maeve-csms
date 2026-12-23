@@ -60,6 +60,15 @@ func assertStatus(t *testing.T, rec *httptest.ResponseRecorder, httpStatus, code
 	assert.Equal(t, code, decodeEnvelope(t, rec).StatusCode, msg...)
 }
 
+// refusedBody is the HTTP status of a body that is refused: only one that is not JSON is
+// an HTTP error.
+func refusedBody(body string) int {
+	if json.Valid([]byte(body)) {
+		return http.StatusOK
+	}
+	return http.StatusBadRequest
+}
+
 func storedToken(t *testing.T, f *fixture, partyRef string) *store.OcpiToken {
 	t.Helper()
 	token, err := f.store.GetOcpiToken(context.Background(), partyRef, "NL", "EMS", "04C1D2E3F4A580", "RFID")
@@ -123,10 +132,10 @@ func TestPutTokenRefusesWhatIsNotValid(t *testing.T) {
 		"a long supplier":        {cardURL, map[string]any{"energy_contract": map[string]any{"supplier_name": strings.Repeat("x", 65)}}},
 		"no issuer":              {cardURL, map[string]any{"issuer": nil}},
 	} {
-		assertStatus(t, f.call(t, http.MethodPut, c.url, tokenA, tokenBody(t, c.changes)), http.StatusBadRequest, v221.StatusInvalidParameters, name)
+		assertStatus(t, f.call(t, http.MethodPut, c.url, tokenA, tokenBody(t, c.changes)), http.StatusOK, v221.StatusInvalidParameters, name)
 	}
 	for _, body := range []string{"", "null", "[]", `"token"`, "{"} {
-		assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenA, strings.NewReader(body)), http.StatusBadRequest, v221.StatusInvalidParameters, body)
+		assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenA, strings.NewReader(body)), refusedBody(body), v221.StatusInvalidParameters, body)
 	}
 	assert.Nil(t, storedToken(t, f, "party-a"))
 }
@@ -150,12 +159,12 @@ func TestAPeerReachesOnlyItsOwnTokens(t *testing.T) {
 	from := []string{"OCPI-from-country-code", "BE", "OCPI-from-party-id", "OTH"}
 	assertStatus(t, f.call(t, http.MethodPut, otherURL, tokenHub, body(), from...), http.StatusOK, v221.StatusSuccess)
 	assertStatus(t, f.call(t, http.MethodGet, otherURL, tokenHub, nil, from...), http.StatusOK, v221.StatusSuccess)
-	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenHub, tokenBody(t, nil), from...), http.StatusBadRequest, v221.StatusInvalidParameters)
+	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenHub, tokenBody(t, nil), from...), http.StatusOK, v221.StatusInvalidParameters)
 
 	patch := func() *strings.Reader {
 		return strings.NewReader(`{"valid":false,"last_updated":"2026-12-02T00:00:00Z"}`)
 	}
-	assertStatus(t, f.call(t, http.MethodPut, otherURL, tokenA, body()), http.StatusBadRequest, v221.StatusInvalidParameters)
+	assertStatus(t, f.call(t, http.MethodPut, otherURL, tokenA, body()), http.StatusOK, v221.StatusInvalidParameters)
 	assertStatus(t, f.call(t, http.MethodGet, otherURL, tokenA, nil), http.StatusNotFound, v221.StatusUnknownToken)
 	assertStatus(t, f.call(t, http.MethodPatch, otherURL, tokenA, patch()), http.StatusNotFound, v221.StatusUnknownToken)
 	token, err := f.store.GetOcpiToken(context.Background(), "party-a", "BE", "OTH", "04C1D2E3F4A580", "RFID")
@@ -192,7 +201,7 @@ func TestPatchToken(t *testing.T) {
 		`{"valid":false,"contract_id":"","last_updated":"2026-12-02T00:00:00Z"}`,
 		`null`, `[]`, `7`, `{`, ``,
 	} {
-		assertStatus(t, patch(body), http.StatusBadRequest, v221.StatusInvalidParameters, body)
+		assertStatus(t, patch(body), refusedBody(body), v221.StatusInvalidParameters, body)
 	}
 	assert.Equal(t, before, storedToken(t, f, "party-a"), "nothing changed")
 

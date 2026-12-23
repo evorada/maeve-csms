@@ -35,7 +35,7 @@ func WriteError(w http.ResponseWriter, now time.Time, code int, msg string) {
 }
 
 // WriteHTTPError answers with an HTTP status that the status code alone does not give,
-// e.g. 401, 405 or 413.
+// e.g. 400, 401, 404, 405 or 413.
 func WriteHTTPError(w http.ResponseWriter, now time.Time, httpStatus, code int, msg string) {
 	write(w, httpStatus, Response{StatusCode: code, StatusMessage: msg, Timestamp: DateTime{now}})
 }

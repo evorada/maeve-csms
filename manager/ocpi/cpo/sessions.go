@@ -139,7 +139,10 @@ func (s *Server) putChargingPreferences(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var prefs v221.ChargingPreferences
-	if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil || prefs.ProfileType == "" {
+	if !s.decodeJSON(w, r, &prefs) {
+		return
+	}
+	if prefs.ProfileType == "" {
 		v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "the body is not charging preferences")
 		return
 	}

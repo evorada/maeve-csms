@@ -23,17 +23,18 @@ const (
 	StatusHubConnectionProblem = 4003 // connection problem of a hub
 )
 
-// HTTPStatus is the HTTP status that an answer with the OCPI status code has. The 3001
-// to 3003 codes describe the API of the other party, not a failure of ours that a retry
-// could fix: they go with 200.
+// HTTPStatus is the HTTP status that an answer with the OCPI status code has. A request
+// with valid JSON to an existing resource must not get an HTTP error (OCPI 2.2.1, status
+// codes): the 2xxx codes go with 200, and so do 3001 to 3003, which describe the API of
+// the other party. A failure of ours is 500, so that a peer that looks at the HTTP status
+// alone sends the request again. WriteHTTPError is for what fails before the OCPI layer: a
+// body that is not JSON, a URL of nothing that exists, a token that is not known.
 func HTTPStatus(code int) int {
 	switch {
 	case code >= 1000 && code < 2000:
 		return http.StatusOK
-	case code == StatusUnknownLocation || code == StatusUnknownToken:
-		return http.StatusNotFound
 	case code >= 2000 && code < 3000:
-		return http.StatusBadRequest
+		return http.StatusOK
 	case code == StatusUnableToUseClient || code == StatusUnsupportedVersion || code == StatusNoMatchingEndpoints:
 		return http.StatusOK
 	case code >= 4000 && code < 5000:

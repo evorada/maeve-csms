@@ -139,14 +139,14 @@ func TestCommandsThatAreRefused(t *testing.T) {
 		t.Helper()
 		assertStatus(t, f.call(t, http.MethodPost, commandsURL+command, token, body, headers...), httpStatus, code, msg)
 	}
-	post("SET_CHARGING_PROFILE", tokenA, commandBody(t, "start_session.json", nil), http.StatusBadRequest, v221.StatusInvalidParameters, "an unknown command")
+	post("SET_CHARGING_PROFILE", tokenA, commandBody(t, "start_session.json", nil), http.StatusOK, v221.StatusInvalidParameters, "an unknown command")
 	post("START_SESSION", tokenA, strings.NewReader("{"), http.StatusBadRequest, v221.StatusInvalidParameters, "no JSON")
-	post("START_SESSION", tokenA, strings.NewReader("[]"), http.StatusBadRequest, v221.StatusInvalidParameters, "no object")
+	post("START_SESSION", tokenA, strings.NewReader("[]"), http.StatusOK, v221.StatusInvalidParameters, "no object")
 	post("START_SESSION", tokenA, commandBody(t, "start_session.json", map[string]any{"response_url": "https://evil.example.com/42"}),
-		http.StatusBadRequest, v221.StatusInvalidParameters, "a response_url of somebody else")
+		http.StatusOK, v221.StatusInvalidParameters, "a response_url of somebody else")
 	post("START_SESSION", tokenA, commandBody(t, "start_session.json", map[string]any{"location_id": "LOC-2"}),
-		http.StatusNotFound, v221.StatusUnknownLocation, "an unknown location")
-	post("START_SESSION", tokenHub, commandBody(t, "start_session.json", nil), http.StatusBadRequest, v221.StatusInvalidParameters, "a hub without a URL", fromHub...)
+		http.StatusOK, v221.StatusUnknownLocation, "an unknown location")
+	post("START_SESSION", tokenHub, commandBody(t, "start_session.json", nil), http.StatusOK, v221.StatusInvalidParameters, "a hub without a URL", fromHub...)
 
 	conn, err := f.store.GetOcpiConnection(context.Background(), connA)
 	require.NoError(t, err)

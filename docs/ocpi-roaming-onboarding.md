@@ -159,9 +159,9 @@ are the `modules` of the connection, "the pushes" are `GET /api/v0/ocpi/connecti
 | # | Do | Expect | Where to see it |
 | --- | --- | --- | --- |
 | 3.1 | The peer calls `GET .../locations` with its party in `OCPI-from-*` and ours in `OCPI-to-*` | HTTP 200; the answer has the two pairs the other way round | The answer |
-| 3.2 | The same with another party in `OCPI-to-*` | HTTP 400, status `2001` | The answer |
-| 3.3 | Hub only: the same without `OCPI-from-*` | HTTP 400, status `2001` | The answer |
-| 3.4 | Hub only, after 2.1: the same with a party in `OCPI-from-*` that is not in the list | HTTP 400, status `2001`, "unknown sender party"; the list is pulled again | The log: "a party may not send through its hub" |
+| 3.2 | The same with another party in `OCPI-to-*` | HTTP 200, status `2001` | The answer |
+| 3.3 | Hub only: the same without `OCPI-from-*` | HTTP 200, status `2001` | The answer |
+| 3.4 | Hub only, after 2.1: the same with a party in `OCPI-from-*` that is not in the list | HTTP 200, status `2001`, "unknown sender party"; the list is pulled again | The log: "a party may not send through its hub" |
 | 3.5 | Look at one of our requests at the peer | Our party in `OCPI-from-*`; the receiver in `OCPI-to-*`; `X-Request-ID` and `X-Correlation-ID` | At the peer |
 
 ### 4. Tariffs
@@ -257,7 +257,8 @@ Look in this order:
    `ocpi.connection.closed` and `ocpi.module.sync_failed` (with `connection_id`, `module`, `object_key` and `error`).
 4. **The log.** The lines about a peer have `connection_id`, and those about a module `module`. The line of a request of
    a peer has `status`, `request_id` and `correlation_id`: the values of `X-Request-ID` and `X-Correlation-ID`, which the
-   peer finds in our answer. Give these to the peer when you ask it to look. Tokens are never logged.
+   peer finds in our answer. A request that we refuse has HTTP status 200 and a second line, "ocpi: a request was
+   refused", with its `ocpi_status`. Give the two ids to the peer when you ask it to look. Tokens are never logged.
 5. **The metrics** for the whole server: `maeve_ocpi_requests_total`, `maeve_ocpi_push_total`, `maeve_ocpi_push_due` and
    `maeve_ocpi_push_latency_seconds`.
 
@@ -267,7 +268,7 @@ Look in this order:
 | `401` for the peer | A wrong or old token, token A after the registration or after its time, or a suspended connection. The log says "token refused" with the `reason` |
 | `502` from `:register` | The egress proxy does not allow the host, the token is wrong, the peer has no 2.2.1, or it has not the role of the `kind` (`HUB` for a hub, else `EMSP`). See `last_error` |
 | `409` from `:sync` | The connection is not `connected`, the peer does not have the module, or the pushes are off |
-| `400` with "unknown sender party" | The hub did not send this party, or suspended it: see `hub-parties`, then `:sync` with `hubclientinfo` |
+| `2001` with "unknown sender party" | The hub did not send this party, or suspended it: see `hub-parties`, then `:sync` with `hubclientinfo` |
 | Nothing is pushed, and no push is listed | The peer has no `RECEIVER` endpoint for the module, the module is disabled, the location is not published, or `[events]` is off |
 | Pushes stay `pending` with "connection not active" | The connection is suspended |
 | Pushes stay `pending` with no `attempts` | `[ocpi.push] enabled` is `false` on every replica |

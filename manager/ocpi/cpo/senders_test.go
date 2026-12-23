@@ -69,7 +69,8 @@ func TestSendersThroughAHub(t *testing.T) {
 		t.Helper()
 		rec := f.call(t, http.MethodGet, tariffsURL, tokenHub, nil, headers...)
 		env := decodeEnvelope(t, rec)
-		if rec.Code == http.StatusOK {
+		assert.Equal(t, http.StatusOK, rec.Code, "a refusal is no HTTP error")
+		if env.StatusCode == v221.StatusSuccess {
 			assert.Equal(t, headers[1]+headers[3], rec.Header().Get("OCPI-to-country-code")+rec.Header().Get("OCPI-to-party-id"))
 		}
 		return env.StatusCode, env.StatusMessage
@@ -147,7 +148,7 @@ func TestTokensThatAHubBroadcasts(t *testing.T) {
 	assert.False(t, storedToken(t, f, "party-a").Valid)
 
 	// another eMSP behind the hub, for the same token
-	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenHub, tokenBody(t, nil), from("BEOTH")...), http.StatusBadRequest, v221.StatusInvalidParameters)
+	assertStatus(t, f.call(t, http.MethodPut, cardURL, tokenHub, tokenBody(t, nil), from("BEOTH")...), http.StatusOK, v221.StatusInvalidParameters)
 	assertStatus(t, f.call(t, http.MethodGet, cardURL, tokenHub, nil, from("BEOTH")...), http.StatusNotFound, v221.StatusUnknownToken)
 	assertStatus(t, f.call(t, http.MethodPatch, cardURL, tokenHub, patch(), from("BEOTH")...), http.StatusNotFound, v221.StatusUnknownToken)
 
@@ -155,7 +156,7 @@ func TestTokensThatAHubBroadcasts(t *testing.T) {
 	f.listParty(t, "FRSUS", "EMSP", "SUSPENDED")
 	for url, party := range map[string]string{tokensURL + "FR/NEW/04C1D2E3F4A580": "FRNEW", tokensURL + "FR/SUS/04C1D2E3F4A580": "FRSUS"} {
 		body := tokenBody(t, map[string]any{"country_code": party[:2], "party_id": party[2:]})
-		assertStatus(t, f.call(t, http.MethodPut, url, tokenHub, body, from("DEHUB")...), http.StatusBadRequest, v221.StatusInvalidParameters, party)
+		assertStatus(t, f.call(t, http.MethodPut, url, tokenHub, body, from("DEHUB")...), http.StatusOK, v221.StatusInvalidParameters, party)
 	}
 }
 
@@ -183,9 +184,9 @@ func TestAPartyThatIsNewAtTheHub(t *testing.T) {
 		`{"country_code":"NL","party_id":"NEW","role":"EMSP","status":"CONNECTED","last_updated":"2026-12-22T08:00:00Z"}`)}})
 
 	rec := f.call(t, http.MethodGet, tariffsURL, tokenHub, nil, from("NLNEW")...)
-	assertStatus(t, rec, http.StatusBadRequest, v221.StatusInvalidParameters)
+	assertStatus(t, rec, http.StatusOK, v221.StatusInvalidParameters)
 	require.Eventually(t, func() bool {
-		return f.call(t, http.MethodGet, tariffsURL, tokenHub, nil, from("NLNEW")...).Code == http.StatusOK
+		return decodeEnvelope(t, f.call(t, http.MethodGet, tariffsURL, tokenHub, nil, from("NLNEW")...)).StatusCode == v221.StatusSuccess
 	}, 5*time.Second, 5*time.Millisecond)
 	assert.Len(t, hub.RequestsTo(http.MethodGet, "/2.2.1/hubclientinfo"), 1)
 }
