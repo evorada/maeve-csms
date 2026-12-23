@@ -145,18 +145,29 @@ SELECT * FROM ocpi_connection_modules WHERE connection_id = $1 ORDER BY module, 
 
 -- Hub parties
 
--- name: UpsertOcpiHubParty :exec
+-- name: UpsertOcpiHubParty :execrows
 INSERT INTO ocpi_hub_parties (connection_id, country_code, party_id, role, status, last_updated)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (connection_id, country_code, party_id, role) DO UPDATE SET
     status = EXCLUDED.status,
-    last_updated = EXCLUDED.last_updated;
+    last_updated = EXCLUDED.last_updated
+WHERE ocpi_hub_parties.last_updated <= EXCLUDED.last_updated;
 
 -- name: GetOcpiHubParty :one
-SELECT * FROM ocpi_hub_parties WHERE connection_id = $1 AND country_code = $2 AND party_id = $3 AND role = $4;
+SELECT * FROM ocpi_hub_parties
+WHERE connection_id = sqlc.arg(connection_id) AND country_code = sqlc.arg(country_code) AND party_id = sqlc.arg(party_id)
+  AND (role = sqlc.arg(role) OR sqlc.arg(role) = '')
+ORDER BY (role = 'EMSP') DESC, role
+LIMIT 1;
 
 -- name: ListOcpiHubParties :many
-SELECT * FROM ocpi_hub_parties WHERE connection_id = $1 ORDER BY country_code, party_id, role;
+SELECT * FROM ocpi_hub_parties WHERE connection_id = sqlc.arg(connection_id)
+ORDER BY country_code, party_id, role
+OFFSET sqlc.arg(skip_rows)::int
+LIMIT sqlc.narg(max_rows)::int;
+
+-- name: CountOcpiHubParties :one
+SELECT count(*) FROM ocpi_hub_parties WHERE connection_id = $1;
 
 -- Push queue
 

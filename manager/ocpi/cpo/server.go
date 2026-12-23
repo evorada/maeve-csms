@@ -19,6 +19,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -60,8 +61,11 @@ type Deps struct {
 	Tx     store.Transactor
 	// Commands serves the commands module (RECEIVER); the module is not served without it.
 	Commands *commands.Service
-	Clock    clock.PassiveClock
-	Config   Config
+	// Hubs, with Connections, serves the hubclientinfo module (RECEIVER); the module is not
+	// served without it.
+	Hubs   *hubs.Parties
+	Clock  clock.PassiveClock
+	Config Config
 }
 
 // Server is the inbound server.
@@ -114,6 +118,9 @@ func NewServer(deps Deps) *Server {
 		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCommands, Role: v221.InterfaceRoleReceiver})
 		s.functional = append(s.functional, func(r chi.Router) { r.Post("/"+string(v221.ModuleCommands)+"/{command}", s.postCommand) })
 	}
+	if deps.Hubs != nil {
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleHubClientInfo, Role: v221.InterfaceRoleReceiver})
+	}
 	return s
 }
 
@@ -138,12 +145,16 @@ func (s *Server) Handler() http.Handler {
 		r.Use(s.resolveParty, s.authenticate)
 		r.Get("/versions", s.getVersions)
 		r.Route("/"+v221.Version221, func(r chi.Router) {
-			// the configuration modules (version details, credentials) carry no routing headers
+			// the configuration modules (version details, credentials, hubclientinfo) carry no
+			// routing headers
 			r.Get("/", s.getVersionDetails)
 			r.Get("/"+string(v221.ModuleCredentials), s.getCredentials)
 			r.Post("/"+string(v221.ModuleCredentials), s.postCredentials)
 			r.Put("/"+string(v221.ModuleCredentials), s.putCredentials)
 			r.Delete("/"+string(v221.ModuleCredentials), s.deleteCredentials)
+			if s.deps.Hubs != nil {
+				s.mountHubClientInfo(r)
+			}
 			r.Group(func(r chi.Router) {
 				r.Use(s.routingHeaders)
 				for _, mount := range s.functional {

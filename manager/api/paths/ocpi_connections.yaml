@@ -473,7 +473,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
   /ocpi/connections/{connectionId}:sync:
     post:
-      summary: Push all the objects of a module to the peer of an OCPI connection again, or pull those of the peer
+      summary: Push all the objects of a module to the peer of an OCPI connection again, or pull the list of the peer
       description: |
         Queues a push of every object of the module that the connection sees: for
         `locations` a `PUT` of each location of the party with `publish` on (all of them
@@ -489,7 +489,11 @@ paths:
         on in the background and counts what was stored so far. It does not need the
         pushes (`[ocpi.push] enabled`).
 
-        `hubclientinfo` cannot be synced yet. Works for a suspended tenant too.
+        For `hubclientinfo` it pulls the list of the parties that are connected to the
+        hub (a connection of the kind `hub`); `enqueued` is how many were stored. It does
+        not need the pushes either.
+
+        Works for a suspended tenant too.
       operationId: syncOcpiConnection
       x-permission: cpms.roaming.write
       parameters:
@@ -508,13 +512,13 @@ paths:
               $ref: '../schemas/schemas.yaml#/components/schemas/OcpiSyncRequest'
       responses:
         '202':
-          description: 'The pushes are queued, or the tokens are pulled'
+          description: 'The pushes are queued, or the list of the peer is pulled'
           content:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/OcpiSyncResult'
         '400':
-          description: 'An unknown module, or one that cannot be synced yet'
+          description: 'An unknown module'
           content:
             application/json:
               schema:
@@ -538,13 +542,13 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '409':
-          description: 'The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, for `tokens` no `SENDER` endpoint, or the module is disabled), or the pushes are off (`[ocpi.push] enabled = false`)'
+          description: 'The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, for `tokens` and `hubclientinfo` no `SENDER` endpoint, or the module is disabled), it is not of the kind `hub` (for `hubclientinfo`), or the pushes are off (`[ocpi.push] enabled = false`)'
           content:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '502':
-          description: 'The tokens of the peer were not pulled; `modules` of the connection has the reason'
+          description: 'The list of the peer was not pulled; `modules` of the connection has the reason'
           content:
             application/json:
               schema:
@@ -600,6 +604,83 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/OcpiTokenList'
+        '400':
+          description: 'An offset or limit that is not valid'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: 'Unauthorized'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: 'The caller does not have the permission of the operation'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: 'The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: 'Unexpected error'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/hub-parties:
+    get:
+      summary: List the parties behind the hub of an OCPI connection
+      description: |
+        The parties that the hub of the connection sent or that were pulled from it
+        (the OCPI module `hubclientinfo`), ordered by country code, party id and role. A
+        party with several roles comes once per role. A connection that is not of the kind
+        `hub` has none.
+      operationId: listOcpiConnectionHubParties
+      x-permission: cpms.roaming.read
+      parameters:
+      - name: connectionId
+        in: path
+        description: The id of the connection
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        description: How many parties to skip
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        description: The most parties in the answer
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      responses:
+        '200':
+          description: 'A page of the parties'
+          headers:
+            X-Total-Count:
+              description: How many parties the hub has, each role counted
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/OcpiHubPartyList'
         '400':
           description: 'An offset or limit that is not valid'
           content:

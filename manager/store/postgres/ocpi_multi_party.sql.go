@@ -89,6 +89,17 @@ func (q *Queries) CountDueOcpiPushes(ctx context.Context, nextAttemptAt pgtype.T
 	return count, err
 }
 
+const CountOcpiHubParties = `-- name: CountOcpiHubParties :one
+SELECT count(*) FROM ocpi_hub_parties WHERE connection_id = $1
+`
+
+func (q *Queries) CountOcpiHubParties(ctx context.Context, connectionID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, CountOcpiHubParties, connectionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const CountOcpiLocationIndex = `-- name: CountOcpiLocationIndex :one
 SELECT count(*) FROM ocpi_location_index
 WHERE party_ref = $1
@@ -416,7 +427,11 @@ func (q *Queries) GetOcpiConnectionByInboundToken(ctx context.Context, inboundTo
 }
 
 const GetOcpiHubParty = `-- name: GetOcpiHubParty :one
-SELECT connection_id, country_code, party_id, role, status, last_updated FROM ocpi_hub_parties WHERE connection_id = $1 AND country_code = $2 AND party_id = $3 AND role = $4
+SELECT connection_id, country_code, party_id, role, status, last_updated FROM ocpi_hub_parties
+WHERE connection_id = $1 AND country_code = $2 AND party_id = $3
+  AND (role = $4 OR $4 = '')
+ORDER BY (role = 'EMSP') DESC, role
+LIMIT 1
 `
 
 type GetOcpiHubPartyParams struct {
@@ -683,11 +698,20 @@ func (q *Queries) ListOcpiConnections(ctx context.Context, arg ListOcpiConnectio
 }
 
 const ListOcpiHubParties = `-- name: ListOcpiHubParties :many
-SELECT connection_id, country_code, party_id, role, status, last_updated FROM ocpi_hub_parties WHERE connection_id = $1 ORDER BY country_code, party_id, role
+SELECT connection_id, country_code, party_id, role, status, last_updated FROM ocpi_hub_parties WHERE connection_id = $1
+ORDER BY country_code, party_id, role
+OFFSET $2::int
+LIMIT $3::int
 `
 
-func (q *Queries) ListOcpiHubParties(ctx context.Context, connectionID pgtype.UUID) ([]OcpiHubParty, error) {
-	rows, err := q.db.Query(ctx, ListOcpiHubParties, connectionID)
+type ListOcpiHubPartiesParams struct {
+	ConnectionID pgtype.UUID `db:"connection_id" json:"connection_id"`
+	SkipRows     int32       `db:"skip_rows" json:"skip_rows"`
+	MaxRows      pgtype.Int4 `db:"max_rows" json:"max_rows"`
+}
+
+func (q *Queries) ListOcpiHubParties(ctx context.Context, arg ListOcpiHubPartiesParams) ([]OcpiHubParty, error) {
+	rows, err := q.db.Query(ctx, ListOcpiHubParties, arg.ConnectionID, arg.SkipRows, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -1255,13 +1279,14 @@ func (q *Queries) UpdateOcpiConnection(ctx context.Context, arg UpdateOcpiConnec
 	return updated_at, err
 }
 
-const UpsertOcpiHubParty = `-- name: UpsertOcpiHubParty :exec
+const UpsertOcpiHubParty = `-- name: UpsertOcpiHubParty :execrows
 
 INSERT INTO ocpi_hub_parties (connection_id, country_code, party_id, role, status, last_updated)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (connection_id, country_code, party_id, role) DO UPDATE SET
     status = EXCLUDED.status,
     last_updated = EXCLUDED.last_updated
+WHERE ocpi_hub_parties.last_updated <= EXCLUDED.last_updated
 `
 
 type UpsertOcpiHubPartyParams struct {
@@ -1274,8 +1299,8 @@ type UpsertOcpiHubPartyParams struct {
 }
 
 // Hub parties
-func (q *Queries) UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubPartyParams) error {
-	_, err := q.db.Exec(ctx, UpsertOcpiHubParty,
+func (q *Queries) UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubPartyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, UpsertOcpiHubParty,
 		arg.ConnectionID,
 		arg.CountryCode,
 		arg.PartyID,
@@ -1283,7 +1308,10 @@ func (q *Queries) UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubParty
 		arg.Status,
 		arg.LastUpdated,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const UpsertOcpiTenantParty = `-- name: UpsertOcpiTenantParty :one

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +77,27 @@ func ocpiConnectionIds(conns []*store.OcpiConnection) []string {
 // ocpiTokenHash is a value of the length of a SHA-256 that the test can tell apart.
 func ocpiTokenHash(b byte) []byte {
 	return bytes.Repeat([]byte{b}, 32)
+}
+
+func setOcpiHubParty(t *testing.T, s store.Engine, party *store.OcpiHubParty) bool {
+	t.Helper()
+	applied, err := s.SetOcpiHubParty(context.Background(), party)
+	require.NoError(t, err)
+	return applied
+}
+
+// ocpiHubPartyLines names a page of the parties of the hub, which has total of them, as
+// "<party> <role> <status>".
+func ocpiHubPartyLines(t *testing.T, s store.Engine, connectionId string, offset, limit int, total int64) []string {
+	t.Helper()
+	parties, n, err := s.ListOcpiHubParties(context.Background(), connectionId, offset, limit)
+	require.NoError(t, err)
+	assert.Equal(t, total, n)
+	lines := []string{}
+	for _, p := range parties {
+		lines = append(lines, p.CountryCode+p.PartyId+" "+p.Role+" "+p.Status)
+	}
+	return lines
 }
 
 func enqueueOcpiPush(t *testing.T, s store.Engine, item *store.OcpiPushItem) {
@@ -564,7 +586,7 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 			createOcpiConnection(t, s, conn)
 		}
 		for _, id := range []string{hub.Id, hubAndRole.Id, directNotHub.Id} {
-			require.NoError(t, s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: id, CountryCode: "NL", PartyId: "EMS",
+			require.True(t, setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: id, CountryCode: "NL", PartyId: "EMS",
 				Role: "EMSP", Status: "CONNECTED", LastUpdated: ocpiAt}))
 		}
 
@@ -627,7 +649,7 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		conn.Kind = store.OcpiConnectionKindHub
 		createOcpiConnection(t, s, conn)
 		set := func(countryCode, partyId, role, status string, at time.Time) {
-			require.NoError(t, s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: countryCode,
+			require.True(t, setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: countryCode,
 				PartyId: partyId, Role: role, Status: status, LastUpdated: at}))
 		}
 		set("NL", "EMS", "EMSP", "CONNECTED", ocpiAt)
@@ -643,18 +665,70 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		require.NoError(t, err)
 		assert.Nil(t, got)
 
-		parties, err := s.ListOcpiHubParties(ctx, conn.Id)
-		require.NoError(t, err)
-		var lines []string
-		for _, p := range parties {
-			lines = append(lines, p.CountryCode+p.PartyId+" "+p.Role+" "+p.Status)
-		}
-		assert.Equal(t, []string{"DEABC EMSP CONNECTED", "NLEMS CPO PLANNED", "NLEMS EMSP OFFLINE"}, lines)
+		assert.Equal(t, []string{"DEABC EMSP CONNECTED", "NLEMS CPO PLANNED", "NLEMS EMSP OFFLINE"}, ocpiHubPartyLines(t, s, conn.Id, 0, 0, 3))
+		assert.Equal(t, []string{"NLEMS CPO PLANNED"}, ocpiHubPartyLines(t, s, conn.Id, 1, 1, 3))
+		assert.Equal(t, []string{}, ocpiHubPartyLines(t, s, conn.Id, 3, 1, 3))
+		assert.Equal(t, []string{}, ocpiHubPartyLines(t, s, ocpiConnectionId(9), 0, 0, 0))
 
-		assert.ErrorIs(t, s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: ocpiConnectionId(9), CountryCode: "NL",
-			PartyId: "EMS", Role: "EMSP", Status: "CONNECTED", LastUpdated: ocpiAt}), store.ErrNotFound)
-		assert.Error(t, s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL",
-			PartyId: "EMS", Role: "EMSP", Status: "connected", LastUpdated: ocpiAt}))
+		// without a role: EMSP, else the first one
+		set("NL", "CPX", "OTHER", "CONNECTED", ocpiAt)
+		set("NL", "CPX", "CPO", "CONNECTED", ocpiAt)
+		for partyId, role := range map[string]string{"EMS": "EMSP", "CPX": "CPO"} {
+			got, err = s.GetOcpiHubParty(ctx, conn.Id, "NL", partyId, "")
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, role, got.Role)
+		}
+
+		_, err = s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: ocpiConnectionId(9), CountryCode: "NL",
+			PartyId: "EMS", Role: "EMSP", Status: "CONNECTED", LastUpdated: ocpiAt})
+		assert.ErrorIs(t, err, store.ErrNotFound)
+		for _, change := range []func(p *store.OcpiHubParty){
+			func(p *store.OcpiHubParty) { p.Status = "connected" },
+			func(p *store.OcpiHubParty) { p.PartyId = "ems" },
+			func(p *store.OcpiHubParty) { p.CountryCode = "N\x00" },
+			func(p *store.OcpiHubParty) { p.LastUpdated = time.Time{} },
+		} {
+			party := &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL", PartyId: "EMS", Role: "EMSP", Status: "CONNECTED", LastUpdated: ocpiAt}
+			change(party)
+			_, err = s.SetOcpiHubParty(ctx, party)
+			assert.Error(t, err)
+		}
+	})
+
+	t.Run("an older update of a party of a hub changes nothing, one of the same time does", func(t *testing.T) {
+		s := newStore(t)
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		conn := createOcpiConnection(t, s, newOcpiConnection(1, ocpiOrg, "party-a"))
+		set := func(status string, at time.Time) bool {
+			return setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL", PartyId: "EMS", Role: "EMSP",
+				Status: status, LastUpdated: at})
+		}
+		require.True(t, set("CONNECTED", ocpiAt))
+		assert.False(t, set("OFFLINE", ocpiAt.Add(-time.Microsecond)))
+		assert.Equal(t, []string{"NLEMS EMSP CONNECTED"}, ocpiHubPartyLines(t, s, conn.Id, 0, 0, 1))
+		assert.True(t, set("OFFLINE", ocpiAt))
+		assert.Equal(t, []string{"NLEMS EMSP OFFLINE"}, ocpiHubPartyLines(t, s, conn.Id, 0, 0, 1))
+
+		// a push and a pull at the same time: whatever comes first, the newest stays
+		var wg sync.WaitGroup
+		for i := range 20 {
+			status := "PLANNED"
+			if i == 13 {
+				status = "SUSPENDED"
+			}
+			wg.Go(func() {
+				at := ocpiAt.Add(time.Duration(i) * time.Second)
+				if i == 13 {
+					at = ocpiAt.Add(time.Hour)
+				}
+				_, err := s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL", PartyId: "EMS", Role: "EMSP",
+					Status: status, LastUpdated: at})
+				assert.NoError(t, err)
+			})
+		}
+		wg.Wait()
+		assert.Equal(t, []string{"NLEMS EMSP SUSPENDED"}, ocpiHubPartyLines(t, s, conn.Id, 0, 0, 1))
 	})
 
 	// ----- Push queue -----

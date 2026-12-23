@@ -23,6 +23,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
@@ -38,6 +39,8 @@ type stubPeer struct {
 	mu       sync.Mutex
 	tokens   []string // the tokens it handed out
 	failPost bool
+	hub      bool // it has the role HUB, and a list of two parties
+	failList bool
 }
 
 func newStubPeer(t *testing.T) *stubPeer {
@@ -63,7 +66,15 @@ func (p *stubPeer) serve(w http.ResponseWriter, r *http.Request) {
 			{"identifier": "locations", "role": "RECEIVER", "url": p.URL + "/locations"},
 			{"identifier": "cdrs", "role": "RECEIVER", "url": p.URL + "/cdrs"},
 			{"identifier": "tokens", "role": "SENDER", "url": p.URL + "/tokens"},
+			{"identifier": "hubclientinfo", "role": "SENDER", "url": p.URL + "/hubclientinfo"},
 		}})
+	case r.URL.Path == "/hubclientinfo" && p.failList:
+		answer(http.StatusOK, 3000, nil)
+	case r.URL.Path == "/hubclientinfo":
+		answer(http.StatusOK, 1000, []map[string]string{
+			{"country_code": "NL", "party_id": "EMS", "role": "EMSP", "status": "CONNECTED", "last_updated": "2026-01-02T03:04:05Z"},
+			{"country_code": "DE", "party_id": "NSP", "role": "NSP", "status": "SUSPENDED", "last_updated": "2026-01-02T03:04:05Z"},
+		})
 	case r.URL.Path == "/tokens":
 		answer(http.StatusOK, 1000, []map[string]any{
 			{"country_code": "NL", "party_id": "EMS", "uid": "04A1", "type": "RFID", "contract_id": "NL-EMS-C1", "issuer": "Peer eMSP",
@@ -82,8 +93,12 @@ func (p *stubPeer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "peer-token-" + strings.Repeat("c", len(p.tokens)+1)
 		p.tokens = append(p.tokens, token)
+		role := "EMSP"
+		if p.hub {
+			role = "HUB"
+		}
 		answer(http.StatusOK, 1000, map[string]any{"token": token, "url": p.URL + "/versions", "roles": []map[string]any{
-			{"role": "EMSP", "country_code": "NL", "party_id": "EMS", "business_details": map[string]string{"name": "Peer eMSP"}},
+			{"role": role, "country_code": "NL", "party_id": "EMS", "business_details": map[string]string{"name": "Peer eMSP"}},
 		}})
 	default:
 		http.NotFound(w, r)
@@ -126,7 +141,7 @@ func (m *multiTenant) ocpiRouterWith(t *testing.T, pushed ...push.Syncer) *chi.M
 	srv, err := api.NewServer(m.engine, m.clock, ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId), domainEvents,
 		api.WithScoper(m.scoper), api.WithOcpiConnections(svc),
 		api.WithOcpiSyncers(append(pushed, &tokens.Puller{Client: client, Tokens: m.engine, Connections: m.engine, Parties: m.engine,
-			Tenants: m.engine, Clock: m.clock})...))
+			Tenants: m.engine, Clock: m.clock}, &hubs.Parties{Client: client, Connections: m.engine, Tenants: m.engine, Clock: m.clock})...))
 	require.NoError(t, err)
 	return routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
 		p, _ := tenancy.FromContext(r.Context())
@@ -432,7 +447,7 @@ func TestOcpiConnectionPushes(t *testing.T) {
 		name, patch, body string
 		want              int
 	}{
-		{name: "a module that cannot be synced yet", body: `{"module":"hubclientinfo"}`, want: http.StatusBadRequest},
+		{name: "the parties of a peer that is no hub", body: `{"module":"hubclientinfo"}`, want: http.StatusConflict},
 		{name: "an unknown module", body: `{"module":"chargingprofiles"}`, want: http.StatusBadRequest},
 		{name: "a connection with the module disabled", patch: `{"disabled_modules":["locations"]}`, body: `{"module":"locations"}`, want: http.StatusConflict},
 		{name: "the module enabled again", patch: `{"disabled_modules":[]}`, body: `{"module":"locations"}`, want: http.StatusAccepted},
@@ -490,4 +505,50 @@ func TestOcpiConnectionTokens(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"tokens"}`))
 	assert.Equal(t, http.StatusConflict, rr.Code, "the module is disabled: %s", rr.Body.String())
+}
+
+// The parties of a hub are pulled and listed.
+func TestOcpiConnectionHubParties(t *testing.T) {
+	m := newMultiTenant(t)
+	r := m.ocpiRouterWith(t)
+	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
+	hub, direct := newStubPeer(t), newStubPeer(t)
+	hub.hub = true
+	register := func(peer *stubPeer, kind string) string {
+		body := strings.Replace(registerBody(peer.URL, "peer-token-a"), `"kind":"direct"`, `"kind":"`+kind+`"`, 1)
+		rr := serve(r, as(callerOfA, http.MethodPost, "/ocpi/parties/"+partyOfA+"/connections:register", body))
+		require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+		return "/ocpi/connections/" + decode[api.OcpiConnection](t, rr).Id
+	}
+	connection := register(hub, "hub")
+
+	rr := inSpec(t, r, as(callerOfA, http.MethodGet, connection+"/hub-parties", ""))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.JSONEq(t, `{"items":[]}`, rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"hubclientinfo"}`))
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.Equal(t, api.OcpiSyncResult{Module: "hubclientinfo", Enqueued: 2}, decode[api.OcpiSyncResult](t, rr))
+	rr = inSpec(t, r, as(callerOfA, http.MethodGet, connection+"/hub-parties?offset=1&limit=1", ""))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, "2", rr.Header().Get("X-Total-Count"))
+	assert.JSONEq(t, `{"items":[{"country_code":"NL","party_id":"EMS","role":"EMSP","status":"CONNECTED","last_updated":"2026-01-02T03:04:05Z"}]}`,
+		rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodGet, connection+"/hub-parties?limit=501", ""))
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	for _, req := range []*http.Request{
+		as(callerOf(orgB, tenancy.OrgScopeSelf), http.MethodGet, connection+"/hub-parties", ""),
+		as(callerOf(orgB, tenancy.OrgScopeSelf), http.MethodPost, connection+":sync", `{"module":"hubclientinfo"}`),
+	} {
+		assert.Equal(t, http.StatusNotFound, serve(r, req).Code, "the connection of another tenant")
+	}
+
+	hub.failList = true
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"hubclientinfo"}`))
+	assert.Equal(t, http.StatusBadGateway, rr.Code, rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodGet, connection, ""))
+	assert.Contains(t, rr.Body.String(), "OCPI status 3000", "the module says why")
+
+	rr = serve(r, as(callerOfA, http.MethodGet, register(direct, "direct")+"/hub-parties", ""))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.JSONEq(t, `{"items":[]}`, rr.Body.String(), "a peer that is no hub")
 }

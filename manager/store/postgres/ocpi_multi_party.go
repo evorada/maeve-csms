@@ -545,22 +545,22 @@ func ocpiHubPartyFromRow(row *OcpiHubParty) *store.OcpiHubParty {
 	}
 }
 
-func (s *Store) SetOcpiHubParty(ctx context.Context, party *store.OcpiHubParty) error {
+func (s *Store) SetOcpiHubParty(ctx context.Context, party *store.OcpiHubParty) (bool, error) {
 	if err := store.CheckOcpiHubParty(party); err != nil {
-		return err
+		return false, err
 	}
 	id, err := pgUUID(party.ConnectionId)
 	if err != nil {
-		return fmt.Errorf("set ocpi hub party: connection %q: %w", party.ConnectionId, store.ErrNotFound)
+		return false, fmt.Errorf("set ocpi hub party: connection %q: %w", party.ConnectionId, store.ErrNotFound)
 	}
-	err = s.writeQueries(ctx).UpsertOcpiHubParty(ctx, UpsertOcpiHubPartyParams{
+	rows, err := s.writeQueries(ctx).UpsertOcpiHubParty(ctx, UpsertOcpiHubPartyParams{
 		ConnectionID: id, CountryCode: party.CountryCode, PartyID: party.PartyId, Role: party.Role,
 		Status: party.Status, LastUpdated: toPgTimestamptz(party.LastUpdated.UTC()),
 	})
 	if err != nil {
-		return ocpiWriteError(fmt.Sprintf("set ocpi hub party %s%s of %s", party.CountryCode, party.PartyId, party.ConnectionId), err)
+		return false, ocpiWriteError(fmt.Sprintf("set ocpi hub party %s%s of %s", party.CountryCode, party.PartyId, party.ConnectionId), err)
 	}
-	return nil
+	return rows > 0, nil
 }
 
 func (s *Store) GetOcpiHubParty(ctx context.Context, connectionId, countryCode, partyId, role string) (*store.OcpiHubParty, error) {
@@ -580,20 +580,33 @@ func (s *Store) GetOcpiHubParty(ctx context.Context, connectionId, countryCode, 
 	return ocpiHubPartyFromRow(&row), nil
 }
 
-func (s *Store) ListOcpiHubParties(ctx context.Context, connectionId string) ([]*store.OcpiHubParty, error) {
+func (s *Store) ListOcpiHubParties(ctx context.Context, connectionId string, offset, limit int) ([]*store.OcpiHubParty, int64, error) {
 	id, err := pgUUID(connectionId)
 	if err != nil {
-		return []*store.OcpiHubParty{}, nil
+		return []*store.OcpiHubParty{}, 0, nil
 	}
-	rows, err := s.readQueries(ctx).ListOcpiHubParties(ctx, id)
+	skip, err := safeIntToInt32(max(offset, 0))
 	if err != nil {
-		return nil, fmt.Errorf("list ocpi hub parties of %s: %w", connectionId, err)
+		return nil, 0, fmt.Errorf("list ocpi hub parties of %s: %w", connectionId, err)
+	}
+	maxRows, err := ocpiMaxRows(limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list ocpi hub parties of %s: %w", connectionId, err)
+	}
+	q := s.readQueries(ctx)
+	rows, err := q.ListOcpiHubParties(ctx, ListOcpiHubPartiesParams{ConnectionID: id, SkipRows: skip, MaxRows: maxRows})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list ocpi hub parties of %s: %w", connectionId, err)
+	}
+	total, err := q.CountOcpiHubParties(ctx, id)
+	if err != nil {
+		return nil, 0, fmt.Errorf("count ocpi hub parties of %s: %w", connectionId, err)
 	}
 	out := make([]*store.OcpiHubParty, len(rows))
 	for i := range rows {
 		out[i] = ocpiHubPartyFromRow(&rows[i])
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // ----- Push queue -----

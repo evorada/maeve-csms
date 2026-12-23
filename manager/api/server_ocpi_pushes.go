@@ -13,6 +13,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"golang.org/x/exp/slog"
 
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
@@ -20,12 +21,12 @@ import (
 )
 
 // The operations of the modules of the OCPI connections: sync a module, list the queued
-// pushes and retry a failed one, list the tokens of the peer. They work for a suspended
-// tenant too: roaming is charging.
+// pushes and retry a failed one, list the tokens of the peer and the parties of a hub.
+// They work for a suspended tenant too: roaming is charging.
 
 const (
-	defaultOcpiPushLimit  = 100
-	defaultOcpiTokenLimit = 100
+	defaultOcpiPushLimit = 100
+	defaultOcpiPageLimit = 100
 )
 
 // WithOcpiSyncers sets what the sync operation runs, one per module. The modules that are
@@ -40,7 +41,7 @@ func WithOcpiSyncers(syncers ...push.Syncer) ServerOption {
 }
 
 // SyncOcpiConnection queues a push of every object of the module that the connection
-// sees, or pulls the tokens of the peer.
+// sees, or pulls the tokens of the peer or the parties of the hub.
 func (s *Server) SyncOcpiConnection(w http.ResponseWriter, r *http.Request, connectionId openapi_types.UUID) {
 	conn, ok := s.visibleOcpiConnection(w, r, connectionId.String())
 	if !ok {
@@ -52,16 +53,16 @@ func (s *Server) SyncOcpiConnection(w http.ResponseWriter, r *http.Request, conn
 	}
 	module := string(in.Module)
 	syncer := s.ocpiSyncers[module]
+	pulled := in.Module == OcpiSyncModuleTokens || in.Module == OcpiSyncModuleHubclientinfo
 	switch {
-	case !slices.Contains([]OcpiSyncRequestModule{OcpiSyncModuleLocations, OcpiSyncModuleTariffs, OcpiSyncModuleCdrs,
-		OcpiSyncModuleTokens, OcpiSyncModuleHubclientinfo}, in.Module):
+	case !pulled && !slices.Contains([]OcpiSyncRequestModule{OcpiSyncModuleLocations, OcpiSyncModuleTariffs, OcpiSyncModuleCdrs}, in.Module):
 		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("unknown module %q", module)))
 		return
-	case syncer == nil && slices.Contains([]OcpiSyncRequestModule{OcpiSyncModuleLocations, OcpiSyncModuleTariffs, OcpiSyncModuleCdrs}, in.Module):
+	case syncer == nil && !pulled:
 		_ = render.Render(w, r, ErrConflict("the pushes to the peers are off ([ocpi.push] enabled = false)"))
 		return
 	case syncer == nil:
-		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("the module %s cannot be synced yet", module)))
+		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("the module %s cannot be synced", module)))
 		return
 	case conn.Status != store.OcpiConnectionStatusConnected:
 		_ = render.Render(w, r, ErrConflict(fmt.Sprintf("the connection is %s, not connected", conn.Status)))
@@ -69,14 +70,17 @@ func (s *Server) SyncOcpiConnection(w http.ResponseWriter, r *http.Request, conn
 	case in.Module == OcpiSyncModuleTokens && !tokens.Offered(conn):
 		_ = render.Render(w, r, ErrConflict("the peer does not offer its tokens, or the module is disabled"))
 		return
-	case in.Module != OcpiSyncModuleTokens && !push.Receives(conn, v221.ModuleID(module)):
+	case in.Module == OcpiSyncModuleHubclientinfo && !hubs.Offered(conn):
+		_ = render.Render(w, r, ErrConflict("the peer is not a hub that offers the list of its parties, or the module is disabled"))
+		return
+	case !pulled && !push.Receives(conn, v221.ModuleID(module)):
 		_ = render.Render(w, r, ErrConflict(fmt.Sprintf("the peer does not take the module %s, or it is disabled", module)))
 		return
 	}
 	n, err := syncer.Sync(r.Context(), conn)
-	if err != nil && in.Module == OcpiSyncModuleTokens {
+	if err != nil && pulled {
 		// logged by the pull
-		_ = render.Render(w, r, errBadGateway("the tokens of the peer were not pulled: the modules of the connection say why"))
+		_ = render.Render(w, r, errBadGateway("the list of the peer was not pulled: the modules of the connection say why"))
 		return
 	}
 	if err != nil {
@@ -96,15 +100,8 @@ func (s *Server) ListOcpiConnectionTokens(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	offset, limit := 0, defaultOcpiTokenLimit
-	if params.Offset != nil {
-		offset = *params.Offset
-	}
-	if params.Limit != nil {
-		limit = *params.Limit
-	}
-	if offset < 0 || limit < 1 || limit > 500 {
-		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("offset must not be negative (%d) and limit between 1 and 500 (%d)", offset, limit)))
+	offset, limit, ok := ocpiPage(w, r, params.Offset, params.Limit)
+	if !ok {
 		return
 	}
 	page, total, err := s.ocpiConnections.Tokens.ListOcpiTokens(r.Context(), conn.Id, offset, limit)
@@ -122,6 +119,49 @@ func (s *Server) ListOcpiConnectionTokens(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("X-Total-Count", strconv.FormatInt(total, 10))
 	render.JSON(w, r, list)
+}
+
+// ListOcpiConnectionHubParties answers a page of the parties that are connected to the
+// hub of the connection, with their number in X-Total-Count; a peer that is no hub has
+// none.
+func (s *Server) ListOcpiConnectionHubParties(w http.ResponseWriter, r *http.Request, connectionId openapi_types.UUID, params ListOcpiConnectionHubPartiesParams) {
+	conn, ok := s.visibleOcpiConnection(w, r, connectionId.String())
+	if !ok {
+		return
+	}
+	offset, limit, ok := ocpiPage(w, r, params.Offset, params.Limit)
+	if !ok {
+		return
+	}
+	page, total, err := s.ocpiConnections.Connections.ListOcpiHubParties(r.Context(), conn.Id, offset, limit)
+	if err != nil {
+		renderOcpiConnectionError(w, r, fmt.Errorf("list the parties of the hub %s: %w", conn.Id, err))
+		return
+	}
+	list := OcpiHubPartyList{Items: make([]OcpiHubParty, len(page))}
+	for i, p := range page {
+		list.Items[i] = OcpiHubParty{CountryCode: p.CountryCode, PartyId: p.PartyId, Role: OcpiHubPartyRole(p.Role),
+			Status: OcpiHubPartyStatus(p.Status), LastUpdated: p.LastUpdated}
+	}
+	w.Header().Set("X-Total-Count", strconv.FormatInt(total, 10))
+	render.JSON(w, r, list)
+}
+
+// ocpiPage reads the page that a list is asked for; it answers 400 and returns false when
+// it is not valid.
+func ocpiPage(w http.ResponseWriter, r *http.Request, offsetParam, limitParam *int) (offset, limit int, ok bool) {
+	limit = defaultOcpiPageLimit
+	if offsetParam != nil {
+		offset = *offsetParam
+	}
+	if limitParam != nil {
+		limit = *limitParam
+	}
+	if offset < 0 || limit < 1 || limit > 500 {
+		_ = render.Render(w, r, ErrInvalidRequest(fmt.Errorf("offset must not be negative (%d) and limit between 1 and 500 (%d)", offset, limit)))
+		return 0, 0, false
+	}
+	return offset, limit, true
 }
 
 // ListOcpiConnectionPushes answers the queued pushes of the connection, oldest first.

@@ -61,16 +61,16 @@ func (s *Store) ListOcpiModuleSyncs(context.Context, string) ([]*store.OcpiModul
 	return nil, fmt.Errorf("ListOcpiModuleSyncs: %w", store.ErrNotImplemented)
 }
 
-func (s *Store) SetOcpiHubParty(context.Context, *store.OcpiHubParty) error {
-	return fmt.Errorf("SetOcpiHubParty: %w", store.ErrNotImplemented)
+func (s *Store) SetOcpiHubParty(context.Context, *store.OcpiHubParty) (bool, error) {
+	return false, fmt.Errorf("SetOcpiHubParty: %w", store.ErrNotImplemented)
 }
 
 func (s *Store) GetOcpiHubParty(context.Context, string, string, string, string) (*store.OcpiHubParty, error) {
 	return nil, fmt.Errorf("GetOcpiHubParty: %w", store.ErrNotImplemented)
 }
 
-func (s *Store) ListOcpiHubParties(context.Context, string) ([]*store.OcpiHubParty, error) {
-	return nil, fmt.Errorf("ListOcpiHubParties: %w", store.ErrNotImplemented)
+func (s *Store) ListOcpiHubParties(context.Context, string, int, int) ([]*store.OcpiHubParty, int64, error) {
+	return nil, 0, fmt.Errorf("ListOcpiHubParties: %w", store.ErrNotImplemented)
 }
 
 func (s *Store) EnqueueOcpiPush(context.Context, *store.OcpiPushItem) error {

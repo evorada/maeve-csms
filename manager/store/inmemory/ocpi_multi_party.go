@@ -431,15 +431,15 @@ func (s *Store) ListOcpiModuleSyncs(_ context.Context, connectionId string) ([]*
 	return out, nil
 }
 
-func (s *Store) SetOcpiHubParty(_ context.Context, party *store.OcpiHubParty) error {
+func (s *Store) SetOcpiHubParty(_ context.Context, party *store.OcpiHubParty) (bool, error) {
 	if err := store.CheckOcpiHubParty(party); err != nil {
-		return err
+		return false, err
 	}
 	id := canonicalConnectionId(party.ConnectionId)
 	s.Lock()
 	defer s.Unlock()
 	if s.ocpiConnections[id] == nil {
-		return fmt.Errorf("set ocpi hub party: connection %s: %w", party.ConnectionId, store.ErrNotFound)
+		return false, fmt.Errorf("set ocpi hub party: connection %s: %w", party.ConnectionId, store.ErrNotFound)
 	}
 	hub := s.ocpiHubParties[id]
 	if hub == nil {
@@ -449,20 +449,33 @@ func (s *Store) SetOcpiHubParty(_ context.Context, party *store.OcpiHubParty) er
 	stored := *party
 	stored.ConnectionId = id
 	stored.LastUpdated = ocpiTime(party.LastUpdated)
-	hub[ocpiHubPartyKey{countryCode: party.CountryCode, partyId: party.PartyId, role: party.Role}] = &stored
-	return nil
+	key := ocpiHubPartyKey{countryCode: party.CountryCode, partyId: party.PartyId, role: party.Role}
+	if old := hub[key]; old != nil && old.LastUpdated.After(stored.LastUpdated) {
+		return false, nil
+	}
+	hub[key] = &stored
+	return true, nil
 }
 
 func (s *Store) GetOcpiHubParty(_ context.Context, connectionId, countryCode, partyId, role string) (*store.OcpiHubParty, error) {
 	s.Lock()
 	defer s.Unlock()
-	if p := s.ocpiHubParties[canonicalConnectionId(connectionId)][ocpiHubPartyKey{countryCode: countryCode, partyId: partyId, role: role}]; p != nil {
-		return copyOf(p), nil
+	var found *store.OcpiHubParty
+	for key, p := range s.ocpiHubParties[canonicalConnectionId(connectionId)] {
+		if key.countryCode != countryCode || key.partyId != partyId || (role != "" && key.role != role) {
+			continue
+		}
+		if found == nil || p.Role == "EMSP" || (found.Role != "EMSP" && p.Role < found.Role) {
+			found = p
+		}
 	}
-	return nil, nil
+	if found == nil {
+		return nil, nil
+	}
+	return copyOf(found), nil
 }
 
-func (s *Store) ListOcpiHubParties(_ context.Context, connectionId string) ([]*store.OcpiHubParty, error) {
+func (s *Store) ListOcpiHubParties(_ context.Context, connectionId string, offset, limit int) ([]*store.OcpiHubParty, int64, error) {
 	s.Lock()
 	defer s.Unlock()
 	out := []*store.OcpiHubParty{}
@@ -472,7 +485,11 @@ func (s *Store) ListOcpiHubParties(_ context.Context, connectionId string) ([]*s
 	slices.SortFunc(out, func(a, b *store.OcpiHubParty) int {
 		return cmp.Or(cmp.Compare(a.CountryCode, b.CountryCode), cmp.Compare(a.PartyId, b.PartyId), cmp.Compare(a.Role, b.Role))
 	})
-	return out, nil
+	page := out[min(max(offset, 0), len(out)):]
+	if limit > 0 {
+		page = page[:min(len(page), limit)]
+	}
+	return page, int64(len(out)), nil
 }
 
 // ----- Push queue -----

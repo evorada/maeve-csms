@@ -233,6 +233,8 @@ paths:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:sync'
   /ocpi/connections/{connectionId}/tokens:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1tokens'
+  /ocpi/connections/{connectionId}/hub-parties:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1hub-parties'
   /ocpi/connections/{connectionId}/pushes:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes'
   /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
@@ -704,6 +706,10 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiToken'
     OcpiTokenList:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiTokenList'
+    OcpiHubParty:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiHubParty'
+    OcpiHubPartyList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiHubPartyList'
     OcpiPushList:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushList'
     OcpiConnectionCreate:

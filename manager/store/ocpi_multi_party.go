@@ -376,8 +376,8 @@ func CheckOcpiHubParty(p *OcpiHubParty) error {
 	switch {
 	case p == nil:
 		return errors.New("ocpi hub party: no party")
-	case len(p.CountryCode) != 2 || len(p.PartyId) != 3:
-		return fmt.Errorf("ocpi hub party %s%s: a country code has 2 and a party id 3 characters", p.CountryCode, p.PartyId)
+	case !ocpiCountryCode.MatchString(p.CountryCode) || !ocpiPartyId.MatchString(p.PartyId):
+		return fmt.Errorf("ocpi hub party %q %q: a country code has 2 letters and a party id 3 letters or digits, in capitals", p.CountryCode, p.PartyId)
 	case p.Role == "" || len(p.Role) > 8:
 		return fmt.Errorf("ocpi hub party %s%s: the role must have 1 to 8 characters", p.CountryCode, p.PartyId)
 	case p.LastUpdated.IsZero():
@@ -423,12 +423,16 @@ type OcpiConnectionStore interface {
 	// ListOcpiModuleSyncs returns the rows of the connection ordered by module and direction.
 	ListOcpiModuleSyncs(ctx context.Context, connectionId string) ([]*OcpiModuleSync, error)
 
-	// SetOcpiHubParty stores the party by its key (connection, codes, role). ErrNotFound
-	// when the connection does not exist.
-	SetOcpiHubParty(ctx context.Context, party *OcpiHubParty) error
+	// SetOcpiHubParty stores the party by its key (connection, codes, role) unless the
+	// stored one has a newer LastUpdated (applied is false then). ErrNotFound when the
+	// connection does not exist.
+	SetOcpiHubParty(ctx context.Context, party *OcpiHubParty) (applied bool, err error)
+	// GetOcpiHubParty returns the party in the role, nil when there is none; for the role
+	// "" in any of its roles, EMSP first.
 	GetOcpiHubParty(ctx context.Context, connectionId, countryCode, partyId, role string) (*OcpiHubParty, error)
-	// ListOcpiHubParties returns the parties of the hub ordered by codes and role.
-	ListOcpiHubParties(ctx context.Context, connectionId string) ([]*OcpiHubParty, error)
+	// ListOcpiHubParties returns the parties of the hub ordered by codes and role, and how
+	// many there are. A limit of 0 or less returns every party from offset on.
+	ListOcpiHubParties(ctx context.Context, connectionId string, offset, limit int) ([]*OcpiHubParty, int64, error)
 }
 
 // ----- Push queue -----

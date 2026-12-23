@@ -51,7 +51,7 @@ type Request struct {
 // in both directions, and receivers (and senders) of the functional modules that record
 // what they get and answer 1000. A request needs "Authorization: Token base64(token)"
 // with a token it issued or got (401 otherwise); a functional module also needs all four
-// routing headers (400 with 2001 otherwise).
+// routing headers, and hubclientinfo none of them (400 with 2001 otherwise).
 //
 // The tokens: IssueTokenA is the token that the manager registers with; the token in the
 // credentials of the fake (its token B when it registers, its token C when the manager
@@ -276,9 +276,10 @@ func (f *FakeEMSP) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/"+v221.Version221+"/"+string(v221.ModuleCredentials):
 		f.credentials(w, r, token, body)
 	default:
+		routed := !strings.HasPrefix(path, "/"+v221.Version221+"/"+string(v221.ModuleHubClientInfo))
 		for _, h := range []string{"OCPI-from-country-code", "OCPI-from-party-id", "OCPI-to-country-code", "OCPI-to-party-id"} {
-			if r.Header.Get(h) == "" {
-				writeEnvelope(w, http.StatusBadRequest, v221.Response{StatusCode: v221.StatusInvalidParameters, StatusMessage: "missing " + h})
+			if (r.Header.Get(h) != "") != routed {
+				writeEnvelope(w, http.StatusBadRequest, v221.Response{StatusCode: v221.StatusInvalidParameters, StatusMessage: "missing or unexpected " + h})
 				return
 			}
 		}

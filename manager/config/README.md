@@ -515,9 +515,9 @@ In `multi_party` mode:
     location of the party that the connection sees (`202`, with how many), with `{"module": "tariffs"}` one of
     every tariff that it sees, with `{"module": "cdrs"}` a `POST` of
     every CDR of the party for the eMSPs of the connection that was never delivered (through a hub, of the
-    sessions that came through it), and with `{"module": "tokens"}` pulls the tokens of the peer (see below);
-    `409` when the connection is not `connected` or its peer does not take the module, or when the pushes are off
-    (not for `tokens`), `400` for a module that cannot be synced yet;
+    sessions that came through it), and with `{"module": "tokens"}` or `{"module": "hubclientinfo"}` pulls the
+    tokens of the peer or the parties of the hub (see below); `409` when the connection is not `connected` or its
+    peer does not take (or offer) the module, or when the pushes are off (not for the two that are pulled);
   * `GET /api/v0/ocpi/connections/{connectionId}/pushes?status=pending|failed&limit=` lists the queued pushes
     with their tries and last error, and `POST /api/v0/ocpi/connections/{connectionId}/pushes/{pushId}:retry`
     queues a failed one again (`409` when it is not failed).
@@ -621,8 +621,20 @@ In `multi_party` mode:
   * With `[ocpi.push] enabled = false` a replica leaves the results to the others. When no replica sends, the eMSPs
     get none and take their commands for timed out; the results stay in the push queue, and the first replica that
     sends drops those older than `callback_max_age`.
+* The hubclientinfo module (`/{party}/cpo/2.2.1/hubclientinfo/{country_code}/{party_id}`, `RECEIVER`) takes the
+  parties that are connected to a hub: `PUT` stores one, for its role, and `GET` answers one (`404` with `2003` when
+  it is not there; one with several roles as `EMSP` first). Only a connection of the kind `hub` has the module, any
+  other is answered `400` with `2000`. A party with an older `last_updated` than the stored one changes nothing;
+  without `last_updated` it is the time of the request. The manager also pulls the whole list of a hub with a
+  `SENDER` endpoint for it: after a registration, once a day (the job `ocpi-hub-client-info-pull`) and on a `:sync`
+  with `{"module": "hubclientinfo"}`. An entry that is not valid is skipped, and a party that the list no longer
+  names stays: a hub suspends a party, it does not delete it. A pull that fails is in the `modules` of the
+  connection and is tried again within 15 minutes.
+  `GET /api/v0/ocpi/connections/{connectionId}/hub-parties?offset=&limit=` lists the parties, with their number in
+  `X-Total-Count`.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
-  the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
+  the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`);
+  the configuration modules (versions, credentials and hubclientinfo) have none.
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
   (unless `allow_http`) and reads at most `max_response_bytes` of the answer. The tokens that the manager calls
   the peers with are stored sealed (AES-256-GCM) with the key `active_key` of `keys`; tokens that peers call the
@@ -815,8 +827,9 @@ storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every ho
 only with a `[pki] key_backend` that creates keys, see
 [the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
 only with `[files] enabled`, see [the file store](#the-file-store)),
-`ocpi-token-pull` (every 15 minutes, or every `token_pull_interval` when that is shorter,
-only with `[ocpi] mode = "multi_party"`, see [OCPI](#ocpi)), and
+`ocpi-token-pull` (every 15 minutes, or every `token_pull_interval` when that is shorter)
+and `ocpi-hub-client-info-pull` (every 15 minutes), both only with
+`[ocpi] mode = "multi_party"`, see [OCPI](#ocpi), and
 `tenant-data-jobs` (every 30 seconds, only with `[files] enabled` or
 `[legal_archive] enabled` and not with Firestore storage, see
 [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) and

@@ -58,6 +58,7 @@ type Querier interface {
 	CountInventoryTokens(ctx context.Context, arg CountInventoryTokensParams) (int64, error)
 	CountMeterValues(ctx context.Context, arg CountMeterValuesParams) (int64, error)
 	CountOcpiCdrs(ctx context.Context, arg CountOcpiCdrsParams) (int64, error)
+	CountOcpiHubParties(ctx context.Context, connectionID pgtype.UUID) (int64, error)
 	CountOcpiLocationIndex(ctx context.Context, arg CountOcpiLocationIndexParams) (int64, error)
 	CountOcpiSessions(ctx context.Context, arg CountOcpiSessionsParams) (int64, error)
 	CountOcpiTokens(ctx context.Context, connectionID pgtype.UUID) (int64, error)
@@ -461,7 +462,7 @@ type Querier interface {
 	ListLogRequests(ctx context.Context, arg ListLogRequestsParams) ([]LogRequest, error)
 	ListOcpiCdrs(ctx context.Context, arg ListOcpiCdrsParams) ([]OcpiCdr, error)
 	ListOcpiConnections(ctx context.Context, arg ListOcpiConnectionsParams) ([]OcpiConnection, error)
-	ListOcpiHubParties(ctx context.Context, connectionID pgtype.UUID) ([]OcpiHubParty, error)
+	ListOcpiHubParties(ctx context.Context, arg ListOcpiHubPartiesParams) ([]OcpiHubParty, error)
 	ListOcpiLocationIndex(ctx context.Context, arg ListOcpiLocationIndexParams) ([]OcpiLocationIndex, error)
 	ListOcpiModuleSyncs(ctx context.Context, connectionID pgtype.UUID) ([]OcpiConnectionModule, error)
 	ListOcpiPartiesForRole(ctx context.Context, role string) ([]OcpiParty, error)
@@ -798,7 +799,7 @@ type Querier interface {
 	UpsertLogRequest(ctx context.Context, arg UpsertLogRequestParams) error
 	UpsertLogStatus(ctx context.Context, arg UpsertLogStatusParams) error
 	// Hub parties
-	UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubPartyParams) error
+	UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubPartyParams) (int64, error)
 	UpsertOcpiSession(ctx context.Context, arg UpsertOcpiSessionParams) (OcpiSession, error)
 	// Parties
 	// A party of another org with the id is not changed: no row comes back.

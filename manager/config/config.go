@@ -29,6 +29,7 @@ import (
 	ocpicommands "github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
@@ -130,11 +131,14 @@ type Config struct {
 	OcpiPushConsumer string
 	// OcpiSyncers are what the sync operation of the API runs, one per module: they
 	// enqueue the objects of a module that is pushed (with [ocpi.push] enabled only), or
-	// pull the tokens. Set in multi_party mode only.
+	// pull the tokens or the parties of a hub. Set in multi_party mode only.
 	OcpiSyncers []push.Syncer
 	// OcpiTokenPuller pulls the tokens of the eMSPs: after a registration, by a sync and,
 	// when its interval is not 0, in a job. Set in multi_party mode only.
 	OcpiTokenPuller *ocpitokens.Puller
+	// OcpiHubs keeps the parties of the OCPI hubs: it pulls their lists after a
+	// registration, by a sync and in a job. Set in multi_party mode only.
+	OcpiHubs *hubs.Parties
 	// OcpiTokenAuthorizer authorizes the tokens of the eMSPs at the charge stations. Set in
 	// multi_party mode only.
 	OcpiTokenAuthorizer *ocpitokens.Authorizer
@@ -868,8 +872,12 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
 				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
 			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
-			c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected, connections.ConnectedHook{
-				Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
+			c.OcpiHubs = &hubs.Parties{Client: c.OcpiPeer, Connections: c.Storage, Tenants: c.Storage, Clock: clock.RealClock{}}
+			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiHubs)
+			// the short list of the parties of a hub does not wait for that of its tokens
+			c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected,
+				connections.ConnectedHook{Module: string(v221.ModuleHubClientInfo), Direction: store.OcpiSyncPull, Run: c.OcpiHubs.OnConnected},
+				connections.ConnectedHook{Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
 		}
 		if err != nil {
 			return nil, err

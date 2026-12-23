@@ -6269,7 +6269,7 @@ components:
       properties:
         module:
           type: string
-          description: The module to sync; `hubclientinfo` cannot be synced yet
+          description: The module to sync
           enum:
           - locations
           - tariffs
@@ -6292,7 +6292,7 @@ components:
           type: string
         enqueued:
           type: integer
-          description: How many pushes were queued; for `tokens`, how many tokens were stored
+          description: How many pushes were queued; for `tokens` and `hubclientinfo`, how many tokens or parties were stored
     OcpiToken:
       type: object
       description: The token of a driver that an eMSP sent
@@ -6366,6 +6366,63 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OcpiToken'
+    OcpiHubParty:
+      type: object
+      description: A party that is connected to a hub, in one of its roles
+      required:
+      - country_code
+      - party_id
+      - role
+      - status
+      - last_updated
+      properties:
+        country_code:
+          type: string
+        party_id:
+          type: string
+        role:
+          type: string
+          enum:
+          - CPO
+          - EMSP
+          - HUB
+          - NAP
+          - NSP
+          - OTHER
+          - SCSP
+          x-enum-varnames:
+          - OcpiHubPartyRoleCpo
+          - OcpiHubPartyRoleEmsp
+          - OcpiHubPartyRoleHub
+          - OcpiHubPartyRoleNap
+          - OcpiHubPartyRoleNsp
+          - OcpiHubPartyRoleOther
+          - OcpiHubPartyRoleScsp
+        status:
+          type: string
+          description: The state of the connection of the party to the hub, as the hub says
+          enum:
+          - CONNECTED
+          - OFFLINE
+          - PLANNED
+          - SUSPENDED
+          x-enum-varnames:
+          - OcpiHubPartyStatusConnected
+          - OcpiHubPartyStatusOffline
+          - OcpiHubPartyStatusPlanned
+          - OcpiHubPartyStatusSuspended
+        last_updated:
+          type: string
+          format: date-time
+    OcpiHubPartyList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiHubParty'
     OcpiPushStatus:
       type: string
       description: |

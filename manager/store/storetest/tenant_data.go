@@ -731,7 +731,7 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 	}))
 	_, err := s.RecordOcpiModuleSync(ctx, connectionId, "locations", store.OcpiSyncPush, tenantDataT0, nil)
 	require.NoError(t, err)
-	require.NoError(t, s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: connectionId, CountryCode: "NL",
+	require.True(t, setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: connectionId, CountryCode: "NL",
 		PartyId: fmt.Sprintf("H%02d", n), Role: "EMSP", Status: "CONNECTED", LastUpdated: tenantDataT0}))
 	require.NoError(t, s.EnqueueOcpiPush(ctx, &store.OcpiPushItem{ConnectionId: connectionId, Module: "locations",
 		ObjectKey: location.Id, Operation: store.OcpiPushPut}))

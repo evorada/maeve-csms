@@ -21,6 +21,7 @@ import (
 	filesvc "github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	ocpitokens "github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
@@ -91,6 +92,7 @@ func TestBackgroundJobs(t *testing.T) {
 		withAll.TenantData, err = tenantdata.NewService(engine, fileProvider, events.NopEmitter{}, clock.RealClock{}, tenantdata.Config{})
 		require.NoError(t, err)
 		withAll.OcpiTokenPuller = &ocpitokens.Puller{Interval: 24 * time.Hour}
+		withAll.OcpiHubs = &hubs.Parties{}
 		jobList := backgroundJobs(&withAll)
 		require.NoError(t, jobs.Validate(jobList))
 		assert.Equal(t, []string{
@@ -99,7 +101,7 @@ func TestBackgroundJobs(t *testing.T) {
 			commands.SweepJobName, commands.PurgeJobName, cdrs.SweepJobName,
 			sessionrules.TimeLimitsJobName, sessionrules.PurgeJobName, msglog.JobName,
 			status.PruneJobName, "presence-rollover", "presence-prune", "pki-rotate", "files-retention",
-			"tenant-data-jobs", "ocpi-token-pull",
+			"tenant-data-jobs", "ocpi-token-pull", "ocpi-hub-client-info-pull",
 		}, jobNames(jobList))
 		for _, job := range jobList {
 			want := map[string]time.Duration{
@@ -112,7 +114,7 @@ func TestBackgroundJobs(t *testing.T) {
 				status.PruneJobName: 24 * time.Hour, presence.RolloverJobName: time.Minute,
 				presence.PruneJobName: time.Hour, pki.RotateJobName: time.Hour,
 				filesvc.RetentionJobName: time.Hour, tenantdata.JobName: 30 * time.Second,
-				"ocpi-token-pull": 15 * time.Minute,
+				"ocpi-token-pull": 15 * time.Minute, "ocpi-hub-client-info-pull": 15 * time.Minute,
 			}[job.Name]
 			assert.Equal(t, want, job.Interval, job.Name)
 		}
