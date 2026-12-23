@@ -513,6 +513,10 @@ func (s *Store) EnqueueOcpiPush(_ context.Context, item *store.OcpiPushItem) err
 	}
 	now := ocpiTime(s.clock.Now())
 	next := ocpiTime(cmp.Or(item.NextAttemptAt, now))
+	createdAt := now
+	if next.After(now) {
+		createdAt = next
+	}
 	key := &store.OcpiPushItem{ConnectionId: id, Module: item.Module, ObjectKey: item.ObjectKey}
 	if pending := s.pendingOcpiPushLocked(key); pending != nil {
 		merged := copyOcpiPushItem(pending)
@@ -528,6 +532,9 @@ func (s *Store) EnqueueOcpiPush(_ context.Context, item *store.OcpiPushItem) err
 		if pending.Attempts == 0 && next.Before(pending.NextAttemptAt) {
 			merged.NextAttemptAt = next
 		}
+		if createdAt.Before(pending.CreatedAt) {
+			merged.CreatedAt = createdAt
+		}
 		merged.UpdatedAt = now
 		s.ocpiPushes[merged.Id] = merged
 		return nil
@@ -536,7 +543,7 @@ func (s *Store) EnqueueOcpiPush(_ context.Context, item *store.OcpiPushItem) err
 	s.ocpiPushes[s.ocpiPushSeq] = &store.OcpiPushItem{
 		Id: s.ocpiPushSeq, ConnectionId: id, Module: item.Module, ObjectKey: item.ObjectKey, Operation: item.Operation,
 		Payload: bytes.Clone(item.Payload), ToCountryCode: copyOrNil(item.ToCountryCode), ToPartyId: copyOrNil(item.ToPartyId),
-		Status: store.OcpiPushPending, NextAttemptAt: next, CreatedAt: now, UpdatedAt: now,
+		Status: store.OcpiPushPending, NextAttemptAt: next, CreatedAt: createdAt, UpdatedAt: now,
 	}
 	return nil
 }

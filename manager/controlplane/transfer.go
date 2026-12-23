@@ -536,9 +536,9 @@ func (s *Server) emitTransferred(ctx context.Context, cs *store.ChargeStation, o
 
 	if plan.move {
 		moved := *plan.current
-		emitted = append(emitted, locationUpdated(plan.current, owner, events.LocationChangeTransferred, actor))
+		emitted = append(emitted, events.LocationUpdated(plan.current, owner, events.LocationChangeTransferred, actor))
 		moved.PartyRef = plan.partyRef
-		emitted = append(emitted, locationUpdated(&moved, req.toOrgId, events.LocationChangeTransferred, actor))
+		emitted = append(emitted, events.LocationUpdated(&moved, req.toOrgId, events.LocationChangeTransferred, actor))
 	}
 	// the other locations of the old org that lose EVSEs, each once
 	lost := map[string]bool{}
@@ -552,35 +552,17 @@ func (s *Server) emitTransferred(ctx context.Context, cs *store.ChargeStation, o
 			return fmt.Errorf("look up location %s: %w", evse.LocationId, err)
 		}
 		if loc != nil {
-			emitted = append(emitted, locationUpdated(loc, loc.OrgId, events.LocationChangeUpdated, actor))
+			emitted = append(emitted, events.LocationUpdated(loc, loc.OrgId, events.LocationChangeUpdated, actor))
 		}
 	}
 	if !plan.move && plan.target != nil && len(plan.evses) > 0 {
-		emitted = append(emitted, locationUpdated(plan.target, req.toOrgId, events.LocationChangeUpdated, actor))
+		emitted = append(emitted, events.LocationUpdated(plan.target, req.toOrgId, events.LocationChangeUpdated, actor))
 	}
 
 	if err := s.Events.Emit(ctx, emitted...); err != nil {
 		return fmt.Errorf("emit %s: %w", events.TypeStationTransferred, err)
 	}
 	return nil
-}
-
-// locationUpdated is the location.updated event of the location in the org.
-func locationUpdated(loc *store.AssetLocation, orgId, change, actor string) events.Event {
-	return events.Event{
-		Type:         events.TypeLocationUpdated,
-		OrgId:        orgId,
-		ResourceType: events.ResourceLocation,
-		ResourceId:   loc.Id,
-		Actor:        actor,
-		Data: events.LocationUpdatedData{
-			LocationId: loc.Id,
-			OcpiId:     loc.OcpiId,
-			PartyRef:   loc.PartyRef,
-			Change:     change,
-			Publish:    loc.Publish,
-		},
-	}
 }
 
 // cancelQueuedCommands cancels the commands that wait to be sent to the charge station:

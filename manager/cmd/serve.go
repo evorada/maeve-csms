@@ -249,6 +249,7 @@ the gateway and send appropriate responses.`,
 				LocationIndex: settings.Storage,
 				Sessions:      settings.Storage,
 				Cdrs:          settings.Storage,
+				Tariffs:       settings.Storage,
 				Clock:         clock.RealClock{},
 				Config:        settings.OcpiCpo,
 			})))

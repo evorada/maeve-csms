@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 )
 
 // Enqueuer turns the domain events that change what a peer sees into pushes. Pushes of
@@ -29,6 +31,11 @@ type Enqueuer struct {
 	Clock       clock.PassiveClock
 	// Sessions gets the session events and the new CDRs; nil ignores them.
 	Sessions SessionProjector
+	// Tariffs selects the tariffs of the connectors; nil ignores the events of tariffs.
+	Tariffs *tariffs.Selector
+	// Events gets location.updated for the locations whose tariff another tariff event
+	// changed.
+	Events events.Emitter
 }
 
 // Handle enqueues the pushes of the event of the org; it ignores the types it does not
@@ -83,6 +90,33 @@ func (e *Enqueuer) Handle(ctx context.Context, eventType, orgId string, payload 
 			return fmt.Errorf("decode %s: %w", eventType, err)
 		}
 		return e.Sessions.OnSessionEvent(ctx, orgId, d.StationKey, d.TransactionId, strings.TrimPrefix(eventType, "session."))
+	case events.TypeTariffUpdated:
+		var d events.TariffUpdatedData
+		if err := json.Unmarshal(payload, &d); err != nil {
+			return fmt.Errorf("decode %s: %w", eventType, err)
+		}
+		if e.Tariffs == nil {
+			return nil
+		}
+		return e.tariffUpdated(ctx, orgId, d)
+	case events.TypeTariffDeleted:
+		var d events.TariffDeletedData
+		if err := json.Unmarshal(payload, &d); err != nil {
+			return fmt.Errorf("decode %s: %w", eventType, err)
+		}
+		if e.Tariffs == nil {
+			return nil
+		}
+		_, err := e.tariffChanged(ctx, d.TariffId)
+		return err
+	case events.TypeTenantDefaultTariffChanged:
+		if e.Tariffs == nil {
+			return nil
+		}
+		return e.emitLocations(ctx, orgId, nil, func(_ *store.AssetConnector, t *tariffs.ConnectorTariff) bool {
+			// no other tariff comes before the default tariff of the tenant
+			return t.Source == tariffs.SourceTenantDefault || t.Source == tariffs.SourceNone
+		})
 	case events.TypeCdrCreated:
 		if e.Sessions == nil {
 			return nil
@@ -184,12 +218,17 @@ func (e *Enqueuer) enqueue(ctx context.Context, loc *store.AssetLocation, object
 	if err != nil {
 		return err
 	}
+	if !all {
+		targets = slices.DeleteFunc(targets, func(conn *store.OcpiConnection) bool { return !render.Visible(conn, loc) })
+	}
+	return e.enqueueTo(ctx, targets, v221.ModuleLocations, objectKey, op)
+}
+
+// enqueueTo puts a push of the object of the module to the connections.
+func (e *Enqueuer) enqueueTo(ctx context.Context, targets []*store.OcpiConnection, module v221.ModuleID, objectKey string, op store.OcpiPushOperation) error {
 	for _, conn := range targets {
-		if !all && !render.Visible(conn, loc) {
-			continue
-		}
 		err := e.Pushes.EnqueueOcpiPush(ctx, &store.OcpiPushItem{
-			ConnectionId: conn.Id, Module: string(v221.ModuleLocations), ObjectKey: objectKey, Operation: op,
+			ConnectionId: conn.Id, Module: string(module), ObjectKey: objectKey, Operation: op,
 		})
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("enqueue %s %s to the connection %s: %w", op, objectKey, conn.Id, err)

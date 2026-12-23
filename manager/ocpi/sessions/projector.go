@@ -56,6 +56,7 @@ type Projector struct {
 	Parties      store.OcpiPartyStore
 	// Rater may be nil: then the sessions have no price.
 	Rater      Rater
+	Tariffs    store.TariffStore
 	Cdrs       store.CdrStore
 	Sessions   store.OcpiSessionStore
 	OcpiCdrs   store.OcpiCdrStore
@@ -117,6 +118,9 @@ func (p *Projector) OnSessionEvent(ctx context.Context, orgId, stationKey, trans
 	in.Transaction = tx
 	in.DefaultCurrency = p.Config.DefaultCurrency
 	if in.Rating, err = p.rate(ctx, tx); err != nil {
+		return err
+	}
+	if in.TariffOcpiId, err = p.sessionTariff(ctx, rec.ConnectionId, in.Rating); err != nil {
 		return err
 	}
 
@@ -279,6 +283,26 @@ func (p *Projector) rate(ctx context.Context, tx *store.Transaction) (*rating.Re
 	return result, nil
 }
 
+// sessionTariff is the OCPI id of the tariff of the rating for the charging periods of the
+// session, "" when the peer of the connection cannot read that tariff.
+func (p *Projector) sessionTariff(ctx context.Context, connectionId string, r *rating.Result) (string, error) {
+	if r == nil || r.TariffId == "" {
+		return "", nil
+	}
+	tariff, err := p.Tariffs.LookupTariff(ctx, r.TariffId)
+	if err != nil {
+		return "", fmt.Errorf("read the tariff %s: %w", r.TariffId, err)
+	}
+	conn, err := p.Attributor.Connections.GetOcpiConnection(ctx, connectionId)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("read the connection %s: %w", connectionId, err)
+	}
+	if tariff == nil || conn == nil || !render.VisibleTariff(conn, tariff) {
+		return "", nil
+	}
+	return tariff.OcpiId, nil
+}
+
 // sameSession reports whether the stored session is the rendered one but for the time of
 // its last update.
 func sameSession(stored []byte, rendered *v221.Session) bool {
@@ -371,6 +395,12 @@ func (p *Projector) projectCdr(ctx context.Context, rec *store.OcpiSessionRecord
 		}
 		if original != nil {
 			in.CreditReferenceId = &original.OcpiId
+		}
+	}
+	if cdr.TariffId != nil {
+		// a deleted tariff is found too; a CDR that was priced without a tariff sends none
+		if in.Tariff, err = p.Tariffs.LookupTariff(ctx, *cdr.TariffId); err != nil {
+			return nil, fmt.Errorf("read the tariff %s of the CDR %s: %w", *cdr.TariffId, cdr.Id, err)
 		}
 	}
 	rendered, err := render.CDR(in)

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -89,8 +90,7 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 		return
 	}
 
-	before := s.defaultTariff(r.Context(), id)
-	err = s.Tenants.PutTenant(r.Context(), tenant)
+	tariffChanged, err := s.putTenant(r.Context(), tenant)
 	// also after an error: the store may have written the tenant and failed to say so
 	s.invalidate(id)
 	if err != nil {
@@ -107,7 +107,7 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 		return
 	}
 	s.requestTenantCA(stored)
-	if s.TariffSync != nil && tenantDefaultTariff(stored) != before {
+	if s.TariffSync != nil && tariffChanged {
 		s.TariffSync.SyncOrgInBackground(r.Context(), id)
 	}
 	// the tenant is stored whatever becomes of its OCPI parties: the platform sends the
@@ -145,22 +145,64 @@ func (s *Server) syncOcpiParties(w http.ResponseWriter, r *http.Request, tenant 
 	return false
 }
 
-// defaultTariff is the default tariff in the stored config of the tenant; "" when it has
-// none, or when the tenant cannot be read.
-func (s *Server) defaultTariff(ctx context.Context, orgId string) string {
-	if s.TariffSync == nil {
-		return ""
+// putTenant stores the tenant and reports whether its default tariff changed. The change
+// is an event of the same store transaction: whoever tells the locations of the tenant
+// about it (the OCPI push consumer) starts from that event, however many they are.
+//
+// shortcut: the read before the write takes no lock, so of two writes at the same time the
+// second can miss that the first changed the default tariff; lock the row when the platform
+// sends the documents of one tenant in parallel.
+func (s *Server) putTenant(ctx context.Context, tenant *store.Tenant) (changed bool, err error) {
+	put := func(ctx context.Context) error {
+		before, err := s.Tenants.GetTenant(ctx, tenant.OrgId)
+		if err != nil {
+			return err
+		}
+		if err := s.Tenants.PutTenant(ctx, tenant); err != nil {
+			return err
+		}
+		after, err := s.Tenants.GetTenant(ctx, tenant.OrgId)
+		if err != nil {
+			return err
+		}
+		from, to := tenantDefaultTariff(before), tenantDefaultTariff(after)
+		changed = from != to
+		if !changed || s.Events == nil {
+			return nil
+		}
+		err = s.Events.Emit(ctx, events.Event{
+			Type:         events.TypeTenantDefaultTariffChanged,
+			OrgId:        tenant.OrgId,
+			ResourceType: events.ResourceTenant,
+			ResourceId:   tenant.OrgId,
+			Data:         events.TenantDefaultTariffChangedData{TariffId: nilIfEmpty(to), PreviousTariffId: nilIfEmpty(from)},
+		})
+		if err != nil {
+			return fmt.Errorf("emit %s: %w", events.TypeTenantDefaultTariffChanged, err)
+		}
+		return nil
 	}
-	tenant, err := s.Tenants.GetTenant(ctx, orgId)
-	if err != nil || tenant == nil {
-		return ""
+	if s.Stations == nil {
+		err = put(ctx)
+	} else {
+		err = s.Stations.RunInTx(ctx, put)
 	}
-	return tenantDefaultTariff(tenant)
+	return changed, err
 }
 
-// tenantDefaultTariff is the default tariff in the config of the tenant; "" when it has
-// none, or when its config cannot be read.
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// tenantDefaultTariff is the default tariff in the config of the tenant; "" when there is
+// no tenant, when it has none, or when its config cannot be read.
 func tenantDefaultTariff(tenant *store.Tenant) string {
+	if tenant == nil {
+		return ""
+	}
 	cfg, err := tenancy.ParseConfig(tenant.Config)
 	if err != nil {
 		return ""

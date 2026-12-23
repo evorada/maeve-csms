@@ -734,6 +734,20 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		assert.True(t, items[1].NextAttemptAt.After(before), "a zero next attempt is now")
 	})
 
+	t.Run("the age of a push that is enqueued for later counts from when it is due", func(t *testing.T) {
+		s, conn := newQueue(t)
+		due := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, "", due))
+		assert.Equal(t, due, onlyOcpiPush(t, s, conn).CreatedAt)
+
+		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, "", time.Time{}))
+		item := onlyOcpiPush(t, s, conn)
+		assert.True(t, item.CreatedAt.Before(due.Add(-24*time.Hour)), "a push that is due now counts from now")
+
+		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, "", due))
+		assert.Equal(t, item.CreatedAt, onlyOcpiPush(t, s, conn).CreatedAt, "a later push does not make it younger")
+	})
+
 	t.Run("a claim takes the due items in order and leases them", func(t *testing.T) {
 		s, conn := newQueue(t)
 		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, "", ocpiAt.Add(2*time.Minute)))

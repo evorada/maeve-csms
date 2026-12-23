@@ -466,7 +466,7 @@ type OcpiPushItem struct {
 	NextAttemptAt time.Time
 	ClaimedUntil  *time.Time
 	LastError     *string
-	CreatedAt     time.Time
+	CreatedAt     time.Time // when it was enqueued, or the later time that it was enqueued for: its age counts from then
 	UpdatedAt     time.Time
 }
 
@@ -505,8 +505,9 @@ type OcpiPushStore interface {
 	// the pending item with the same (connection_id, module, object_key): operation =
 	// higher precedence of the two; payload = the new one when the new operation has >=
 	// precedence, else kept; to_* = the new ones when set, else kept; next_attempt_at =
-	// LEAST(existing, new) when the existing item has attempts = 0, else kept. An
-	// in_flight item for the same key is never modified (a new pending row is created).
+	// LEAST(existing, new) when the existing item has attempts = 0, else kept; created_at =
+	// the earlier of the two. An in_flight item for the same key is never modified (a new
+	// pending row is created).
 	// ErrNotFound when the connection does not exist.
 	EnqueueOcpiPush(ctx context.Context, item *OcpiPushItem) error
 	// ClaimOcpiPushes marks up to limit due items in_flight with claimed_until = now+lease and

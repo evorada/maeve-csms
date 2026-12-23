@@ -21,7 +21,10 @@ import (
 type LocationsRenderer struct {
 	Assets    store.AssetStore
 	Locations *render.LocationRenderer
-	Retry     RetryPolicy
+	// Pushes gets the PUT of a location for the time that one of its tariffs starts or
+	// ends.
+	Pushes store.OcpiPushStore
+	Retry  RetryPolicy
 }
 
 var _ Renderer = (*LocationsRenderer)(nil)
@@ -61,6 +64,9 @@ func (r *LocationsRenderer) Render(ctx context.Context, _ *store.Tenant, p *stor
 		if req.Body, err = r.Locations.Location(ctx, p, conn, loc); err != nil {
 			return nil, err
 		}
+		if err := r.scheduleNext(ctx, conn, loc); err != nil {
+			return nil, err
+		}
 		return req, nil
 	}
 
@@ -88,6 +94,23 @@ func (r *LocationsRenderer) Render(ctx context.Context, _ *store.Tenant, p *stor
 		return req, nil
 	}
 	return nil, ErrSkip
+}
+
+// scheduleNext enqueues the PUT of the location for the next time that its tariff_ids
+// change because a tariff starts or ends: no event tells that. It runs while the push of
+// now is sent, not when the tariff changes, so an earlier push of the location that takes
+// its place in the queue schedules it again.
+func (r *LocationsRenderer) scheduleNext(ctx context.Context, conn *store.OcpiConnection, loc *store.AssetLocation) error {
+	if !render.Visible(conn, loc) {
+		return nil
+	}
+	next, err := r.Locations.NextTariffChange(ctx, conn, loc)
+	if next.IsZero() || err != nil {
+		return err
+	}
+	return r.Pushes.EnqueueOcpiPush(ctx, &store.OcpiPushItem{
+		ConnectionId: conn.Id, Module: string(v221.ModuleLocations), ObjectKey: loc.Id, Operation: store.OcpiPushPut, NextAttemptAt: next,
+	})
 }
 
 func (r *LocationsRenderer) OnDelivered(context.Context, *store.OcpiConnection, *store.OcpiPushItem, *peer.Response) error {

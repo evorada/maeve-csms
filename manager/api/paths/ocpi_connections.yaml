@@ -480,10 +480,11 @@ paths:
         for a connection of the kind `internal`), deleted ones too; for `cdrs` a `POST`
         of each CDR of the party for the eMSPs of the connection that was never
         delivered (for a connection of the kind `hub`, of the sessions that came
-        through it). The pushes are sent in the background;
+        through it); for `tariffs` a `PUT` of each tariff of the party that the
+        connection sees. The pushes are sent in the background;
         `GET /ocpi/connections/{connectionId}/pushes` shows those that wait or failed.
-        Only `locations` and `cdrs` can be synced so far. Works for a suspended tenant
-        too.
+        Only `locations`, `tariffs` and `cdrs` can be synced so far. Works for a
+        suspended tenant too.
       operationId: syncOcpiConnection
       x-permission: cpms.roaming.write
       parameters:

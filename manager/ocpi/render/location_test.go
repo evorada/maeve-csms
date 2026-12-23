@@ -20,6 +20,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 )
 
 const (
@@ -81,11 +82,13 @@ func newFixture(t *testing.T) *fixture {
 		Status:          store.OcpiTenantPartyStatusActive}
 	require.NoError(t, s.SyncOcpiTenantParties(context.Background(), orgId, []*store.OcpiTenantParty{party}))
 	return &fixture{
-		store:    s,
-		clock:    clk,
-		renderer: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s},
-		party:    party,
-		conn:     &store.OcpiConnection{Id: "00000000-0000-4000-8000-000000000001", Kind: store.OcpiConnectionKindDirect},
+		store: s,
+		clock: clk,
+		renderer: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s,
+			Tariffs: &tariffs.Selector{Tariffs: s, Tenants: render.TenantConfigs{Tenants: s}}, Clock: clk},
+		party: party,
+		conn: &store.OcpiConnection{Id: "00000000-0000-4000-8000-000000000001", OrgId: orgId, PartyRef: "party-a",
+			Kind: store.OcpiConnectionKindDirect, Purpose: store.OcpiConnectionPurposeRoaming},
 	}
 }
 
@@ -177,7 +180,7 @@ func TestLocationMapping(t *testing.T) {
 	require.Len(t, e.Connectors, 2)
 	assert.Equal(t, v221.Connector{Id: "1", Standard: "IEC_62196_T2", Format: "SOCKET", PowerType: "AC_3_PHASE",
 		MaxVoltage: 400, MaxAmperage: 32, MaxElectricPower: ptr(22000), LastUpdated: v221.DateTime{Time: now}}, e.Connectors[0])
-	assert.Nil(t, e.Connectors[0].TariffIds, "no tariff ids before Task 12.5")
+	assert.Nil(t, e.Connectors[0].TariffIds, "the connector has no tariff")
 	assert.Equal(t, f.statusUpdatedAt(t, 1, 1), e.LastUpdated.Time, "the status is the latest change of the EVSE")
 	assert.Equal(t, e.LastUpdated, out.LastUpdated, "and of the location")
 }
@@ -329,15 +332,6 @@ func TestVisible(t *testing.T) {
 	internal := &store.OcpiConnection{Kind: store.OcpiConnectionKindInternal}
 	assert.True(t, render.Visible(internal, published))
 	assert.True(t, render.Visible(internal, unpublished))
-}
-
-func TestTariffIdsComeFromTheHook(t *testing.T) {
-	f := newFixture(t)
-	f.renderer.TariffIDs = func(_ context.Context, conn *store.OcpiConnection, c *store.AssetConnector) []string {
-		return []string{conn.Id[:8] + "-" + c.OcpiId}
-	}
-	out := f.renderer.Connector(context.Background(), f.conn, &store.AssetConnector{OcpiId: "1", UpdatedAt: now})
-	assert.Equal(t, []string{"00000000-1"}, out.TariffIds)
 }
 
 // emspLocation is the location DTO of a typical eMSP: the fields that such a receiver

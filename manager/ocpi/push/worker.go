@@ -281,7 +281,8 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 	}
 	policy := renderer.Policy()
 	switch outcome := peer.Classify(resp, err); {
-	case outcome == peer.Success:
+	case outcome == peer.Success, outcome == peer.Unknown && req.Method == http.MethodDelete:
+		// a peer that does not know the object has nothing to delete
 		w.complete(sctx, item, "delivered")
 		pushLatency.WithLabelValues(item.Module).Observe(now.Sub(item.CreatedAt).Seconds())
 		if err := renderer.OnDelivered(sctx, conn, item, resp); err != nil {

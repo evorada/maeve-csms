@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/money"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
 // The payloads (CloudEvents "data") of the event types. Field names are snake_case,
@@ -383,6 +384,25 @@ type CdrCorrectedData struct {
 	Adhoc         bool        `json:"adhoc"`
 }
 
+// LocationUpdated is the location.updated event of a change of the location in the org; an
+// empty actor is the one of the context (Emitter).
+func LocationUpdated(loc *store.AssetLocation, orgId, change, actor string) Event {
+	return Event{
+		Type:         TypeLocationUpdated,
+		OrgId:        orgId,
+		ResourceType: ResourceLocation,
+		ResourceId:   loc.Id,
+		Actor:        actor,
+		Data: LocationUpdatedData{
+			LocationId: loc.Id,
+			OcpiId:     loc.OcpiId,
+			PartyRef:   loc.PartyRef,
+			Change:     change,
+			Publish:    loc.Publish,
+		},
+	}
+}
+
 // TariffUpdatedData is the payload of tariff.updated: a tariff of an org was created, got
 // a new version, got a new name or was deleted. It is emitted in the org of the tariff,
 // in the database transaction of the change.
@@ -399,6 +419,26 @@ type TariffUpdatedData struct {
 	PartyRef string `json:"party_ref"`
 	Version  int    `json:"version"`
 	Change   string `json:"change"` // TariffChange*
+}
+
+// TariffDeletedData is the payload of tariff.deleted: a tariff of an org was deleted. It
+// is emitted in the org of the tariff, in the database transaction of the delete, next to
+// tariff.updated with the change "deleted". OcpiId is the OCPI id that the tariff was
+// published with and PartyRef the party of the org that published it.
+type TariffDeletedData struct {
+	TariffId string `json:"tariff_id"`
+	OcpiId   string `json:"ocpi_id"`
+	PartyRef string `json:"party_ref"`
+}
+
+// TenantDefaultTariffChangedData is the payload of tenant.default_tariff_changed: the
+// config of a tenant names another default tariff, or none any more. It is emitted in the
+// org of the tenant, in the database transaction that stores the config. TariffId is the
+// new default tariff and PreviousTariffId the one before, as the configs name them; null
+// is none.
+type TenantDefaultTariffChangedData struct {
+	TariffId         *string `json:"tariff_id"`
+	PreviousTariffId *string `json:"previous_tariff_id"`
 }
 
 // SessionRuleTriggeredData is the payload of session.rule_triggered: a session rule of an

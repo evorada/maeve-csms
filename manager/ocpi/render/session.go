@@ -33,6 +33,9 @@ type SessionInput struct {
 	// Rating is the cost so far, or the final cost of a session that ended; nil when the
 	// session has no price.
 	Rating *rating.Result
+	// TariffOcpiId is the OCPI id of the tariff of the rating; "" when it has none or the
+	// peer does not see it.
+	TariffOcpiId string
 	// DefaultCurrency is the currency of a session without a price.
 	DefaultCurrency string
 	// LastUpdated is the time of the last change; it is also the end of a session that
@@ -82,7 +85,7 @@ func Session(in SessionInput) *v221.Session {
 		if r.Currency != "" {
 			out.Currency = r.Currency
 		}
-		out.ChargingPeriods = ChargingPeriods(r.ChargingPeriods)
+		out.ChargingPeriods = ChargingPeriods(r.ChargingPeriods, in.TariffOcpiId)
 		total := price(r.Breakdown.Total)
 		out.TotalCost = &total
 	}
@@ -127,14 +130,14 @@ func sessionEnergyWh(tx *store.Transaction, r *rating.Result) int64 {
 	return max(*last-base, 0)
 }
 
-// ChargingPeriods renders the charging periods of a rating.
-func ChargingPeriods(periods []rating.ChargingPeriod) []v221.ChargingPeriod {
+// ChargingPeriods renders the charging periods of a rating. Their tariff is the one of the
+// rating, which the peer knows by its OCPI id; "" leaves it out.
+func ChargingPeriods(periods []rating.ChargingPeriod, tariffOcpiId string) []v221.ChargingPeriod {
 	out := make([]v221.ChargingPeriod, 0, len(periods))
 	for _, p := range periods {
 		period := v221.ChargingPeriod{StartDateTime: dateTime(p.StartDateTime), Dimensions: []v221.CdrDimension{}}
-		if p.TariffId != "" {
-			tariffId := p.TariffId
-			period.TariffId = &tariffId
+		if p.TariffId != "" && tariffOcpiId != "" {
+			period.TariffId = &tariffOcpiId
 		}
 		for _, d := range p.Dimensions {
 			period.Dimensions = append(period.Dimensions, v221.CdrDimension{Type: v221.CdrDimensionType(d.Type), Volume: round4(d.Volume)})

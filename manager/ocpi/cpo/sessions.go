@@ -97,7 +97,7 @@ type listFunc func(f store.OcpiObjectFilter, req v221.PageRequest) ([]json.RawMe
 
 func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, module v221.ModuleID, list listFunc) {
 	ctx := r.Context()
-	tenant, party, conn := TenantFrom(ctx), PartyFrom(ctx), ConnectionFrom(ctx)
+	party, conn := PartyFrom(ctx), ConnectionFrom(ctx)
 	if !s.moduleEnabled(w, conn, module) {
 		return
 	}
@@ -114,15 +114,21 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, module v221
 			return
 		}
 	}
-	self, err := url.Parse(ocpiurl.ModuleURL(ocpiurl.BaseURL(s.deps.Config.PublicURLTemplate, tenant, party), module))
+	s.writePage(w, r, module, req, total, len(data), data)
+}
+
+// writePage answers a page of a list of the module: returned of its total objects.
+func (s *Server) writePage(w http.ResponseWriter, r *http.Request, module v221.ModuleID, req v221.PageRequest, total int64, returned int, data any) {
+	ctx := r.Context()
+	self, err := url.Parse(ocpiurl.ModuleURL(ocpiurl.BaseURL(s.deps.Config.PublicURLTemplate, TenantFrom(ctx), PartyFrom(ctx)), module))
 	if err != nil {
 		s.internalError(w, r, "the URL of the "+string(module)+" module", err)
 		return
 	}
 	self.RawQuery = r.URL.RawQuery
-	v221.WritePageHeaders(w, self, req, total, len(data))
+	v221.WritePageHeaders(w, self, req, total, returned)
 	v221.WriteData(w, s.now(), data)
-	s.recordServed(ctx, conn, module)
+	s.recordServed(ctx, ConnectionFrom(ctx), module)
 }
 
 // putChargingPreferences answers NOT_POSSIBLE for a session of the peer: smart charging

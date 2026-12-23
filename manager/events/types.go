@@ -30,6 +30,7 @@ const (
 	TypeCdrCreated             = "cdr.created"
 	TypeCdrCorrected           = "cdr.corrected"
 	TypeTariffUpdated          = "tariff.updated"
+	TypeTariffDeleted          = "tariff.deleted"
 	TypeSessionRuleTriggered   = "session.rule_triggered"
 	TypePkiIntermediateRotated = "pki.intermediate_rotated"
 	TypePkiCertificateIssued   = "pki.certificate_issued"
@@ -40,6 +41,8 @@ const (
 	TypeTenantArchiveFailed    = "tenant.archive_failed"
 	TypeTenantPurged           = "tenant.purged"
 	TypeTenantPurgeFailed      = "tenant.purge_failed"
+	// TypeTenantDefaultTariffChanged is a tenant whose config names another default tariff
+	TypeTenantDefaultTariffChanged = "tenant.default_tariff_changed"
 	// The OCPI connections of a CPO party of an org (multi-party OCPI)
 	TypeOcpiConnectionEstablished = "ocpi.connection.established"
 	TypeOcpiConnectionFailed      = "ocpi.connection.failed"
@@ -57,6 +60,7 @@ const (
 	ResourceLocation  = "location"  // id: asset location id
 	ResourceCdr       = "cdr"       // id: CDR id
 	ResourceTariff    = "tariff"    // id: tariff id
+	ResourceTenant    = "tenant"    // id: the org id of the tenant
 	// ResourceSessionRule is a session rule; id: the id of the rule
 	ResourceSessionRule = "session_rule"
 	// ResourceTrustAnchor is a trust anchor of the station PKI of an org; id: the id of
@@ -95,6 +99,7 @@ var AllTypes = []string{
 	TypeCdrCreated,
 	TypeCdrCorrected,
 	TypeTariffUpdated,
+	TypeTariffDeleted,
 	TypeSessionRuleTriggered,
 	TypePkiIntermediateRotated,
 	TypePkiCertificateIssued,
@@ -105,6 +110,7 @@ var AllTypes = []string{
 	TypeTenantArchiveFailed,
 	TypeTenantPurged,
 	TypeTenantPurgeFailed,
+	TypeTenantDefaultTariffChanged,
 	TypeOcpiConnectionEstablished,
 	TypeOcpiConnectionFailed,
 	TypeOcpiConnectionClosed,

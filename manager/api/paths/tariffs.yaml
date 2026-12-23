@@ -420,8 +420,9 @@ paths:
         with it refer to it. Its `ocpiId` stays taken. A tariff cannot be deleted while a
         connector, a location (its default tariff) or a token group (its override tariff)
         refers to it, or while it is the default tariff of the tenant (`default_tariff_ref` of
-        the tenant config). A `tariff.updated` event with the change `deleted` is stored with
-        the deletion. Deleting a tariff that is deleted already changes nothing.
+        the tenant config). A `tariff.updated` event with the change `deleted` and a
+        `tariff.deleted` event are stored with the deletion. Deleting a tariff that is deleted
+        already changes nothing.
       operationId: deleteTariff
       x-permission: cpms.tariff.write
       parameters:

@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/utils/clock"
+
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 )
-
-// TariffIDs returns connector.tariff_ids for a connection; implemented in Task 12.5 (nil
-// until then: the field is left out).
-type TariffIDs func(ctx context.Context, conn *store.OcpiConnection, c *store.AssetConnector) []string
 
 // evseCapabilities are what every EVSE can do through the commands module.
 var evseCapabilities = []v221.Capability{v221.CapabilityRemoteStartStopCapable, v221.CapabilityUnlockCapable}
@@ -29,8 +28,10 @@ type LocationRenderer struct {
 	Index    store.OcpiLocationIndexStore
 	Status   store.StatusStore
 	Stations store.ChargeStationRegistryStore // the state of a station: pending, active, decommissioned
-	// TariffIDs may be nil.
-	TariffIDs TariffIDs
+	// Tariffs selects the tariff of a connector (tariff_ids) at the time of Clock; nil
+	// renders none.
+	Tariffs *tariffs.Selector
+	Clock   clock.PassiveClock
 }
 
 // Visible reports whether a connection may see a location: a published one, or any for an
@@ -187,17 +188,22 @@ func (r *LocationRenderer) evse(ctx context.Context, cache *stations, conn *stor
 		PhysicalReference: e.PhysicalReference,
 	}
 	for _, c := range e.Connectors {
-		connector := r.Connector(ctx, conn, c)
-		out.Connectors = append(out.Connectors, connector)
+		connector, err := r.Connector(ctx, conn, loc, c)
+		if err != nil {
+			return nil, err
+		}
+		out.Connectors = append(out.Connectors, *connector)
 		lastUpdated = latest(lastUpdated, connector.LastUpdated.Time)
 	}
 	out.LastUpdated = v221.DateTime{Time: lastUpdated.UTC().Truncate(time.Second)}
 	return out, nil
 }
 
-// Connector renders a connector.
-func (r *LocationRenderer) Connector(ctx context.Context, conn *store.OcpiConnection, c *store.AssetConnector) v221.Connector {
-	out := v221.Connector{
+// Connector renders a connector of the location. Its tariff_ids is the tariff that a
+// session of the peer starts with now; there is none when the connection does not see
+// that tariff, because another one would be a wrong price.
+func (r *LocationRenderer) Connector(ctx context.Context, conn *store.OcpiConnection, loc *store.AssetLocation, c *store.AssetConnector) (*v221.Connector, error) {
+	out := &v221.Connector{
 		Id:          c.OcpiId,
 		Standard:    v221.ConnectorType(c.Standard),
 		Format:      v221.ConnectorFormat(c.Format),
@@ -213,10 +219,18 @@ func (r *LocationRenderer) Connector(ctx context.Context, conn *store.OcpiConnec
 		power := int(*c.MaxElectricPower)
 		out.MaxElectricPower = &power
 	}
-	if r.TariffIDs != nil {
-		out.TariffIds = r.TariffIDs(ctx, conn, c)
+	if r.Tariffs != nil {
+		chosen, err := r.connectorTariff(ctx, conn, loc, c)
+		if err != nil {
+			return nil, err
+		}
+		if chosen.Tariff != nil && VisibleTariff(conn, chosen.Tariff) {
+			out.TariffIds = []string{chosen.Tariff.OcpiId}
+		}
+		// a tariff that started or ended changed the connector then
+		out.LastUpdated.Time = latest(out.LastUpdated.Time, chosen.Since.UTC().Truncate(time.Second))
 	}
-	return out
+	return out, nil
 }
 
 // EvseStatus is the OCPI status of an EVSE from the OCPP statuses of its connectors:

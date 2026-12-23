@@ -332,6 +332,56 @@ func TestCdrs(t *testing.T) {
 	})
 }
 
+func TestTariffsOfSessionsAndCdrs(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	version := func(tariffType *store.TariffType, price money.Amount) *store.TariffVersion {
+		return &store.TariffVersion{Currency: "EUR", Type: tariffType, CreatedBy: "user:alice",
+			Elements: []store.TariffElement{{PriceComponents: []store.PriceComponent{{Type: store.PriceComponentEnergy, Price: price, StepSize: 1}}}}}
+	}
+	tariff := &store.Tariff{OrgId: testOrg, PartyRef: "party-a", OcpiId: "REGULAR", Name: "Regular"}
+	first := version(nil, 3456)
+	require.NoError(t, f.store.CreateTariff(ctx, tariff, first))
+	f.rater.result = &rating.Result{Currency: "EUR", TariffId: tariff.Id, TariffVersion: 1, ChargingPeriods: []rating.ChargingPeriod{
+		{StartDateTime: testNow, TariffId: tariff.Id, Dimensions: []rating.Dimension{{Type: "ENERGY", Volume: 1}}}}}
+	// priced gives the tariff of the charging period of a new session
+	priced := func(txId string) *string {
+		t.Helper()
+		f.start(t, testStation, txId, roamingToken)
+		f.event(t, testStation, txId, sessions.KindStarted)
+		periods := f.session(t, f.record(t, testStation, txId)).ChargingPeriods
+		require.Len(t, periods, 1)
+		return periods[0].TariffId
+	}
+	assert.Equal(t, ptr("REGULAR"), priced("tx-1"))
+	f.stop(t, testStation, "tx-1", roamingToken, 5000)
+	debit := f.cdr(t, testStation, "tx-1", 0, store.CdrFinancialTypeDebit, nil, func(c *store.Cdr) {
+		c.TariffId, c.TariffVersion, c.Tariff = &tariff.Id, ptr(1), first
+	})
+	fallback := f.cdr(t, testStation, "tx-1", 1, store.CdrFinancialTypeDebit, nil)
+
+	payment := store.TariffTypeAdHocPayment
+	require.NoError(t, f.store.AddTariffVersion(ctx, tariff.Id, 1, version(&payment, 9999)))
+	assert.Nil(t, priced("tx-2"), "the eMSP cannot read a tariff of ad hoc payments")
+	require.NoError(t, f.store.DeleteTariff(ctx, tariff.Id))
+
+	rendered := func(cdr *store.Cdr) v221.CDR {
+		t.Helper()
+		require.NoError(t, f.projector.OnCdrCreated(ctx, testOrg, cdr.Id))
+		stored, err := f.store.GetOcpiCdr(ctx, cdr.Id)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		var out v221.CDR
+		require.NoError(t, json.Unmarshal(stored.Data, &out))
+		return out
+	}
+	cdr := rendered(debit)
+	require.Len(t, cdr.Tariffs, 1, "the version that it was priced with, although the tariff changed and is deleted")
+	assert.Equal(t, []string{"DE", "ACM", "REGULAR"}, []string{cdr.Tariffs[0].CountryCode, cdr.Tariffs[0].PartyId, cdr.Tariffs[0].Id})
+	assert.Equal(t, 0.3456, cdr.Tariffs[0].Elements[0].PriceComponents[0].Price)
+	assert.Nil(t, rendered(fallback).Tariffs, "a CDR with the price of the manager has no tariff")
+}
+
 func TestConnectorOfASession(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

@@ -307,6 +307,14 @@ func TestPayloadFieldNames(t *testing.T) {
 			want: `{"tariff_id":"0193b2c5-0000-7000-8000-000000000021","ocpi_id":"TARIFF-1","party_ref":"cpo-1",` +
 				`"version":3,"change":"versioned"}`,
 		},
+		"tariff.deleted": {
+			payload: events.TariffDeletedData{TariffId: "0193b2c5-0000-7000-8000-000000000021", OcpiId: "TARIFF-1", PartyRef: "cpo-1"},
+			want:    `{"tariff_id":"0193b2c5-0000-7000-8000-000000000021","ocpi_id":"TARIFF-1","party_ref":"cpo-1"}`,
+		},
+		"tenant.default_tariff_changed": {
+			payload: events.TenantDefaultTariffChangedData{TariffId: ptr("0193b2c5-0000-7000-8000-000000000021")},
+			want:    `{"tariff_id":"0193b2c5-0000-7000-8000-000000000021","previous_tariff_id":null}`,
+		},
 		"session.rule_triggered of an energy limit that refused a token": {
 			payload: events.SessionRuleTriggeredData{
 				RuleId: "0193b2c5-0000-7000-8000-000000000071", OrgId: "0193b2c4-0000-7000-8000-0000000000a1",
@@ -499,15 +507,16 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 
 // Every type of the catalogue is one that the emitter accepts.
 func TestAllTypesCanBeEmitted(t *testing.T) {
-	assert.Len(t, events.AllTypes, 33)
+	assert.Len(t, events.AllTypes, 35)
 	assert.Equal(t, []string{
 		"station.registered", "station.connected", "station.disconnected", "connector.status_changed",
 		"session.started", "session.updated", "session.completed", "command.completed", "command.progress",
 		"location.updated", "station.decommissioned", "station.pending", "station.approved",
 		"station.approval_failed", "station.rejected", "station.transferred", "cdr.created", "cdr.corrected",
-		"tariff.updated", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
+		"tariff.updated", "tariff.deleted", "session.rule_triggered", "pki.intermediate_rotated", "pki.certificate_issued",
 		"pki.certificate_revoked", "tenant.export_completed", "tenant.export_failed",
 		"tenant.archive_completed", "tenant.archive_failed", "tenant.purged", "tenant.purge_failed",
+		"tenant.default_tariff_changed",
 		"ocpi.connection.established", "ocpi.connection.failed", "ocpi.connection.closed",
 		"ocpi.module.sync_failed",
 	}, events.AllTypes)

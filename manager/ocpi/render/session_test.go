@@ -59,12 +59,14 @@ func TestSessionThatRuns(t *testing.T) {
 			{StartDateTime: started, TariffId: "TARIFF-1", Dimensions: []rating.Dimension{{Type: "ENERGY", Volume: 3.51234}, {Type: "TIME", Volume: 0.5}}},
 			{StartDateTime: now, Dimensions: nil},
 		}, Breakdown: rating.PriceBreakdown{Total: money.Price{ExclVat: 12345, InclVat: 14691}}}
+		assert.Nil(t, render.Session(in).ChargingPeriods[0].TariffId, "a tariff that the peer cannot read is left out")
+		in.TariffOcpiId = "REGULAR"
 		s := render.Session(in)
 		validateIn(t, "session.schema.json", "Session", s)
 		assert.Equal(t, "CHF", s.Currency)
 		assert.Equal(t, 3.512, s.Kwh)
 		require.Len(t, s.ChargingPeriods, 1, "a period without dimensions is left out")
-		assert.Equal(t, "TARIFF-1", *s.ChargingPeriods[0].TariffId)
+		assert.Equal(t, "REGULAR", *s.ChargingPeriods[0].TariffId, "the OCPI id of the tariff, not our own")
 		assert.Equal(t, []v221.CdrDimension{{Type: v221.CdrDimensionEnergy, Volume: 3.5123}, {Type: v221.CdrDimensionTime, Volume: 0.5}},
 			s.ChargingPeriods[0].Dimensions)
 		require.NotNil(t, s.TotalCost)
@@ -160,10 +162,27 @@ func TestCdr(t *testing.T) {
 	assert.Equal(t, 2.175, cdr.TotalCost.ExclVat)
 	assert.Equal(t, 2.5883, *cdr.TotalCost.InclVat)
 	require.Len(t, cdr.ChargingPeriods, 1)
-	assert.Equal(t, "TARIFF-1", *cdr.ChargingPeriods[0].TariffId)
+	assert.Nil(t, cdr.ChargingPeriods[0].TariffId)
+	assert.Nil(t, cdr.Tariffs, "a CDR that was priced without a tariff has none")
 	assert.False(t, *cdr.Credit)
 	assert.Nil(t, cdr.CreditReferenceId)
 	assert.Equal(t, now, cdr.LastUpdated.Time)
+
+	t.Run("the tariff that the CDR was priced with", func(t *testing.T) {
+		c := nativeCdr(t)
+		c.Tariff = &store.TariffVersion{Version: 1, Currency: "EUR", CreatedAt: now.Add(-48 * time.Hour),
+			Elements: []store.TariffElement{{PriceComponents: []store.PriceComponent{{Type: store.PriceComponentEnergy, Price: 3000, StepSize: 1}}}}}
+		cdr, err := render.CDR(render.CdrInput{Party: sessionParty, Cdr: c, Session: session,
+			Tariff: &store.Tariff{Id: "TARIFF-1", OcpiId: "REGULAR", CurrentVersion: 2, DeletedAt: ptr(now)}})
+		require.NoError(t, err)
+		validateIn(t, "cdr.schema.json", "CDR", cdr)
+		require.Len(t, cdr.Tariffs, 1, "also when the tariff has a newer version or is deleted since")
+		tariff := cdr.Tariffs[0]
+		assert.Equal(t, []string{"DE", "ACM", "REGULAR"}, []string{tariff.CountryCode, tariff.PartyId, tariff.Id})
+		assert.Equal(t, 0.3, tariff.Elements[0].PriceComponents[0].Price)
+		assert.Equal(t, now.Add(-48*time.Hour), tariff.LastUpdated.Time)
+		assert.Equal(t, "REGULAR", *cdr.ChargingPeriods[0].TariffId)
+	})
 
 	t.Run("a credit CDR names the CDR it takes back", func(t *testing.T) {
 		credit := nativeCdr(t)

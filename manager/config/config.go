@@ -818,7 +818,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
 			if err == nil {
 				c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
-				c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage}
+				c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage,
+					Tariffs: &tariffs.Selector{Tariffs: c.Storage, Tenants: render.TenantConfigs{Tenants: c.Storage}}, Clock: clock.RealClock{}}
 				if multiParty.push != nil {
 					getOcpiPush(c, multiParty.push, multiParty.sessions)
 				}
@@ -882,10 +883,11 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 // the API.
 func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Config) {
 	renderers := map[v221.ModuleID]push.Renderer{
-		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Retry: p.retry},
+		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Pushes: c.Storage, Retry: p.retry},
 		v221.ModuleSessions:  &push.SessionsRenderer{Sessions: c.Storage, Clock: clock.RealClock{}, Retry: p.retry},
 		// a CDR is never given up on while the peer can be reached
-		v221.ModuleCdrs: &push.CdrsRenderer{Cdrs: c.Storage, Clock: clock.RealClock{}, Retry: push.RetryPolicy{SyncFailedAfter: p.retry.SyncFailedAfter}},
+		v221.ModuleCdrs:    &push.CdrsRenderer{Cdrs: c.Storage, Clock: clock.RealClock{}, Retry: push.RetryPolicy{SyncFailedAfter: p.retry.SyncFailedAfter}},
+		v221.ModuleTariffs: &push.TariffsRenderer{Tariffs: c.Storage, Retry: p.retry},
 	}
 	c.OcpiPushWorker = &push.Worker{
 		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
@@ -894,7 +896,7 @@ func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Co
 	}
 	projector := &ocpisessions.Projector{
 		Tx: c.Storage, Tenants: c.Storage, Transactions: c.Storage, Assets: c.Storage, Parties: c.Storage, Cdrs: c.Storage,
-		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage,
+		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage, Tariffs: c.Storage,
 		// the tokens that eMSPs send come with Task 12.6
 		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage},
 		Clock:      clock.RealClock{}, Config: sessionSettings,
@@ -903,11 +905,12 @@ func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Co
 		projector.Rater = c.Sessions
 	}
 	c.OcpiPushEnqueuer = &push.Enqueuer{Pushes: c.Storage, Connections: c.Storage, Index: c.Storage, Assets: c.Storage,
-		Clock: clock.RealClock{}, Sessions: projector}
+		Clock: clock.RealClock{}, Sessions: projector, Tariffs: c.OcpiLocations.Tariffs, Events: c.Events}
 	c.OcpiPushConsumer = p.consumer
 	c.OcpiSyncers = []push.Syncer{
 		&push.LocationSyncer{Assets: c.Storage, Index: c.Storage, Pushes: c.Storage},
 		&push.CdrSyncer{Cdrs: c.Storage, Pushes: c.Storage},
+		&push.TariffSyncer{Tariffs: c.Storage, Pushes: c.Storage},
 	}
 }
 

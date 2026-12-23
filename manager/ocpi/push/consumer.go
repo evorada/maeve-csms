@@ -27,6 +27,9 @@ func Subjects(prefix string) []string {
 		prefix + "." + events.TypeSessionUpdated + ".>",
 		prefix + "." + events.TypeSessionCompleted + ".>",
 		prefix + "." + events.TypeCdrCreated + ".>",
+		prefix + "." + events.TypeTariffUpdated + ".>",
+		prefix + "." + events.TypeTariffDeleted + ".>",
+		prefix + "." + events.TypeTenantDefaultTariffChanged + ".>",
 	}
 }
 

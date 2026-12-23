@@ -6,12 +6,10 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/thoughtworks/maeve-csms/manager/ocpi/ocpiurl"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -42,7 +40,7 @@ func (s *Server) locationsEnabled(w http.ResponseWriter, conn *store.OcpiConnect
 // ordered by their last update (the location index).
 func (s *Server) listLocations(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	tenant, party, conn := TenantFrom(ctx), PartyFrom(ctx), ConnectionFrom(ctx)
+	party, conn := PartyFrom(ctx), ConnectionFrom(ctx)
 	if !s.locationsEnabled(w, conn) {
 		return
 	}
@@ -82,16 +80,7 @@ func (s *Server) listLocations(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, *rendered)
 	}
-
-	self, err := url.Parse(ocpiurl.ModuleURL(ocpiurl.BaseURL(s.deps.Config.PublicURLTemplate, tenant, party), v221.ModuleLocations))
-	if err != nil {
-		s.internalError(w, r, "the URL of the locations module", err)
-		return
-	}
-	self.RawQuery = r.URL.RawQuery
-	v221.WritePageHeaders(w, self, req, total, len(entries))
-	v221.WriteData(w, s.now(), data)
-	s.recordServed(ctx, conn, v221.ModuleLocations)
+	s.writePage(w, r, v221.ModuleLocations, req, total, len(entries), data)
 }
 
 // recordServed records a list as a sync of the module, once a minute per connection.
@@ -191,7 +180,12 @@ func (s *Server) getConnector(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "connectorId")
 	for _, c := range e.Connectors {
 		if c.OcpiId == id {
-			v221.WriteData(w, s.now(), s.deps.Locations.Connector(r.Context(), ConnectionFrom(r.Context()), c))
+			rendered, err := s.deps.Locations.Connector(r.Context(), ConnectionFrom(r.Context()), loc, c)
+			if err != nil {
+				s.internalError(w, r, "render a connector", err)
+				return
+			}
+			v221.WriteData(w, s.now(), rendered)
 			return
 		}
 	}

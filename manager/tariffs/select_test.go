@@ -680,6 +680,66 @@ func TestSelectFailsWhenAStoreFails(t *testing.T) {
 
 // A session is ad hoc when its token has the OCPI type AD_HOC_USER, or when the issuer of
 // its token is a party that the tenant lists.
+// The tariff of a connector without a token is the one that Select gives a session without
+// a tariff of its token group; it also says what was looked at and when the choice changes
+// by itself.
+func TestForConnector(t *testing.T) {
+	ctx := context.Background()
+	f := newSelectFixture(t)
+	f.setLocationDefault(&f.atLocation.Id)
+	f.setConfig(1, map[string]any{"default_tariff_ref": f.ofTenant.Id})
+	choose := func(connector *store.AssetConnector, adhoc bool, at time.Time) *tariffs.ConnectorTariff {
+		t.Helper()
+		out, err := f.selector.ForConnector(ctx, selectOrgA, f.location, connector, adhoc, at)
+		require.NoError(t, err)
+		return out
+	}
+	assertTariff := func(want *store.Tariff, source tariffs.Source, considered []string, got *tariffs.ConnectorTariff) {
+		t.Helper()
+		require.NotNil(t, got.Tariff)
+		assert.Equal(t, want.Id, got.Tariff.Id)
+		assert.Equal(t, source, got.Source)
+		assert.Equal(t, considered, got.Considered)
+	}
+
+	both := f.connector(1, 1)
+	assertTariff(f.regular, tariffs.SourceConnector, []string{f.regular.Id}, choose(both, false, selectStart))
+	assertTariff(f.adhoc, tariffs.SourceConnectorAdhoc, []string{f.adhoc.Id}, choose(both, true, selectStart))
+	assertTariff(f.atLocation, tariffs.SourceLocation, []string{f.atLocation.Id}, choose(f.connector(2, 1), true, selectStart))
+	assert.Zero(t, choose(both, false, selectStart).Since)
+	assert.Zero(t, choose(both, false, selectStart).Until)
+
+	// the tariff of the connector starts in a day and ends in two
+	starts, ends := selectStart.Add(24*time.Hour), selectStart.Add(48*time.Hour)
+	v := simple(t, "S1-energy-only.json")
+	v.StartDateTime, v.EndDateTime = &starts, &ends
+	limited := f.tariff("Limited", v)
+	f.updateConnector(1, 1, func(c *store.AssetConnector) { c.TariffRef = &limited.Id })
+	both = f.connector(1, 1)
+
+	before := choose(both, false, selectStart)
+	assertTariff(f.atLocation, tariffs.SourceLocation, []string{limited.Id, f.atLocation.Id}, before)
+	assert.Zero(t, before.Since)
+	assert.Equal(t, starts, before.Until)
+	during := choose(both, false, starts)
+	assertTariff(limited, tariffs.SourceConnector, []string{limited.Id}, during)
+	assert.Equal(t, starts, during.Since)
+	assert.Equal(t, ends, during.Until)
+	after := choose(both, false, ends)
+	assertTariff(f.atLocation, tariffs.SourceLocation, []string{limited.Id, f.atLocation.Id}, after)
+	assert.Equal(t, ends, after.Since)
+	assert.Zero(t, after.Until)
+
+	t.Run("the default tariff of the tenant is the last one", func(t *testing.T) {
+		f.setLocationDefault(nil)
+		assertTariff(f.ofTenant, tariffs.SourceTenantDefault, []string{f.ofTenant.Id}, choose(f.connector(2, 1), false, selectStart))
+		f.setConfig(2, map[string]any{})
+		none := choose(f.connector(2, 1), false, selectStart)
+		assert.Nil(t, none.Tariff)
+		assert.Equal(t, tariffs.SourceNone, none.Source)
+	})
+}
+
 func TestAdhocSession(t *testing.T) {
 	cfg := &tenancy.TenantConfig{AdhocEmspParties: []string{"XX*PAY", "nl*abc"}}
 	for name, tc := range map[string]struct {

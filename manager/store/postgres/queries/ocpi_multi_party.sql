@@ -161,8 +161,8 @@ SELECT * FROM ocpi_hub_parties WHERE connection_id = $1 ORDER BY country_code, p
 -- Push queue
 
 -- name: EnqueueOcpiPush :exec
-INSERT INTO ocpi_push_queue (connection_id, module, object_key, operation, payload, to_country_code, to_party_id, next_attempt_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO ocpi_push_queue (connection_id, module, object_key, operation, payload, to_country_code, to_party_id, next_attempt_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, GREATEST(NOW(), $8))
 ON CONFLICT (connection_id, module, object_key) WHERE status = 'pending' DO UPDATE SET
     operation = CASE WHEN ocpi_push_rank(EXCLUDED.operation) >= ocpi_push_rank(ocpi_push_queue.operation)
                      THEN EXCLUDED.operation ELSE ocpi_push_queue.operation END,
@@ -173,6 +173,7 @@ ON CONFLICT (connection_id, module, object_key) WHERE status = 'pending' DO UPDA
     next_attempt_at = CASE WHEN ocpi_push_queue.attempts = 0
                            THEN LEAST(ocpi_push_queue.next_attempt_at, EXCLUDED.next_attempt_at)
                            ELSE ocpi_push_queue.next_attempt_at END,
+    created_at = LEAST(ocpi_push_queue.created_at, EXCLUDED.created_at),
     updated_at = NOW();
 
 -- name: ClaimOcpiPushes :many

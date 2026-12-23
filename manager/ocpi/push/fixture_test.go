@@ -23,6 +23,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tariffs"
 )
 
 const (
@@ -87,27 +88,30 @@ func newFixture(t *testing.T) *fixture {
 	emsp := ocpitest.NewFakeEMSP()
 	t.Cleanup(emsp.Close)
 	f := &fixture{store: s, clock: clk, emsp: emsp, sealer: sealer, events: &recorder{}}
+	selector := &tariffs.Selector{Tariffs: s, Tenants: render.TenantConfigs{Tenants: s}}
 	f.worker = &push.Worker{
 		Pushes: s, Connections: s, Parties: s, Tenants: s, Client: client,
 		Renderers: map[v221.ModuleID]push.Renderer{
 			v221.ModuleLocations: &push.LocationsRenderer{
 				Assets:    s,
-				Locations: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s},
+				Locations: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s, Tariffs: selector, Clock: clk},
+				Pushes:    s,
 				Retry:     push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3},
 			},
 			v221.ModuleSessions: &push.SessionsRenderer{Sessions: s, Clock: clk, Retry: push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3}},
 			v221.ModuleCdrs:     &push.CdrsRenderer{Cdrs: s, Clock: clk, Retry: push.RetryPolicy{SyncFailedAfter: 3}},
+			v221.ModuleTariffs:  &push.TariffsRenderer{Tariffs: s, Retry: push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3}},
 		},
 		Events: f.events, Clock: clk,
 		Config: push.Config{Workers: 4, BatchSize: 50, PerConnectionInFlight: 4, PollInterval: time.Second, Lease: 2 * time.Minute,
 			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour, DeferWhileHeld: 5 * time.Minute},
 	}
-	f.enqueuer = &push.Enqueuer{Pushes: s, Connections: s, Index: s, Assets: s, Clock: clk}
+	f.enqueuer = &push.Enqueuer{Pushes: s, Connections: s, Index: s, Assets: s, Clock: clk, Tariffs: selector, Events: f.events}
 	return f
 }
 
 // connection adds a connected connection of DE*ACM of the kind to the fake eMSP, which
-// takes its token.
+// takes its token; an internal one is that of the ad hoc payments.
 func (f *fixture) connection(t *testing.T, kind store.OcpiConnectionKind) *store.OcpiConnection {
 	t.Helper()
 	f.n++
@@ -119,15 +123,20 @@ func (f *fixture) connection(t *testing.T, kind store.OcpiConnectionKind) *store
 	if kind == store.OcpiConnectionKindHub {
 		role = store.OcpiPeerRole{Role: "HUB", CountryCode: "NL", PartyId: "HUB"}
 	}
+	purpose := store.OcpiConnectionPurposeRoaming
+	if kind == store.OcpiConnectionKindInternal {
+		purpose = store.OcpiConnectionPurposeAdhoc
+	}
 	conn := &store.OcpiConnection{
 		Id: fmt.Sprintf("00000000-0000-4000-8000-%012d", f.n), OrgId: testOrg, PartyRef: "party-a", Name: "peer",
-		Kind: kind, Purpose: store.OcpiConnectionPurposeRoaming, Status: store.OcpiConnectionStatusConnected,
+		Kind: kind, Purpose: purpose, Status: store.OcpiConnectionStatusConnected,
 		InitiatedBy: store.OcpiConnectionInitiatorUs, Version: "2.2.1",
 		PeerVersionsUrl: f.emsp.VersionsURL(), PeerVersionUrl: f.emsp.VersionURL(), PeerRoles: []store.OcpiPeerRole{role},
 		PeerEndpoints: []store.OcpiPeerEndpoint{
 			{Identifier: "locations", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleLocations)},
 			{Identifier: "sessions", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleSessions)},
 			{Identifier: "cdrs", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleCdrs)},
+			{Identifier: "tariffs", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleTariffs)},
 		},
 		InboundTokenHash: peer.HashToken(token + "-c"), OutboundToken: &sealed,
 	}

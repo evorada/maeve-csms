@@ -167,40 +167,92 @@ func (s *Selector) selectTariff(ctx context.Context, in SelectInput) (*Choice, e
 		return nil, err
 	}
 
-	type candidate struct {
-		ref    *string
-		source Source
-	}
-	var candidates []candidate
-	if group != nil {
-		candidates = append(candidates, candidate{group.OverrideTariffRef, SourceTokenGroup})
-	}
-	if connector != nil {
-		if AdhocSession(token, cfg) {
-			candidates = append(candidates, candidate{connector.AdhocTariffRef, SourceConnectorAdhoc})
-		}
-		candidates = append(candidates, candidate{connector.TariffRef, SourceConnector})
-	}
-	if location != nil {
-		candidates = append(candidates, candidate{location.DefaultTariffRef, SourceLocation})
-	}
-	if ref := cfg.DefaultTariff(); ref != "" {
-		candidates = append(candidates, candidate{&ref, SourceTenantDefault})
-	}
-
-	for _, c := range candidates {
-		if c.ref == nil {
-			continue
-		}
-		tariff, err := s.Tariffs.LookupTariff(ctx, *c.ref)
+	if group != nil && group.OverrideTariffRef != nil {
+		tariff, err := s.Tariffs.LookupTariff(ctx, *group.OverrideTariffRef)
 		if err != nil {
 			return nil, err
 		}
 		if usable(tariff, in.OrgId, in.At) {
-			return &Choice{TariffId: tariff.Id, Version: tariff.CurrentVersion, Source: c.source}, nil
+			return &Choice{TariffId: tariff.Id, Version: tariff.CurrentVersion, Source: SourceTokenGroup}, nil
 		}
 	}
-	return nil, nil
+	chosen, err := s.ForConnector(ctx, in.OrgId, location, connector, AdhocSession(token, cfg), in.At)
+	if err != nil || chosen.Tariff == nil {
+		return nil, err
+	}
+	return &Choice{TariffId: chosen.Tariff.Id, Version: chosen.Tariff.CurrentVersion, Source: chosen.Source}, nil
+}
+
+// ConnectorTariff is the tariff of the sessions at a connector whose token has no tariff
+// of its own.
+type ConnectorTariff struct {
+	Tariff *store.Tariff // nil when there is none
+	Source Source        // SourceNone when there is none
+	// Considered are the references to tariffs that were looked at, in their order; the
+	// last one is that of the chosen tariff. A change of any other tariff does not change
+	// the choice.
+	Considered []string
+	// Since is the last time that the choice changed because a tariff started or ended,
+	// and Until the next one; zero when there is none.
+	Since, Until time.Time
+}
+
+// ForConnector returns the tariff that a session at the connector of the location (either
+// may be nil) starts with at the time when its token group has no tariff: the steps 2 to
+// 5 of Select, with the ad hoc tariff of the connector first for an ad hoc session.
+func (s *Selector) ForConnector(ctx context.Context, orgId string, location *store.AssetLocation, connector *store.AssetConnector, adhoc bool, at time.Time) (*ConnectorTariff, error) {
+	out := &ConnectorTariff{Source: SourceNone}
+	// consider reports whether the tariff is the one
+	consider := func(ref *string, source Source) (bool, error) {
+		if ref == nil || *ref == "" {
+			return false, nil
+		}
+		tariff, err := s.Tariffs.LookupTariff(ctx, *ref)
+		if err != nil {
+			return false, err
+		}
+		out.Considered = append(out.Considered, *ref)
+		if tariff != nil && tariff.DeletedAt == nil && tariff.Current != nil {
+			for _, limit := range []*time.Time{tariff.Current.StartDateTime, tariff.Current.EndDateTime} {
+				switch {
+				case limit == nil:
+				case limit.After(at):
+					if out.Until.IsZero() || limit.Before(out.Until) {
+						out.Until = *limit
+					}
+				case limit.After(out.Since):
+					out.Since = *limit
+				}
+			}
+		}
+		if !usable(tariff, orgId, at) {
+			return false, nil
+		}
+		out.Tariff, out.Source = tariff, source
+		return true, nil
+	}
+	if connector != nil {
+		if adhoc {
+			if found, err := consider(connector.AdhocTariffRef, SourceConnectorAdhoc); found || err != nil {
+				return out, err
+			}
+		}
+		if found, err := consider(connector.TariffRef, SourceConnector); found || err != nil {
+			return out, err
+		}
+	}
+	if location != nil {
+		if found, err := consider(location.DefaultTariffRef, SourceLocation); found || err != nil {
+			return out, err
+		}
+	}
+	cfg, err := s.config(ctx, orgId)
+	if err != nil {
+		return nil, err
+	}
+	ref := cfg.DefaultTariff()
+	_, err = consider(&ref, SourceTenantDefault)
+	return out, err
 }
 
 // usable reports whether a transaction of the org that starts at the time can be charged

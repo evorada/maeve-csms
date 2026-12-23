@@ -2,8 +2,7 @@
 
 package v221
 
-// The objects of the CDRs module (OCPI 2.2.1, part 10). The tariffs of a CDR are not
-// sent yet: they come with the Tariffs module.
+// The objects of the CDRs module (OCPI 2.2.1, part 10).
 
 // CDR is the charge detail record of a session.
 type CDR struct {
@@ -19,6 +18,7 @@ type CDR struct {
 	CdrLocation              CdrLocation      `json:"cdr_location"`
 	MeterId                  *string          `json:"meter_id,omitempty"`
 	Currency                 string           `json:"currency"`
+	Tariffs                  []Tariff         `json:"tariffs,omitempty"`
 	ChargingPeriods          []ChargingPeriod `json:"charging_periods"`
 	SignedData               *SignedData      `json:"signed_data,omitempty"`
 	TotalCost                Price            `json:"total_cost"`

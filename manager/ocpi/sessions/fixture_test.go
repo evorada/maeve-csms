@@ -109,7 +109,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{store: s, clock: clk, conn: conn, rater: &stubRater{},
 		tokens: &stubTokens{conn: conn, tokens: map[string]*v221.Token{roamingToken: whitelistToken()}}}
 	f.projector = &sessions.Projector{
-		Tx: s, Tenants: s, Transactions: s, Assets: s, Parties: s, Rater: f.rater, Cdrs: s, Sessions: s, OcpiCdrs: s, Pushes: s,
+		Tx: s, Tenants: s, Transactions: s, Assets: s, Parties: s, Rater: f.rater, Cdrs: s, Sessions: s, OcpiCdrs: s, Pushes: s, Tariffs: s,
 		Attributor: &sessions.Attributor{Sessions: s, Connections: s, Tokens: f.tokens},
 		Clock:      clk,
 		Config:     sessions.Config{PushMinInterval: time.Minute, DefaultCurrency: "EUR"},
@@ -207,13 +207,16 @@ func (f *fixture) deliver(t *testing.T) {
 }
 
 // cdr stores a CDR of the transaction.
-func (f *fixture) cdr(t *testing.T, station, txId string, revision int, financial store.CdrFinancialType, creditOf *string) *store.Cdr {
+func (f *fixture) cdr(t *testing.T, station, txId string, revision int, financial store.CdrFinancialType, creditOf *string, change ...func(c *store.Cdr)) *store.Cdr {
 	t.Helper()
 	c := &store.Cdr{OrgId: testOrg, StationKey: station, TransactionId: txId, Revision: revision, FinancialType: financial,
 		CreditReferenceId: creditOf, StartDateTime: testNow, EndDateTime: f.clock.Now(), AuthMethod: "WHITELIST", Currency: "EUR",
 		Token:           store.CdrToken{Uid: roamingToken, Type: "RFID", ContractId: "NL-EMS-C12345678-X"},
 		ChargingPeriods: json.RawMessage(`[]`), PriceBreakdown: json.RawMessage(`{}`), RatingInput: json.RawMessage(`{}`),
 		TotalEnergyWh: 4000, TotalTimeS: 3600, TotalChargingS: 3600}
+	for _, apply := range change {
+		apply(c)
+	}
 	require.NoError(t, f.store.CreateCdr(context.Background(), c))
 	return c
 }

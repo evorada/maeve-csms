@@ -211,7 +211,7 @@ Configuration is defined in TOML.
 | ocpi.push     | initial_backoff             | string | The wait before a failed push is sent again, doubled on every failure. Default `"10s"` |
 | ocpi.push     | max_backoff                 | string | The longest wait between two tries. Default `"1h"`; not below `initial_backoff` |
 | ocpi.push     | defer_while_held            | string | The wait of a push to a connection that is not connected (suspended, failed) or of a party that is not active. Default `"5m"` |
-| ocpi.push     | max_age                     | string | A push that still fails this long after it was queued is failed for good. Default `"24h"`; `"0s"`: never |
+| ocpi.push     | max_age                     | string | A push that still fails this long after it was queued, or was to be sent when it was queued for later, is failed for good. Default `"24h"`; `"0s"`: never |
 | ocpi.push     | sync_failed_after           | int    | The failures in a row of a module of a connection that write the event `ocpi.module.sync_failed`. Default `10` |
 | ocpi.push     | failed_retention            | string | How long failed pushes are kept. Default `"720h"`; `"0s"`: kept until the connection is closed |
 | ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
@@ -474,11 +474,27 @@ In `multi_party` mode:
   the assets then refuses to change its `ocpi_id` or its `party_ref` (`409 ocpi_id_published`). The transfer of its
   station to another org still moves it; the peers of the old party keep it as they last got it. A suspended or
   cancelled tenant is served, like every other module; a connection with the module disabled gets `404`.
+  The `tariff_ids` of a connector have the OCPI id of the tariff that a session of the peer would start with
+  now (see [the tariff of a transaction](#the-tariff-of-a-transaction); no token group is looked at, and the ad
+  hoc tariff of the connector comes first only for the ad hoc connection of the next item). A tariff that the
+  connection cannot read is left out, and no other tariff is named in its place.
+* The tariffs module (`/{party}/cpo/2.2.1/tariffs`, `SENDER`) serves the tariffs of the party that are not
+  deleted, each as the OCPI Tariff of its current version (see [the tariffs](#tariffs-and-token-groups) for how the
+  extensions are said), with `date_from`, `date_to`, `offset`, `limit` and `Link`; `last_updated` is when the
+  version was stored. Every peer of the party sees the same tariffs. Only those of the type `AD_HOC_PAYMENT` are
+  for one connection alone: that of the kind `internal` with the purpose `adhoc`, which sells the ad hoc sessions
+  of the platform.
 * The changes are pushed to the peers (`[ocpi.push]`): a change of a location, an EVSE or a connector (the event
   `location.updated`) queues a `PUT` of the location, and a change of the status of a connector or of the
   connection of a station queues a `PATCH` of the status of its EVSEs, for every `connected` connection whose
   peer takes the module (a `RECEIVER` endpoint, module not disabled) and that sees the location. A location
-  whose `publish` is turned off gets a last `PUT` (`publish: false`) to every peer. A suspended connection keeps
+  whose `publish` is turned off gets a last `PUT` (`publish: false`) to every peer. The `PUT` of a location with a
+  tariff that starts or ends later queues another one for that time. A new or changed tariff (`tariff.updated`) is
+  a `PUT` of the tariff, and a deleted one (`tariff.deleted`), or one that got the type `AD_HOC_PAYMENT`, a `DELETE`
+  at the peers that saw it before; a peer that does not know it has nothing to delete. A new version that is valid
+  at other times or has another type, and another default tariff of the tenant
+  (`tenant.default_tariff_changed`), write a `location.updated` event for every location whose `tariff_ids` can
+  change, in one transaction for each 200 locations. A suspended connection keeps
   its pushes until it is connected again; a closed one drops them. Pushes of one object go in their order; the
   queue keeps one pending push of an object, so twenty changes of a status in a row make one call. A peer that
   does not know an EVSE of a `PATCH` gets the whole location. A push that fails is tried again with a growing
@@ -489,7 +505,8 @@ In `multi_party` mode:
   pushes (a warning says so at the start). The consumer starts at the events that come after it was created.
   The API:
   * `POST /api/v0/ocpi/connections/{connectionId}:sync` with `{"module": "locations"}` queues a `PUT` of every
-    location of the party that the connection sees (`202`, with how many), with `{"module": "cdrs"}` a `POST` of
+    location of the party that the connection sees (`202`, with how many), with `{"module": "tariffs"}` one of
+    every tariff that it sees, with `{"module": "cdrs"}` a `POST` of
     every CDR of the party for the eMSPs of the connection that was never delivered (through a hub, of the
     sessions that came through it); `409` when the connection is not `connected` or its peer does not take the
     module, `400` for a module that cannot be synced yet;
@@ -510,10 +527,12 @@ In `multi_party` mode:
   it runs are one `PATCH` (without the charging periods) at most every `push_min_interval`, and a session whose
   rendering did not change is not written or sent. Every CDR of such a session (also the credit CDR and the new
   CDR of a correction) is a `POST` of the CDR with its OCPI id, as it was rendered when it was made; it is never
-  given up while it fails (not even after `max_age`), and the `Location` header of the answer is kept. The CDRs
-  have no tariffs yet. The transactions, the CDRs and the charge stations are never changed by this, and an
-  error only makes the event come again later. Without NATS nothing is projected and the GETs serve what was
-  stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
+  given up while it fails (not even after `max_age`), and the `Location` header of the answer is kept. The
+  `tariffs` of a CDR have the version of the tariff that it was priced with, also when the tariff was changed or
+  deleted since; a CDR with the fallback price, or stored before the manager sent tariffs, has none. The charging
+  periods name the tariff by its OCPI id, those of a session only when the peer can read it. The transactions,
+  the CDRs and the charge stations are never changed by this, and an error only makes the event come again later.
+  Without NATS nothing is projected and the GETs serve what was stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
   new is projected for a tenant whose data is being purged. The authorizations are deleted a week after they
   were made, once a day.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
@@ -685,6 +704,10 @@ failed, with the reason) and `ocpi.connection.closed` (`by` is `peer` or `us`), 
 party and the roles of the peer and never a token. `ocpi.module.sync_failed` is written when the
 pushes of a module of a connection failed `sync_failed_after` times in a row, and when a push
 is failed for good, with the connection, the module, the object and the error.
+
+A `PUT` of a tenant through the control plane whose config names another `default_tariff_ref`
+than before writes `tenant.default_tariff_changed` with `tariff_id` and `previous_tariff_id`
+(`null`: none).
 
 ```toml
 [events]
@@ -2485,7 +2508,9 @@ grace period of the charging time is the restriction `min_duration` of the eleme
 (which becomes an element of its own when its element has other components, because a restriction holds for
 every component of its element); the grace period of the parking time, which starts when the session stops
 charging, is a sentence in the English `tariff_alt_text`; the price of a component with a price per step is its
-price per hour; the idle detection settings are left out.
+price per hour; the idle detection settings are left out, with a sentence in the same text about when idle time
+starts when the tariff charges parking time. The peers of [multi-party OCPI](#ocpi) get the same document. An
+energy mix that is not one of OCPI is left out of it.
 
 Every change of a tariff stores a `tariff.updated` event in the same database transaction (subject
 `cpms.tariff.updated.<org_id>`, resource `urn:cpms:<org_id>:tariff/<tariff_id>`):
@@ -2495,6 +2520,9 @@ Every change of a tariff stores a `tariff.updated` event in the same database tr
 | `tariff_id`, `ocpi_id`, `party_ref` | The tariff, its OCPI id and the party that publishes it |
 | `version`   | The current version of the tariff after the change |
 | `change`    | `created`, `versioned` (a new version), `renamed` or `deleted` |
+
+A deletion also stores a `tariff.deleted` event with `tariff_id`, `ocpi_id` and `party_ref`, after the
+`tariff.updated` event with the change `deleted`.
 
 A change of a token group stores no event. These operations are refused (`403`, `tenant_suspended`) while the
 tenant is suspended; reading is not, and neither is the charging of the sessions that the tariffs apply to. With

@@ -416,7 +416,7 @@ func TestOcpiConnectionPushes(t *testing.T) {
 		name, patch, body string
 		want              int
 	}{
-		{name: "a module that cannot be synced yet", body: `{"module":"tariffs"}`, want: http.StatusBadRequest},
+		{name: "a module that cannot be synced yet", body: `{"module":"tokens"}`, want: http.StatusBadRequest},
 		{name: "an unknown module", body: `{"module":"chargingprofiles"}`, want: http.StatusBadRequest},
 		{name: "a connection with the module disabled", patch: `{"disabled_modules":["locations"]}`, body: `{"module":"locations"}`, want: http.StatusConflict},
 		{name: "the module enabled again", patch: `{"disabled_modules":[]}`, body: `{"module":"locations"}`, want: http.StatusAccepted},
