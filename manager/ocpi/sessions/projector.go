@@ -170,13 +170,14 @@ func (p *Projector) OnSessionEvent(ctx context.Context, orgId, stationKey, trans
 // the transaction is not one to project.
 func (p *Projector) attribute(ctx context.Context, orgId string, tx *store.Transaction) (*store.OcpiSessionRecord, render.SessionInput, error) {
 	var in render.SessionInput
-	place, party, err := p.place(ctx, orgId, tx)
+	place, loc, party, err := p.place(ctx, orgId, tx)
 	if party == nil || err != nil {
 		return nil, in, err
 	}
 	start, _, known := rating.TransactionTimes(tx)
-	if !known {
-		start = p.Clock.Now()
+	if now := p.Clock.Now(); !known || start.After(now) {
+		// the clock of a station that is fast must not outrun the authorization
+		start = now
 	}
 	attribution, err := p.Attributor.Attribute(ctx, orgId, party.Id, tx.ChargeStationId, tx.IdToken, start)
 	if attribution == nil || err != nil {
@@ -186,6 +187,10 @@ func (p *Projector) attribute(ctx context.Context, orgId string, tx *store.Trans
 	if conn.OrgId != orgId || conn.PartyRef != party.Id {
 		slog.WarnContext(ctx, "ocpi sessions: the eMSP of a session is on a connection of another party; it is not sent",
 			"transaction_id", tx.TransactionId, "connection_id", conn.Id)
+		return nil, in, nil
+	}
+	if attribution.AuthorizationId == nil && !render.Visible(conn, loc) {
+		// nobody authorized the token here: its eMSP does not know the location
 		return nil, in, nil
 	}
 	token := attribution.Token.CdrToken()
@@ -199,36 +204,36 @@ func (p *Projector) attribute(ctx context.Context, orgId string, tx *store.Trans
 	return rec, in, nil
 }
 
-// place is where the transaction takes place, with the party of the location; a nil
-// party when the place is not known or not one of an OCPI party of the org.
-func (p *Projector) place(ctx context.Context, orgId string, tx *store.Transaction) (*render.SessionPlace, *store.OcpiTenantParty, error) {
+// place is where the transaction takes place, with its location and the party of that; a
+// nil party when the place is not known or not one of an OCPI party of the org.
+func (p *Projector) place(ctx context.Context, orgId string, tx *store.Transaction) (*render.SessionPlace, *store.AssetLocation, *store.OcpiTenantParty, error) {
 	evseId := tx.EvseId
 	if evseId == nil {
 		evseId = tx.ConnectorId
 	}
 	if evseId == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	evse, err := p.Assets.LookupAssetEvseByOcpp(ctx, tx.ChargeStationId, *evseId)
 	if err != nil {
-		return nil, nil, fmt.Errorf("look up the EVSE %s/%d: %w", tx.ChargeStationId, *evseId, err)
+		return nil, nil, nil, fmt.Errorf("look up the EVSE %s/%d: %w", tx.ChargeStationId, *evseId, err)
 	}
 	if evse == nil || evse.OrgId != orgId || len(evse.Connectors) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	loc, err := p.Assets.GetAssetLocation(ctx, evse.LocationId)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the location %s: %w", evse.LocationId, err)
+		return nil, nil, nil, fmt.Errorf("read the location %s: %w", evse.LocationId, err)
 	}
 	if loc == nil || loc.OrgId != orgId {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	party, err := p.Parties.GetOcpiTenantParty(ctx, loc.PartyRef)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, nil, fmt.Errorf("read the party %s: %w", loc.PartyRef, err)
+		return nil, nil, nil, fmt.Errorf("read the party %s: %w", loc.PartyRef, err)
 	}
 	if party == nil || party.OrgId != orgId {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	connector := evse.Connectors[0]
 	if tx.ConnectorId != nil && len(evse.Connectors) > 1 {
@@ -242,7 +247,7 @@ func (p *Projector) place(ctx context.Context, orgId string, tx *store.Transacti
 	if connectorId == "" {
 		connectorId = strconv.Itoa(connector.OcppConnectorId)
 	}
-	return &render.SessionPlace{LocationId: loc.OcpiId, EvseUid: evse.Id, ConnectorId: connectorId}, party, nil
+	return &render.SessionPlace{LocationId: loc.OcpiId, EvseUid: evse.Id, ConnectorId: connectorId}, loc, party, nil
 }
 
 // inputOf is what the session was rendered from, read back from the record: the

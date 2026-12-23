@@ -17,7 +17,8 @@ import (
 )
 
 // TokenResolver finds the OCPI token that an eMSP sent for a party, with the connection
-// it came through; nil, nil, nil when there is none. Task 12.6 implements it.
+// it came through (*tokens.Authorizer); nil, nil, nil when there is none that vouches for
+// its sessions without an authorization.
 type TokenResolver interface {
 	ResolveOcpiToken(ctx context.Context, partyRef, uid string) (*v221.Token, *store.OcpiConnection, error)
 }
@@ -54,18 +55,12 @@ func (a *Attributor) Attribute(ctx context.Context, orgId, partyRef, stationKey,
 			return nil, fmt.Errorf("read the connection %s of the authorization %s: %w", auth.ConnectionId, auth.Id, err)
 		}
 		if conn != nil {
-			var token v221.Token
-			if err := json.Unmarshal(auth.Token, &token); err != nil {
-				return nil, fmt.Errorf("the token of the authorization %s: %w", auth.Id, err)
-			}
-			if token.CountryCode == "" || token.PartyId == "" {
-				token.CountryCode, token.PartyId = auth.EmspCountryCode, auth.EmspPartyId
-			}
-			if token.Uid == "" {
-				token.Uid = auth.TokenUid
+			token, err := AuthorizedToken(auth)
+			if err != nil {
+				return nil, err
 			}
 			id := auth.Id
-			return &Attribution{Connection: conn, Token: token, AuthMethod: v221.AuthMethod(auth.AuthMethod),
+			return &Attribution{Connection: conn, Token: *token, AuthMethod: v221.AuthMethod(auth.AuthMethod),
 				AuthorizationReference: auth.AuthorizationReference, AuthorizationId: &id}, nil
 		}
 	}
@@ -80,4 +75,19 @@ func (a *Attributor) Attribute(ctx context.Context, orgId, partyRef, stationKey,
 		return nil, nil
 	}
 	return &Attribution{Connection: conn, Token: *token, AuthMethod: v221.AuthMethodWhitelist}, nil
+}
+
+// AuthorizedToken is the token of the authorization, at least with its uid and its eMSP.
+func AuthorizedToken(auth *store.OcpiAuthorization) (*v221.Token, error) {
+	token := new(v221.Token)
+	if err := json.Unmarshal(auth.Token, token); err != nil {
+		return nil, fmt.Errorf("the token of the authorization %s: %w", auth.Id, err)
+	}
+	if token.CountryCode == "" || token.PartyId == "" {
+		token.CountryCode, token.PartyId = auth.EmspCountryCode, auth.EmspPartyId
+	}
+	if token.Uid == "" {
+		token.Uid = auth.TokenUid
+	}
+	return token, nil
 }

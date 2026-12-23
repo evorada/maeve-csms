@@ -89,6 +89,8 @@ type Selector struct {
 	// Fallback says that the manager has a price for the sessions without a tariff: such
 	// a transaction gets the source SourceFallback instead of SourceNone.
 	Fallback bool
+	// Roaming knows the tokens of the eMSPs. Nil: there are none.
+	Roaming store.RoamingTokenFinder
 }
 
 // AdhocSession reports whether a session with the token is a session of ad hoc payment:
@@ -115,6 +117,10 @@ func AdhocSession(token *store.Token, cfg *tenancy.TenantConfig) bool {
 //  4. the default tariff of the location of the EVSE or, when the station has no such
 //     EVSE in the asset model, of the location of the station (SourceLocation);
 //  5. the default tariff of the config of the tenant (SourceTenantDefault).
+//
+// The session of an eMSP costs what the OCPI peers see at the connector: the token group
+// that a prefix of its UID matches does not count, and it is an ad hoc session when it
+// came through the platform's own connection for ad hoc payment.
 //
 // When none of them applies the transaction has no tariff: the Choice has no tariff id
 // and the source SourceFallback when the manager has a price for such sessions, and
@@ -166,6 +172,13 @@ func (s *Selector) selectTariff(ctx context.Context, in SelectInput) (*Choice, e
 	if err != nil {
 		return nil, err
 	}
+	adhoc := AdhocSession(token, cfg)
+	if token == nil && s.Roaming != nil {
+		if roaming := s.Roaming.FindRoamingToken(ctx, store.RoamingTokenQuery{
+			OrgId: in.OrgId, StationKey: in.StationKey, Uid: in.TokenUid, At: in.At}); roaming != nil {
+			group, adhoc = nil, roaming.AdHoc
+		}
+	}
 
 	if group != nil && group.OverrideTariffRef != nil {
 		tariff, err := s.Tariffs.LookupTariff(ctx, *group.OverrideTariffRef)
@@ -176,7 +189,7 @@ func (s *Selector) selectTariff(ctx context.Context, in SelectInput) (*Choice, e
 			return &Choice{TariffId: tariff.Id, Version: tariff.CurrentVersion, Source: SourceTokenGroup}, nil
 		}
 	}
-	chosen, err := s.ForConnector(ctx, in.OrgId, location, connector, AdhocSession(token, cfg), in.At)
+	chosen, err := s.ForConnector(ctx, in.OrgId, location, connector, adhoc, in.At)
 	if err != nil || chosen.Tariff == nil {
 		return nil, err
 	}

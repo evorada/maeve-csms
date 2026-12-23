@@ -25,11 +25,11 @@ func VisibleTariff(conn *store.OcpiConnection, t *store.Tariff) bool {
 // VisibleTariffVersion reports whether a connection of the party of a tariff may see the
 // tariff while it has the version.
 func VisibleTariffVersion(conn *store.OcpiConnection, v *store.TariffVersion) bool {
-	return v.Type == nil || *v.Type != store.TariffTypeAdHocPayment || adhoc(conn)
+	return v.Type == nil || *v.Type != store.TariffTypeAdHocPayment || Adhoc(conn)
 }
 
-// adhoc reports whether the sessions of the peer are ad hoc payments of the platform.
-func adhoc(conn *store.OcpiConnection) bool {
+// Adhoc reports whether the sessions of the peer are ad hoc payments of the platform.
+func Adhoc(conn *store.OcpiConnection) bool {
 	return conn.Kind == store.OcpiConnectionKindInternal && conn.Purpose == store.OcpiConnectionPurposeAdhoc
 }
 
@@ -60,7 +60,7 @@ func (c TenantConfigs) ConfigForOrg(ctx context.Context, orgId string) (*tenancy
 // connectorTariff is the tariff that the sessions of the peer at the connector start with
 // now.
 func (r *LocationRenderer) connectorTariff(ctx context.Context, conn *store.OcpiConnection, loc *store.AssetLocation, c *store.AssetConnector) (*tariffs.ConnectorTariff, error) {
-	tariff, err := r.Tariffs.ForConnector(ctx, loc.OrgId, loc, c, adhoc(conn), r.Clock.Now())
+	tariff, err := r.Tariffs.ForConnector(ctx, loc.OrgId, loc, c, Adhoc(conn), r.Clock.Now())
 	if err != nil {
 		return nil, fmt.Errorf("tariff of the connector %s: %w", c.Id, err)
 	}

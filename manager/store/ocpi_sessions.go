@@ -48,8 +48,8 @@ const (
 type OcpiPartyCode struct{ CountryCode, PartyId string }
 
 // OcpiAuthorization records that an eMSP authorized a token at a station: a session that
-// starts there with the token before ExpiresAt is attributed to the eMSP. Tasks 12.6 and
-// 12.7 write them.
+// starts there with the token before ExpiresAt is attributed to the eMSP. The
+// authorization of roaming tokens writes them, and Task 12.7 the commands.
 type OcpiAuthorization struct {
 	Id                     string // UUID
 	OrgId                  string

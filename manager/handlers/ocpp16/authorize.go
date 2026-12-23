@@ -11,6 +11,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -31,6 +32,8 @@ type AuthorizeHandler struct {
 	Clock         clock.PassiveClock
 	// SessionRules applies the session rules of the orgs. Nil: no rules apply.
 	SessionRules SessionRuleChecker
+	// Roaming authorizes the idTags of the eMSPs. Nil: there are none.
+	Roaming services.RoamingAuthorizer
 }
 
 func (a AuthorizeHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -53,6 +56,7 @@ func (a AuthorizeHandler) HandleCall(ctx context.Context, chargeStationId string
 	if err != nil {
 		return nil, err
 	}
+	authorizeRoaming(ctx, a.Roaming, chargeStationId, req.IdTag, &auth, sessionrules.StageAuthorize, nil, "")
 	checkSessionRules(ctx, a.SessionRules, a.Clock, chargeStationId, &auth, sessionrules.StageAuthorize, nil)
 
 	span.SetAttributes(attribute.String("request.status", auth.Status))

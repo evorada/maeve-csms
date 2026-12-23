@@ -45,7 +45,8 @@ import (
 // parts (charging profiles, customer information, display messages, ...). dataTransferCallRoutes and dataTransferResultRoutes
 // (may be nil) are the routes of the DataTransfer messages and results by vendor id and
 // message id: a station's DataTransfer of a vendor without a route is answered
-// UnknownVendorId, the result of one is left alone.
+// UnknownVendorId, the result of one is left alone. roaming (may be nil) authorizes the
+// tokens of the eMSPs of multi-party OCPI.
 func NewRouter(emitter transport.Emitter,
 	clk clock.PassiveClock,
 	engine store.Engine,
@@ -68,7 +69,8 @@ func NewRouter(emitter transport.Emitter,
 	tariffDisplay *tariffdisplay.Service,
 	commandTracker CommandTracker,
 	dataTransferCallRoutes map[string]map[string]handlers.CallRoute,
-	dataTransferResultRoutes map[string]map[string]handlers.CallResultRoute) transport.MessageHandler {
+	dataTransferResultRoutes map[string]map[string]handlers.CallResultRoute,
+	roaming services.RoamingAuthorizer) transport.MessageHandler {
 
 	if statusRecorder == nil {
 		statusRecorder = &status.Recorder{Status: engine, Clock: clk, Events: events.NopEmitter{}, Tx: engine}
@@ -97,6 +99,7 @@ func NewRouter(emitter transport.Emitter,
 			Registry:      engine,
 			AllowAnyToken: true,
 			SessionRules:  ruleChecker,
+			Roaming:       roaming,
 		}
 	}
 
@@ -327,6 +330,7 @@ func NewRouter(emitter transport.Emitter,
 					SessionRules:     energyChecker,
 					CommandTracker:   commandTracker,
 					TariffDisplay:    tariffDisplay,
+					Roaming:          roaming,
 				},
 			},
 		},

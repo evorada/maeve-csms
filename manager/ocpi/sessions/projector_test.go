@@ -392,3 +392,40 @@ func TestConnectorOfASession(t *testing.T) {
 	s := f.session(t, f.record(t, testStation, "tx-1"))
 	assert.Equal(t, "2B", s.ConnectorId, "the OCPI id of the connector of the transaction")
 }
+
+// A whitelisted token at a location that its eMSP does not see: the eMSP would refuse a
+// session at a place that it does not know. An authorization says that it was asked.
+func TestSessionAtALocationThatTheEmspDoesNotSee(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	evse, err := f.store.LookupAssetEvseByOcpp(ctx, testStation, 1)
+	require.NoError(t, err)
+	loc, err := f.store.LookupAssetLocation(ctx, evse.LocationId)
+	require.NoError(t, err)
+	loc.Publish = false
+	require.NoError(t, f.store.UpdateAssetLocation(ctx, loc))
+
+	f.start(t, testStation, "tx-1", roamingToken)
+	f.event(t, testStation, "tx-1", sessions.KindStarted)
+	assert.Nil(t, f.record(t, testStation, "tx-1"))
+
+	f.authorize(t, testStation, roamingToken, store.OcpiAuthMethodCommand)
+	f.start(t, testStation, "tx-2", roamingToken)
+	f.event(t, testStation, "tx-2", sessions.KindStarted)
+	assert.NotNil(t, f.record(t, testStation, "tx-2"))
+}
+
+// The clock of a charge station may be fast: its session still takes the authorization
+// that is valid now.
+func TestSessionOfAStationWhoseClockIsFast(t *testing.T) {
+	f := newFixture(t)
+	a := f.authorize(t, testStation, roamingToken, store.OcpiAuthMethodCommand)
+	f.clock.Step(time.Hour)
+	f.start(t, testStation, "tx-1", roamingToken)
+	f.clock.SetTime(testNow)
+	f.event(t, testStation, "tx-1", sessions.KindStarted)
+
+	rec := f.record(t, testStation, "tx-1")
+	require.NotNil(t, rec)
+	assert.Equal(t, &a.Id, rec.AuthorizationId)
+}

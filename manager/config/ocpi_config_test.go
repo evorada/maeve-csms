@@ -14,11 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/thoughtworks/maeve-csms/manager/config"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
+	"github.com/thoughtworks/maeve-csms/manager/services"
 )
 
 const legacyOcpi = `
@@ -75,6 +78,10 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Nil(t, settings.OcpiPeer)
 		assert.Nil(t, settings.OcpiTokenSealer)
 		assert.Nil(t, settings.OcpiConnections, "no connection operations: they answer 404")
+		for action, roaming := range roamingOf(t, settings) {
+			assert.True(t, roaming == nil, action)
+		}
+		assert.True(t, settings.TariffDisplay.Selector.Roaming == nil)
 	})
 
 	t.Run("legacy needs its keys", func(t *testing.T) {
@@ -162,7 +169,20 @@ func TestConfigureOcpi(t *testing.T) {
 		projector, ok := settings.OcpiPushEnqueuer.Sessions.(*ocpisessions.Projector)
 		require.True(t, ok)
 		assert.Equal(t, ocpisessions.Config{PushMinInterval: time.Minute, DefaultCurrency: "EUR"}, projector.Config)
-		assert.Nil(t, projector.Attributor.Tokens, "the tokens of the eMSPs come with a later task")
+		authorizer := settings.OcpiTokenAuthorizer
+		require.NotNil(t, authorizer)
+		assert.Same(t, authorizer, projector.Attributor.Tokens)
+		assert.Same(t, settings.OcpiPeer, authorizer.Client)
+		assert.Equal(t, 10*time.Minute, authorizer.TTL)
+		assert.Equal(t, 5*time.Second, authorizer.RealtimeTimeout)
+		assert.True(t, authorizer.HubFallback)
+		assert.Same(t, authorizer, settings.SessionRules.Roaming)
+		assert.Same(t, authorizer, settings.CdrGenerator.Roaming)
+		assert.Same(t, authorizer, settings.TariffDisplay.Roaming)
+		assert.Same(t, authorizer, settings.TariffDisplay.Selector.Roaming)
+		for action, roaming := range roamingOf(t, settings) {
+			assert.Same(t, authorizer, roaming, action)
+		}
 		assert.NotNil(t, settings.OcpiPushWorker.Authorizations)
 	})
 
@@ -175,6 +195,7 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Nil(t, settings.OcpiPushEnqueuer)
 		require.Len(t, settings.OcpiSyncers, 1, "the tokens are pulled, the sync of the other modules answers 409")
 		assert.Equal(t, v221.ModuleTokens, settings.OcpiSyncers[0].Module())
+		assert.NotNil(t, settings.OcpiTokenAuthorizer, "the tokens are authorized without pushes too")
 	})
 
 	t.Run("multi_party with every setting", func(t *testing.T) {
@@ -222,6 +243,9 @@ push_min_interval = "0s"
 default_currency = "CHF"
 
 [ocpi.authorization]
+ttl = "15m"
+realtime_timeout = "2s"
+hub_fallback = false
 token_pull_interval = "0s"
 `)
 		require.NoError(t, err)
@@ -250,6 +274,9 @@ token_pull_interval = "0s"
 		assert.Equal(t, ocpisessions.Config{DefaultCurrency: "CHF"}, settings.OcpiPushEnqueuer.Sessions.(*ocpisessions.Projector).Config,
 			"push_min_interval 0s pushes every change")
 		assert.Zero(t, settings.OcpiTokenPuller.Interval, "no periodic pull")
+		assert.Equal(t, 15*time.Minute, settings.OcpiTokenAuthorizer.TTL)
+		assert.Equal(t, 2*time.Second, settings.OcpiTokenAuthorizer.RealtimeTimeout)
+		assert.False(t, settings.OcpiTokenAuthorizer.HubFallback)
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -332,6 +359,14 @@ token_pull_interval = "0s"
 				from: "[ocpi.tokens]", to: "[ocpi.authorization]\ntoken_pull_interval = \"-1s\"\n\n[ocpi.tokens]",
 				want: "ocpi.authorization.token_pull_interval",
 			},
+			"an authorization that expires at once": {
+				from: "[ocpi.tokens]", to: "[ocpi.authorization]\nttl = \"0s\"\n\n[ocpi.tokens]",
+				want: "ocpi.authorization.ttl",
+			},
+			"a real-time authorization without time": {
+				from: "[ocpi.tokens]", to: "[ocpi.authorization]\nrealtime_timeout = \"0s\"\n\n[ocpi.tokens]",
+				want: "ocpi.authorization.realtime_timeout",
+			},
 			"a push consumer name with a dot": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nconsumer_durable = \"ocpi.push\"\n\n[ocpi.tokens]",
 				want: "ocpi.push.consumer_durable",
@@ -370,4 +405,17 @@ token_pull_interval = "0s"
 		_, err := config.Configure(context.TODO(), cfg)
 		assert.ErrorContains(t, err, "the firestore storage keeps none")
 	})
+}
+
+// roamingOf is what authorizes the tokens of the eMSPs in the handlers that get a token.
+func roamingOf(t *testing.T, settings *config.Config) map[string]services.RoamingAuthorizer {
+	t.Helper()
+	routes16, routes201 := routerOf(t, settings.Ocpp16Handler).CallRoutes, routerOf(t, settings.Ocpp201Handler).CallRoutes
+	return map[string]services.RoamingAuthorizer{
+		"1.6 Authorize":          routes16["Authorize"].Handler.(ocpp16.AuthorizeHandler).Roaming,
+		"1.6 StartTransaction":   routes16["StartTransaction"].Handler.(ocpp16.StartTransactionHandler).Roaming,
+		"1.6 StopTransaction":    routes16["StopTransaction"].Handler.(ocpp16.StopTransactionHandler).Roaming,
+		"2.0.1 Authorize":        routes201["Authorize"].Handler.(ocpp201.AuthorizeHandler).TokenAuthService.(*services.OcppTokenAuthService).Roaming,
+		"2.0.1 TransactionEvent": routes201["TransactionEvent"].Handler.(ocpp201.TransactionEventHandler).TokenAuthService.(*services.OcppTokenAuthService).Roaming,
+	}
 }

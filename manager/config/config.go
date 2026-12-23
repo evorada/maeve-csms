@@ -134,6 +134,9 @@ type Config struct {
 	// OcpiTokenPuller pulls the tokens of the eMSPs: after a registration, by a sync and,
 	// when its interval is not 0, in a job. Set in multi_party mode only.
 	OcpiTokenPuller *ocpitokens.Puller
+	// OcpiTokenAuthorizer authorizes the tokens of the eMSPs at the charge stations. Set in
+	// multi_party mode only.
+	OcpiTokenAuthorizer *ocpitokens.Authorizer
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -526,7 +529,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
-	// the token keys are read at the end, once the rest is known to be right
+	// the token keys are read later, once the rest is known to be right
 	var multiParty *ocpiSettings
 	if cfg.Ocpi != nil {
 		if multiParty, err = parseOcpiConfig(cfg.Ocpi, cfg.Storage.Type, c.PKI.Vault); err != nil {
@@ -728,6 +731,20 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// the tokens of the eMSPs of multi-party OCPI: the routers have them authorized, and what
+	// looks at the token of a session must know them
+	var roaming services.RoamingAuthorizer
+	if multiParty != nil {
+		c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
+		if err != nil {
+			return nil, err
+		}
+		c.OcpiTokenAuthorizer = &ocpitokens.Authorizer{Client: c.OcpiPeer, Store: c.Storage, Clock: clock.RealClock{},
+			TTL: multiParty.authorization.ttl, RealtimeTimeout: multiParty.authorization.realtimeTimeout,
+			HubFallback: multiParty.authorization.hubFallback}
+		roaming = c.OcpiTokenAuthorizer
+	}
+
 	// a transaction that ends is analysed: how long it charged and how long it was idle;
 	// while it runs, the time limits that do not count idle time ask how long it has been
 	// idle
@@ -743,6 +760,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// the session rules refuse the tokens over their energy limits and stop the sessions
 	// that cross them or that run longer than their time limits, through the command queue
 	c.SessionRules = getSessionRules(sessionRuleSettings, cfg.Storage.Type, c.Storage, c.Events, c.Commands, analyzer)
+	if c.SessionRules != nil {
+		c.SessionRules.Roaming = roaming
+	}
 
 	// a new transaction is charged with the tariff that applies where and for whom it
 	// starts. The fallback price of the tariff service, when there is one, is what a
@@ -755,8 +775,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		Tokens:   c.Storage,
 		Tenants:  c.TenantConfig,
 		Fallback: tariffSettings.fallback != nil,
+		Roaming:  roaming,
 	}
 	c.TariffDisplay = getTariffDisplay(ocpp201Options, tariffSelector, c.Storage, c.TenantResolver, c.Commands)
+	c.TariffDisplay.Roaming = roaming
 	// a transaction is rated with its tariff: its cost so far while it runs, its final
 	// cost when it ends
 	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
@@ -764,6 +786,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// that are missing; the same generator corrects a CDR when the API asks for it
 	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver, c.TenantConfig)
 	if c.CdrGenerator != nil {
+		c.CdrGenerator.Roaming = roaming
 		c.Sessions.Cdrs = c.CdrGenerator
 	}
 
@@ -786,7 +809,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.Sessions,
 			c.SessionRules,
 			c.StatusRecorder,
-			commandEnqueuer(c.Commands))
+			commandEnqueuer(c.Commands),
+			roaming)
 		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, receivedObservers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
@@ -812,7 +836,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.TariffDisplay,
 			commandTracker201(c.CommandTracker),
 			nil, // no vendor routes of DataTransfer
-			nil)
+			nil,
+			roaming)
 		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 
@@ -822,20 +847,17 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.OcpiApi, err = getOcpiApi(cfg.Ocpi, c.Storage, httpClient, c.DefaultOrgId)
 		} else {
 			c.OcpiCpo = multiParty.cpo
-			c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
-			if err == nil {
-				c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
-				c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage,
-					Tariffs: &tariffs.Selector{Tariffs: c.Storage, Tenants: render.TenantConfigs{Tenants: c.Storage}}, Clock: clock.RealClock{}}
-				if multiParty.push != nil {
-					getOcpiPush(c, multiParty.push, multiParty.sessions)
-				}
-				c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
-					Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
-				c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
-				c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected, connections.ConnectedHook{
-					Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
+			c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
+			c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage,
+				Tariffs: &tariffs.Selector{Tariffs: c.Storage, Tenants: render.TenantConfigs{Tenants: c.Storage}}, Clock: clock.RealClock{}}
+			if multiParty.push != nil {
+				getOcpiPush(c, multiParty.push, multiParty.sessions)
 			}
+			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
+				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
+			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
+			c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected, connections.ConnectedHook{
+				Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
 		}
 		if err != nil {
 			return nil, err
@@ -909,8 +931,7 @@ func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Co
 	projector := &ocpisessions.Projector{
 		Tx: c.Storage, Tenants: c.Storage, Transactions: c.Storage, Assets: c.Storage, Parties: c.Storage, Cdrs: c.Storage,
 		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage, Tariffs: c.Storage,
-		// the tokens that eMSPs send come with Task 12.6
-		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage},
+		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage, Tokens: c.OcpiTokenAuthorizer},
 		Clock:      clock.RealClock{}, Config: sessionSettings,
 	}
 	if c.Sessions != nil {

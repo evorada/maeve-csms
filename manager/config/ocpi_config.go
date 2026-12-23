@@ -54,7 +54,11 @@ const (
 )
 
 // The defaults of [ocpi.authorization].
-const defaultOcpiTokenPullInterval = "24h"
+const (
+	defaultOcpiAuthorizationTtl  = "10m"
+	defaultOcpiRealtimeTimeout   = "5s"
+	defaultOcpiTokenPullInterval = "24h"
+)
 
 type OcpiConfig struct {
 	// Mode is "legacy" (also when empty) or "multi_party".
@@ -78,8 +82,15 @@ type OcpiConfig struct {
 	Authorization OcpiAuthorizationConfig `mapstructure:"authorization" toml:"authorization"`
 }
 
-// OcpiAuthorizationConfig is how the tokens of the eMSPs are pulled.
+// OcpiAuthorizationConfig is how the tokens of the eMSPs are authorized and pulled.
 type OcpiAuthorizationConfig struct {
+	// Ttl is how long after its authorization a token of an eMSP can start a session.
+	Ttl string `mapstructure:"ttl" toml:"ttl"`
+	// RealtimeTimeout is the most time that an eMSP has to answer a real-time
+	// authorization. The charge station waits for it, and others behind it.
+	RealtimeTimeout string `mapstructure:"realtime_timeout" toml:"realtime_timeout"`
+	// HubFallback asks the hub of a party about a token that no eMSP sent. Nil is true.
+	HubFallback *bool `mapstructure:"hub_fallback" toml:"hub_fallback"`
 	// TokenPullInterval is the time between two pulls of the tokens of a peer; "0s": they
 	// are pulled after a registration and by a sync only.
 	TokenPullInterval string `mapstructure:"token_pull_interval" toml:"token_pull_interval"`
@@ -161,6 +172,8 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Push.ConsumerDurable, push.DefaultConsumer)
 	setDefault(&o.Sessions.PushMinInterval, defaultOcpiSessionsPushMinInterval)
 	setDefault(&o.Sessions.DefaultCurrency, defaultOcpiSessionsDefaultCurrency)
+	setDefault(&o.Authorization.Ttl, defaultOcpiAuthorizationTtl)
+	setDefault(&o.Authorization.RealtimeTimeout, defaultOcpiRealtimeTimeout)
 	setDefault(&o.Authorization.TokenPullInterval, defaultOcpiTokenPullInterval)
 }
 
@@ -183,7 +196,9 @@ type ocpiSettings struct {
 
 // ocpiAuthorizationSettings are the parsed [ocpi.authorization] settings.
 type ocpiAuthorizationSettings struct {
-	tokenPullInterval time.Duration
+	ttl, realtimeTimeout time.Duration
+	hubFallback          bool
+	tokenPullInterval    time.Duration
 }
 
 // ocpiPushSettings are the parsed [ocpi.push] settings.
@@ -266,6 +281,13 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 
 // parseOcpiAuthorizationConfig checks [ocpi.authorization].
 func parseOcpiAuthorizationConfig(a *OcpiAuthorizationConfig) (s ocpiAuthorizationSettings, err error) {
+	s.hubFallback = a.HubFallback == nil || *a.HubFallback
+	if s.ttl, err = parsePositiveDuration("ocpi.authorization.ttl", a.Ttl, false); err != nil {
+		return s, err
+	}
+	if s.realtimeTimeout, err = parsePositiveDuration("ocpi.authorization.realtime_timeout", a.RealtimeTimeout, false); err != nil {
+		return s, err
+	}
 	s.tokenPullInterval, err = parsePositiveDuration("ocpi.authorization.token_pull_interval", a.TokenPullInterval, true)
 	return s, err
 }

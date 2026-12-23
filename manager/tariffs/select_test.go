@@ -762,3 +762,28 @@ func TestAdhocSession(t *testing.T) {
 		assert.Equal(t, tc.want, tariffs.AdhocSession(tc.token, tc.cfg), name)
 	}
 }
+
+// roamingTokens are the tokens of the eMSPs, by their uid.
+type roamingTokens map[string]*store.RoamingToken
+
+func (r roamingTokens) FindRoamingToken(_ context.Context, q store.RoamingTokenQuery) *store.RoamingToken {
+	return r[q.Uid]
+}
+
+// The session of an eMSP costs what its peer sees at the connector: no token group of the
+// org changes it, and the ad hoc payments of the platform have the ad hoc tariff.
+func TestSelectForATokenOfAnEmsp(t *testing.T) {
+	ctx := context.Background()
+	f := newSelectFixture(t)
+	fleetTariff := f.tariff("Fleet", simple(t, "S2-start-fee-and-energy.json"))
+	fleet := &store.TokenGroup{OrgId: selectOrgA, Name: "Fleet", PrefixMatch: true, OverrideTariffRef: &fleetTariff.Id}
+	require.NoError(t, f.engine.CreateTokenGroup(ctx, fleet))
+	f.token("RFID", "ES", "CPO", "04A1")
+	require.NoError(t, f.engine.SetTokenGroup(ctx, selectOrgA, "04A1", &fleet.Id))
+	f.selector.Roaming = roamingTokens{"04A1B2C3D4": {}, "PAYMENT-1": {AdHoc: true}, "EMP00001": {}}
+
+	f.assertChoice(f.regular, tariffs.SourceConnector, in16(1, "04A1B2C3D4"), "the published tariff, not that of the group")
+	f.assertChoice(f.adhoc, tariffs.SourceConnectorAdhoc, in16(1, "PAYMENT-1"))
+	f.assertChoice(fleetTariff, tariffs.SourceTokenGroup, in16(1, "04A1FFFFFF"), "a uid that no eMSP has")
+	f.assertChoice(f.employee, tariffs.SourceTokenGroup, in16(1, "EMP00001"), "a token of the org goes first")
+}

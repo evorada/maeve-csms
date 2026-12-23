@@ -116,6 +116,16 @@ type Evaluator struct {
 	Connectors     ConnectorStatusSource
 	Idle           IdleSource
 	RuntimeDetails RuntimeDetailsFinder
+
+	// Roaming knows the sessions of the eMSPs: no rule stops them. Nil: there are none.
+	Roaming store.RoamingTokenFinder
+}
+
+// roaming reports whether the session is one of an eMSP. It is asked only about a session
+// that a rule would do something about.
+func (e *Evaluator) roaming(ctx context.Context, s SessionRef) bool {
+	return e.Roaming != nil && s.TokenUid != "" && e.Roaming.FindRoamingToken(ctx, store.RoamingTokenQuery{
+		OrgId: s.OrgId, StationKey: s.StationKey, Uid: s.TokenUid, TransactionId: s.TransactionId, At: s.StartedAt}) != nil
 }
 
 // TokenFinder finds the token of an org with a UID (store.TokenStore).
@@ -294,7 +304,7 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	if err != nil {
 		return err
 	}
-	if !budget.Reached(sessionEnergyWh) {
+	if !budget.Reached(sessionEnergyWh) || e.roaming(ctx, s) {
 		return nil
 	}
 	total := budget.UsedWh() + max(sessionEnergyWh, 0)

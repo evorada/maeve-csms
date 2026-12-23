@@ -54,6 +54,8 @@ type Service struct {
 	// TariffCostCtrlr.
 	IdleDisplay          bool
 	IdleDisplayMessageId int
+	// Roaming knows the languages of the drivers of the eMSPs. Nil: there are none.
+	Roaming store.RoamingTokenFinder
 }
 
 // ForAuthorization gives the answer to an accepted token (info) the text of the tariff
@@ -96,8 +98,16 @@ func (s *Service) tariffMessage(ctx context.Context, stationKey string, evseId *
 		if err != nil && !errors.Is(err, store.ErrNotImplemented) {
 			return nil, nil, fmt.Errorf("looking up the language of token %s: %w", tokenUid, err)
 		}
-		if token != nil && token.LanguageCode != nil && *token.LanguageCode != "" {
-			languages = []string{*token.LanguageCode}
+		var language *string
+		if token != nil {
+			language = token.LanguageCode
+		} else if s.Roaming != nil {
+			if roaming := s.Roaming.FindRoamingToken(ctx, store.RoamingTokenQuery{OrgId: orgId, StationKey: stationKey, Uid: tokenUid}); roaming != nil {
+				language = roaming.Language
+			}
+		}
+		if language != nil && *language != "" {
+			languages = []string{*language}
 		}
 	}
 	choice := pinned

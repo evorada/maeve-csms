@@ -109,3 +109,31 @@ func ocpiToken(uid string, change func(t *v221.Token)) v221.Token {
 	}
 	return token
 }
+
+// storeToken stores the token as one that arrived on the connection.
+func (f *fixture) storeToken(t *testing.T, conn *store.OcpiConnection, token v221.Token) {
+	t.Helper()
+	stored, err := FromPeer(conn, &token)
+	require.NoError(t, err)
+	applied, err := f.store.UpsertOcpiToken(context.Background(), stored)
+	require.NoError(t, err)
+	require.True(t, applied)
+}
+
+// station adds a charge station with the EVSEs 1 and 2 at a location of the party.
+func (f *fixture) station(t *testing.T, stationKey, partyRef string, publish bool) (*store.AssetLocation, []*store.AssetEvse) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, f.store.SetChargeStationAuth(ctx, stationKey, &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth, OrgId: testOrg}))
+	loc := &store.AssetLocation{OrgId: testOrg, PartyRef: partyRef, OcpiId: "LOC-" + partyRef, Address: "Example Street 1", City: "Exampletown",
+		Country: "DEU", Latitude: "52.52", Longitude: "13.405", TimeZone: "Europe/Berlin", Publish: publish}
+	require.NoError(t, f.store.CreateAssetLocation(ctx, loc))
+	var evses []*store.AssetEvse
+	for id := 1; id <= 2; id++ {
+		evse := &store.AssetEvse{OrgId: testOrg, LocationId: loc.Id, StationKey: stationKey, OcppEvseId: id, Connectors: []*store.AssetConnector{
+			{OcppConnectorId: 1, Standard: "IEC_62196_T2", Format: "SOCKET", PowerType: "AC_3_PHASE", MaxVoltage: 400, MaxAmperage: 32}}}
+		require.NoError(t, f.store.CreateAssetEvse(ctx, evse))
+		evses = append(evses, evse)
+	}
+	return loc, evses
+}

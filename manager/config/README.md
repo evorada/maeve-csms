@@ -217,6 +217,9 @@ Configuration is defined in TOML.
 | ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
 | ocpi.sessions | push_min_interval           | string | The least time between two pushes of a session that runs; the changes in between make one `PATCH`. Default `"60s"`; `"0s"`: every change |
 | ocpi.sessions | default_currency            | string | The currency of a session without a price (ISO 4217, 3 capital letters). Default `"EUR"` |
+| ocpi.authorization | ttl                    | string | `multi_party` only: how long the authorization of a token of an eMSP waits for the start of the session. Default `"10m"`; positive |
+| ocpi.authorization | realtime_timeout       | string | How long the question to an eMSP whether a driver may charge takes at most. Default `"5s"`; positive. A charge station waits for it, and with MQTT every station does |
+| ocpi.authorization | hub_fallback           | bool   | Ask the hub of the party about a token that no eMSP sent. Default `true` |
 | ocpi.authorization | token_pull_interval    | string | `multi_party` only: the time between two pulls of the tokens of a peer. Default `"24h"`; `"0s"`: the tokens are pulled after a registration and by a `:sync` only |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
@@ -550,6 +553,32 @@ In `multi_party` mode:
   page is followed only on the scheme and host of the tokens module of the peer. The tokens of a connection are
   deleted when it is closed. `GET /api/v0/ocpi/connections/{connectionId}/tokens?offset=&limit=` lists them, with
   their number in `X-Total-Count`. The uid of a token is not in the request log of the OCPI server.
+* A token that the token store of the org does not have may be one of an eMSP (OCPP 1.6 `Authorize`,
+  `StartTransaction` and `StopTransaction`; OCPP 2.0.1 `Authorize` and `TransactionEvent`), also when the tenant is
+  suspended or cancelled. The party is the one of the location of the EVSE; a charge station without a location in
+  the asset model works as before. In this order:
+  * An authorization of the token at the station that no session took yet: accepted. So an `Authorize` and the
+    start after it ask once.
+  * A token that an eMSP sent on a `connected` connection of the party, the newest first. One that is not `valid`
+    is refused, and so is one at a location that the connection does not see (`publish = false`): its eMSP could
+    not know the place of the session. `ALWAYS` and `ALLOWED` are accepted at once. For `ALLOWED_OFFLINE` and
+    `NEVER` the eMSP is asked (`POST` on its tokens module, with the location and the EVSE); when it does not
+    answer, `ALLOWED_OFFLINE` is accepted and `NEVER` refused.
+  * A token that no eMSP sent: the hub of the party is asked, unless `hub_fallback = false` or the charge station
+    accepts any token. Without a hub the token is unknown, as before.
+
+  A peer that does not answer (a timeout, no connection, HTTP 5xx) is not asked for 30 seconds by this replica: the
+  answer is then the one of a peer that does not answer. A token that an eMSP allows is accepted only once its
+  authorization is stored, which gives the session and the CDR to that eMSP, with its `authorization_reference`.
+  Nobody is asked about a token that stops a transaction, or that a station presents again during one. The
+  statuses `BLOCKED`, `EXPIRED`, `NO_CREDIT` and `NOT_ALLOWED` are `Blocked`, `Expired`, `NoCredit` and
+  `NotAtThisLocation` in OCPP 2.0.1 (`Invalid` for the last two in 1.6), with the text of the eMSP for the driver
+  in 2.0.1. The charge station may keep only a token with the whitelist `ALWAYS`: every other answer expires at
+  once. With `allow_any_token` a token that its eMSP refuses is accepted as an unknown one is.
+  A session of an eMSP has the tariff that the `tariff_ids` of the connector name for the peer (the override tariff
+  of a token group with a matching prefix is not used), no session rule refuses or stops it, and its CDR has the
+  token of the eMSP. The tokens are authorized with `[ocpi.push] enabled = false` too, but then no session or CDR
+  is made for the eMSP: turn the pushes off only on replicas next to others that have them.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
@@ -2464,6 +2493,9 @@ of the transaction, is not deleted and is valid at the start of the transaction 
 | 4 | The default tariff of the location of the EVSE, or of the location of the charge station when the EVSE is not in the asset model | `location` |
 | 5 | The `default_tariff_ref` of the [tenant config](#tenant-config) | `tenant_default` |
 
+A session of an eMSP that connected with [OCPI](#ocpi) has the steps 2 to 5 only, and is ad hoc when it
+came through the connection for the ad hoc payments of the platform.
+
 A transaction for which none of them applies has no tariff: only its `tariff_source` is stored, `fallback`
 when the tariff service has a price for such a session and `none` otherwise.
 
@@ -2920,6 +2952,8 @@ A time limit (`time_limit`) gives the sessions at a location, or at every locati
 rule with `exempt` lifts the org limit. A new time limit is in dry run (`dry_run` defaults to `true`): it only
 records what it would do until it is updated with `dry_run = false`.
 
+No rule refuses or stops a session of an eMSP that connected with OCPI: its driver has no contract with the org.
+
 * **Authorization.** An OCPP 1.6 `Authorize` or `StartTransaction` of a token that the token store accepts is
   refused with the `reject_status` of the rule (`Blocked`, or `Invalid`) once the energy of the period has reached
   the limit, with the current time as `expiryDate`, so that the charge station does not keep the refusal in its
@@ -2927,7 +2961,7 @@ records what it would do until it is updated with `dry_run = false`.
   charge station stops it. A remote start of such a token is refused before it is queued: `POST
   /cs/{csId}/start-transaction` answers `409` with the error `session_rule_blocked`, and an OCPI `START_SESSION`
   `REJECTED`. The rules of the org that owns the charge station apply. A token that the token store does not
-  have (one accepted through `allow_any_token`) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
+  have (one accepted through `allow_any_token`, or a token of an eMSP) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
   `TransactionEvent` that starts or runs a transaction, are refused alike (`Blocked` or `Invalid`, with the current
   time as `cacheExpiryDateTime`); the token of an Ended event is not checked.
 * **A session that runs.** With the meter values of an OCPP 1.6 session the energy of its period (the period in

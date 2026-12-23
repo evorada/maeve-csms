@@ -168,7 +168,7 @@ func TestCertificateRenewalOfAStationWithTheSecurityExtension(t *testing.T) {
 	root := pkitest.NewRoot(t, "Station Root")
 	provider := &signedChain{chain: root.NewLeaf(t, "CP001").Pem + root.Pem}
 	router := ocpp16.NewRouter(f.calls, f.clock, f.engine, events.NopEmitter{}, f.scoper.Resolver,
-		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service)
+		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service, nil)
 
 	// nothing is known of the charge station until it sends a message of the extension
 	assert.Nil(t, statusSecurityExtension(t, f.router, callerOfA(), stationOfA))
@@ -246,7 +246,7 @@ func TestCertificateRenewalOfAStationOfASuspendedTenant(t *testing.T) {
 	root := pkitest.NewRoot(t, "Station Root")
 	provider := &signedChain{chain: root.NewLeaf(t, "CP001").Pem + root.Pem}
 	router := ocpp16.NewRouter(f.calls, f.clock, f.engine, events.NopEmitter{}, f.scoper.Resolver,
-		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service)
+		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service, nil)
 	f.setTenantStatus(t, orgA, store.TenantStatusSuspended)
 
 	router.Handle(ctx, stationOfA, &transport.Message{
