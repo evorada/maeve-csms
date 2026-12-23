@@ -289,6 +289,8 @@ func TestClassify(t *testing.T) {
 		"200 and 3001":            {&peer.Response{HTTPStatus: 200, Envelope: envelope(3001)}, nil, peer.Retryable},
 		"502 and 4001":            {&peer.Response{HTTPStatus: 502, Envelope: envelope(4001)}, nil, peer.Retryable},
 		"200 and 4002":            {&peer.Response{HTTPStatus: 200, Envelope: envelope(4002)}, nil, peer.Retryable},
+		"404 and 4001":            {&peer.Response{HTTPStatus: 404, Envelope: envelope(4001)}, nil, peer.Retryable},
+		"400 and 4003":            {&peer.Response{HTTPStatus: 400, Envelope: envelope(4003)}, nil, peer.Retryable},
 		"200 without an envelope": {&peer.Response{HTTPStatus: 200}, nil, peer.Retryable},
 		"a transport error":       {nil, &peer.TransportError{Err: errors.New("refused")}, peer.Retryable},
 		"an invalid url":          {nil, peer.ErrInvalidPeerURL, peer.ClientError},

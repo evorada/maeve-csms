@@ -524,8 +524,8 @@ In `multi_party` mode:
 * The sessions and cdrs modules (`/{party}/cpo/2.2.1/sessions` and `/cdrs`, `SENDER`) serve the sessions and
   the CDRs of the roaming tokens at the locations of the party, as they were last pushed (`date_from`, `date_to`,
   `offset`, `limit`, `Link`). A peer sees those of its EMSP roles, also when they came through another
-  connection of it; a hub sees those that came through it, and only those of the party of the `OCPI-from`
-  headers when the request has them. `PUT /sessions/{session_id}/charging_preferences` answers `NOT_POSSIBLE`;
+  connection of it. Through a hub, a party sees its own that came through this hub, and the hub itself (its code
+  in the `OCPI-from` headers) all that did. `PUT /sessions/{session_id}/charging_preferences` answers `NOT_POSSIBLE`;
   a session that the peer does not see is `404` with `2003`. The sessions come from the domain events
   `session.started`, `session.updated` and `session.completed`, and the CDRs from `cdr.created`, through the
   consumer of `[ocpi.push]`: a transaction at a location of an OCPI party of its org whose token an eMSP
@@ -547,9 +547,10 @@ In `multi_party` mode:
 * The tokens module (`/{party}/cpo/2.2.1/tokens/{country_code}/{party_id}/{token_uid}?type=`, `RECEIVER`) takes the
   tokens of the drivers of the eMSPs: `PUT` stores one, `PATCH` changes fields of one (`404` with `2004` when it is
   not there) and `GET` answers one. An eMSP reaches the tokens of its own parties only; through a hub, those of
-  the party of the `OCPI-from` headers. The tokens belong to the party that the connection is one of, and the
-  uid is compared without case. A token with an older `last_updated` than the stored one changes nothing. The
-  manager also pulls the list of the tokens of a peer with a `SENDER` endpoint for them: all of it after a
+  the party of the `OCPI-from` headers. The hub itself, which sends on the tokens of its eMSPs with its own code in
+  these headers (a broadcast), reaches those of every party that may send through it. The tokens belong to the
+  party that the connection is one of, and the uid is compared without case. A token with an older `last_updated`
+  than the stored one changes nothing. The manager also pulls the list of the tokens of a peer with a `SENDER` endpoint for them: all of it after a
   registration, and what changed since the start of the last pull that ended without an error every
   `token_pull_interval` (the job `ocpi-token-pull`) and on a `:sync` with `{"module": "tokens"}`, which works
   with `[ocpi.push] enabled = false` too and goes on in the background after a minute. A pull that fails keeps
@@ -593,6 +594,9 @@ In `multi_party` mode:
     is not stored. It is authorized at the station until `ocpi.authorization.ttl` after the `result_timeout`, and
     for a reservation until its `expiry_date`, in both cases for at least 15 minutes. The session has the
     `auth_method` `COMMAND` and the `authorization_reference` of the command (one of ours when it has none).
+  * A `START_SESSION` or `RESERVE_NOW` of a hub itself is one of the eMSP of its token, when that may send through
+    the hub: the session, the CDR and the result go to this eMSP. A hub does not own the sessions and reservations
+    of its eMSPs, so it cannot stop or cancel them.
   * A location that the connection does not see is unknown (`404` with `2003`). The answer is `REJECTED`, with a
     `message`, for a station that is offline, has not started yet or may not charge, for an EVSE that is planned or
     deleted, and without an `evse_uid` at a location with more than one EVSE (a reservation takes any EVSE when all
@@ -634,7 +638,23 @@ In `multi_party` mode:
   `X-Total-Count`.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`);
-  the configuration modules (versions, credentials and hubclientinfo) have none.
+  the configuration modules (versions, credentials and hubclientinfo) have none. `OCPI-to-*` is the party of the
+  path or left out, and `OCPI-from-*` a party of the connection or left out (`2001` otherwise).
+* A request through a hub must have `OCPI-from-*`. The hub itself may send, and every party of its list in any
+  role, unless it is `SUSPENDED` in all of them. A party that is `OFFLINE` in the list may send: its request shows
+  that it is online. Any other sender is refused (`400` with `2001`, "unknown sender party"), and the list of the
+  hub is pulled in the background then, at most once in 5 minutes, so that a party that is new at the hub gets in
+  soon. Until the whole list of the hub was pulled once, a party that is missing in it may send too, because single
+  parties that the hub pushed say nothing of the others. That is always so for a hub that offers no list to pull. The
+  log has one warning for each such party.
+* What the manager sends has the party that it is for in `OCPI-to-*`: sessions, CDRs, the results of commands and
+  the question about a known token go to the eMSP, also through a hub. Locations and tariffs go to the hub itself,
+  which sends them to its parties, and so does the pull of the tokens. The question about a token that nobody sent
+  has no `OCPI-to-*`: the hub finds the eMSP. The status of a party at the hub holds nothing back: when the hub
+  answers that it does not reach the party (`4001` to `4003`), a session or a CDR is tried again. The result of a
+  command is not, as for any other answer below HTTP 5xx.
+* The guide [Connecting OCPI peers](../../docs/ocpi-roaming-onboarding.md) says how to connect an eMSP or a hub and
+  how to test every module with it.
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
   (unless `allow_http`) and reads at most `max_response_bytes` of the answer. The tokens that the manager calls
   the peers with are stored sealed (AES-256-GCM) with the key `active_key` of `keys`; tokens that peers call the

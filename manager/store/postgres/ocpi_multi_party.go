@@ -609,6 +609,18 @@ func (s *Store) ListOcpiHubParties(ctx context.Context, connectionId string, off
 	return out, total, nil
 }
 
+func (s *Store) LookupOcpiHubSender(ctx context.Context, connectionId, countryCode, partyId string) (store.OcpiHubSender, error) {
+	id, err := pgUUID(connectionId)
+	if err != nil {
+		return store.OcpiHubSenderNoList, nil
+	}
+	sender, err := s.writeQueries(ctx).LookupOcpiHubSender(ctx, LookupOcpiHubSenderParams{ConnectionID: id, CountryCode: countryCode, PartyID: partyId})
+	if err != nil {
+		return "", fmt.Errorf("look up the party %s%s of the hub %s: %w", countryCode, partyId, connectionId, err)
+	}
+	return store.OcpiHubSender(sender), nil
+}
+
 // ----- Push queue -----
 
 func ocpiPushItemFromRow(row *OcpiPushQueue) *store.OcpiPushItem {

@@ -136,8 +136,8 @@ func TestSessionsAndCdrsLists(t *testing.T) {
 		assert.Equal(t, []string{"CDR-OTHER"}, objectIds(t, decodeEnvelope(t, rec).Data))
 	})
 
-	t.Run("a hub sees those that came through it, for the party of OCPI-from when it is set", func(t *testing.T) {
-		rec := f.call(t, http.MethodGet, sessionsURL, tokenHub, nil)
+	t.Run("a hub sees those that came through it, a party behind it only its own", func(t *testing.T) {
+		rec := f.call(t, http.MethodGet, sessionsURL, tokenHub, nil, fromHub...)
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, []string{"HUB1", "HUB2"}, objectIds(t, decodeEnvelope(t, rec).Data))
 		rec = f.call(t, http.MethodGet, sessionsURL, tokenHub, nil,

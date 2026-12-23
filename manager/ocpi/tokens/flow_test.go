@@ -86,7 +86,7 @@ active_key = "k1"
 	s := settings.Storage
 	m.server = httptest.NewServer(server.NewOcpiCpoHandler(cpo.NewServer(cpo.Deps{Tenants: s, Parties: s, Connections: s, Credentials: settings.OcpiConnections,
 		Locations: settings.OcpiLocations, Assets: s, LocationIndex: s, Sessions: s, Cdrs: s, Tariffs: s, Tokens: s, Tx: s,
-		Clock: clock.RealClock{}, Config: settings.OcpiCpo})))
+		Hubs: settings.OcpiHubs, Clock: clock.RealClock{}, Config: settings.OcpiCpo})))
 	t.Cleanup(m.server.Close)
 
 	tenant := &store.Tenant{OrgId: flowOrg, Path: store.OrgPathLabel(flowOrg), Slug: "acme", OrgKey: "acme01",

@@ -314,6 +314,9 @@ func Classify(resp *Response, err error) Outcome {
 		return Retryable
 	case resp.HTTPStatus == http.StatusUnauthorized || resp.HTTPStatus == http.StatusForbidden:
 		return Unauthorized
+	case resp.Envelope != nil && resp.Envelope.StatusCode >= 4000 && resp.Envelope.StatusCode < 5000:
+		// also with HTTP 404: the hub does not reach the party, which says nothing of the object
+		return Retryable
 	case resp.HTTPStatus == http.StatusNotFound:
 		return Unknown
 	case resp.HTTPStatus >= 500:

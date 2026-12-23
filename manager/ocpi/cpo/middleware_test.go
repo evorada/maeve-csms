@@ -279,14 +279,15 @@ func TestRoutingHeaders(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 
-	t.Run("a hub routes for any party, else for itself", func(t *testing.T) {
+	t.Run("a hub without a list routes for any party and for itself, but not without a sender", func(t *testing.T) {
 		f := withStubModule(newFixture(t))
 		rec := f.call(t, http.MethodGet, locationsURL, tokenHub, nil, "OCPI-from-country-code", "FR", "OCPI-from-party-id", "XYZ")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, string(decodeEnvelope(t, rec).Data), `"peer":"FRXYZ"`)
-		rec = f.call(t, http.MethodGet, locationsURL, tokenHub, nil)
+		rec = f.call(t, http.MethodGet, locationsURL, tokenHub, nil, fromHub...)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, string(decodeEnvelope(t, rec).Data), `"peer":"DEHUB"`)
+		assertStatus(t, f.call(t, http.MethodGet, locationsURL, tokenHub, nil), http.StatusBadRequest, v221.StatusInvalidParameters)
 	})
 
 	t.Run("the version information carries no routing headers", func(t *testing.T) {

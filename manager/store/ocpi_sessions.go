@@ -47,6 +47,11 @@ const (
 // OcpiPartyCode is the country code and party id of an OCPI party, in capital letters.
 type OcpiPartyCode struct{ CountryCode, PartyId string }
 
+// Valid reports whether the codes have the form of OCPI, in capital letters.
+func (c OcpiPartyCode) Valid() bool {
+	return ocpiCountryCode.MatchString(c.CountryCode) && ocpiPartyId.MatchString(c.PartyId)
+}
+
 // OcpiAuthorization records that an eMSP authorized a token at a station: a session that
 // starts there with the token before ExpiresAt is attributed to the eMSP. The
 // authorization of roaming tokens writes them, and the commands of the eMSPs (their id is

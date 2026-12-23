@@ -24,6 +24,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/commands"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
@@ -69,6 +70,8 @@ type Service struct {
 	Store  store.Engine
 	Queue  Queue
 	Client *peer.Client
+	// Hubs says which eMSPs a hub sends for.
+	Hubs   *hubs.Parties
 	Clock  clock.PassiveClock
 	Config Config
 }
@@ -78,9 +81,11 @@ type Request struct {
 	Tenant     *store.Tenant
 	Party      *store.OcpiTenantParty
 	Connection *store.OcpiConnection
-	From       store.OcpiPartyCode // the party of the peer that sends the command
-	Command    v221.CommandType
-	Body       json.RawMessage
+	// From is the party of the peer that sends the command. A START_SESSION or RESERVE_NOW
+	// of a hub itself becomes one of the eMSP of its token.
+	From    store.OcpiPartyCode
+	Command v221.CommandType
+	Body    json.RawMessage
 }
 
 // owns reports whether a session or reservation is one of the sender of the command: one
@@ -162,8 +167,7 @@ func (s *Service) Handle(ctx context.Context, req Request) (*v221.CommandRespons
 	now := s.Clock.Now()
 	command := &store.OcpiCommand{
 		Id: uuid.Must(uuid.NewV7()).String(), OrgId: req.Party.OrgId, PartyRef: req.Party.Id, ConnectionId: req.Connection.Id,
-		EmspCountryCode: req.From.CountryCode, EmspPartyId: req.From.PartyId, Command: string(req.Command),
-		ResponseUrl: callback.ResponseUrl, DeadlineAt: now.Add(s.Config.ResultTimeout),
+		Command: string(req.Command), ResponseUrl: callback.ResponseUrl, DeadlineAt: now.Add(s.Config.ResultTimeout),
 	}
 	var j *job
 	// in a transaction, so that it reads what was written a moment ago from the primary
@@ -171,6 +175,7 @@ func (s *Service) Handle(ctx context.Context, req Request) (*v221.CommandRespons
 		if j, err = prepare(ctx, &req); err != nil {
 			return err
 		}
+		command.EmspCountryCode, command.EmspPartyId = req.From.CountryCode, req.From.PartyId
 		command.StationKey, command.OcppReservationId = j.stationKey, j.ocppReservationId
 		return s.store(ctx, command, j)
 	})
@@ -274,7 +279,7 @@ func (s *Service) startSession(ctx context.Context, req *Request) (*job, error) 
 	if err := checkOptionalId("connector_id", body.ConnectorId); err != nil {
 		return nil, err
 	}
-	token, err := s.token(req)
+	token, err := s.token(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +411,7 @@ func (s *Service) reserveNow(ctx context.Context, req *Request) (*job, error) {
 	if !expiry.After(now) {
 		return nil, invalid("expiry_date must be in the future")
 	}
-	token, err := s.token(req)
+	token, err := s.token(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -558,8 +563,10 @@ func (s *Service) cancelReservation(ctx context.Context, req *Request) (*job, er
 }
 
 // token is the token of the body, which must be one of the sender. Whether it is valid is
-// up to the eMSP, which sends the command for it.
-func (s *Service) token(req *Request) (*v221.Token, error) {
+// up to the eMSP, which sends the command for it. A hub that sends the command itself
+// sends it for the eMSP of the token: that is the sender from here on, so that the session,
+// its CDR and the result go to it.
+func (s *Service) token(ctx context.Context, req *Request) (*v221.Token, error) {
 	var body struct {
 		Token json.RawMessage `json:"token"`
 	}
@@ -577,8 +584,16 @@ func (s *Service) token(req *Request) (*v221.Token, error) {
 	if err != nil {
 		return nil, invalid("%s", err)
 	}
-	if !req.Connection.OwnsParty(req.From, checked.CountryCode, checked.PartyId) {
+	owner := store.OcpiPartyCode{CountryCode: checked.CountryCode, PartyId: checked.PartyId}
+	owned, err := s.Hubs.OwnsParty(ctx, req.Connection, req.From, owner)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
 		return nil, invalid("the token is not one of this party")
+	}
+	if req.Connection.Kind == store.OcpiConnectionKindHub {
+		req.From = owner
 	}
 	token.CountryCode, token.PartyId = checked.CountryCode, checked.PartyId
 	return token, nil

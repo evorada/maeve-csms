@@ -390,6 +390,16 @@ func CheckOcpiHubParty(p *OcpiHubParty) error {
 	return fmt.Errorf("ocpi hub party %s%s: unknown status %q", p.CountryCode, p.PartyId, p.Status)
 }
 
+// OcpiHubSender is what the list of a hub says of a party that sends through the hub.
+type OcpiHubSender string
+
+const (
+	OcpiHubSenderListed    OcpiHubSender = "listed"    // in the list, not SUSPENDED in every role
+	OcpiHubSenderSuspended OcpiHubSender = "suspended" // in the list, SUSPENDED in every role
+	OcpiHubSenderUnknown   OcpiHubSender = "unknown"   // not in the list
+	OcpiHubSenderNoList    OcpiHubSender = "no_list"   // the list of the hub is empty
+)
+
 type OcpiConnectionStore interface {
 	// CreateOcpiConnection inserts conn (Id, CreatedAt, UpdatedAt set by the caller; zero
 	// times are now) and appends events to the outbox in the same transaction. The times
@@ -433,6 +443,10 @@ type OcpiConnectionStore interface {
 	// ListOcpiHubParties returns the parties of the hub ordered by codes and role, and how
 	// many there are. A limit of 0 or less returns every party from offset on.
 	ListOcpiHubParties(ctx context.Context, connectionId string, offset, limit int) ([]*OcpiHubParty, int64, error)
+	// LookupOcpiHubSender says what the list of the hub says of the party (codes in
+	// capitals). It is never read from a replica: the hub may have sent the party a moment
+	// ago.
+	LookupOcpiHubSender(ctx context.Context, connectionId, countryCode, partyId string) (OcpiHubSender, error)
 }
 
 // ----- Push queue -----

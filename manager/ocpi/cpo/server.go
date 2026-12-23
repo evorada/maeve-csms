@@ -62,7 +62,7 @@ type Deps struct {
 	// Commands serves the commands module (RECEIVER); the module is not served without it.
 	Commands *commands.Service
 	// Hubs, with Connections, serves the hubclientinfo module (RECEIVER); the module is not
-	// served without it.
+	// served without it. The senders of the requests through a hub are checked in any case.
 	Hubs   *hubs.Parties
 	Clock  clock.PassiveClock
 	Config Config
@@ -71,6 +71,7 @@ type Deps struct {
 // Server is the inbound server.
 type Server struct {
 	deps Deps
+	hubs *hubs.Parties
 	// functional mounts the routes of the functional modules below /{party}/cpo/2.2.1,
 	// behind the routing headers
 	functional []func(chi.Router)
@@ -94,7 +95,7 @@ func NewServer(deps Deps) *Server {
 	if deps.Clock == nil {
 		deps.Clock = clock.RealClock{}
 	}
-	s := &Server{deps: deps, servedAt: map[string]time.Time{}}
+	s := &Server{deps: deps, hubs: deps.Hubs, servedAt: map[string]time.Time{}}
 	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleSender})
 	s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCredentials, Role: v221.InterfaceRoleReceiver})
 	if deps.Locations != nil {
@@ -120,6 +121,8 @@ func NewServer(deps Deps) *Server {
 	}
 	if deps.Hubs != nil {
 		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleHubClientInfo, Role: v221.InterfaceRoleReceiver})
+	} else {
+		s.hubs = &hubs.Parties{Connections: deps.Connections, Clock: deps.Clock}
 	}
 	return s
 }

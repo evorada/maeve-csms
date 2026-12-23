@@ -169,6 +169,15 @@ LIMIT sqlc.narg(max_rows)::int;
 -- name: CountOcpiHubParties :one
 SELECT count(*) FROM ocpi_hub_parties WHERE connection_id = $1;
 
+-- name: LookupOcpiHubSender :one
+SELECT (CASE
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1 AND p.country_code = $2 AND p.party_id = $3
+                 AND p.status <> 'SUSPENDED') THEN 'listed'
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1 AND p.country_code = $2 AND p.party_id = $3) THEN 'suspended'
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1) THEN 'unknown'
+    ELSE 'no_list'
+END)::text AS sender;
+
 -- Push queue
 
 -- name: EnqueueOcpiPush :exec

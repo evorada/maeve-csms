@@ -16,6 +16,7 @@ import (
 	clocktest "k8s.io/utils/clock/testing"
 
 	"github.com/thoughtworks/maeve-csms/manager/commands"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
@@ -89,7 +90,7 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	q := &queue{}
 	f := &fixture{store: s, clock: clk, queue: q, parties: map[string]*store.OcpiTenantParty{}, Service: &Service{
-		Store: s, Queue: q, Client: client, Clock: clk,
+		Store: s, Queue: q, Client: client, Hubs: &hubs.Parties{Connections: s, Clock: clk}, Clock: clk,
 		Config: Config{ResultTimeout: time.Minute, AuthorizationTTL: 10 * time.Minute, ResponseTimeout: 30 * time.Second}}}
 
 	tenant := &store.Tenant{OrgId: testOrg, Path: store.OrgPathLabel(testOrg), Slug: "acme", OrgKey: "acme01",
@@ -515,6 +516,68 @@ func TestACommandThatTheQueueDoesNotTake(t *testing.T) {
 			assert.Equal(t, v221.CommandResponseRejected, response.Result, "there is no reservation")
 			f.accepted(t, f.direct, v221.CommandTypeReserveNow, f.reserveBody(f.evse16b, "LOC16B", "R1"))
 		})
+	}
+}
+
+// A hub that sends a command itself sends it for the eMSP of the token; it does not own
+// what is of an eMSP behind it.
+func TestCommandsOfAHubItself(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	listed := func(partyId, status string) {
+		_, err := f.store.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: f.hub.Id, CountryCode: "NL", PartyId: partyId, Role: "EMSP",
+			Status: status, LastUpdated: testNow})
+		require.NoError(t, err)
+	}
+	listed("EMS", "CONNECTED")
+	listed("SUS", "SUSPENDED")
+	hub, err := f.store.GetOcpiConnection(ctx, f.hub.Id)
+	require.NoError(t, err)
+	hub.PeerEndpoints = append(hub.PeerEndpoints, store.OcpiPeerEndpoint{Identifier: "hubclientinfo", Role: "SENDER", Url: "https://hub.example.com/hubclientinfo"})
+	require.NoError(t, f.store.UpdateOcpiConnection(ctx, hub))
+	f.hub = hub
+	_, err = f.store.RecordOcpiModuleSync(ctx, hub.Id, "hubclientinfo", store.OcpiSyncPull, testNow, nil)
+	require.NoError(t, err)
+
+	queued, started := f.accepted(t, f.hub, v221.CommandTypeStartSession, f.startBody(f.evse16, "LOC16"), "HUB")
+	assert.Equal(t, []string{f.hub.Id, "NL", "EMS"}, []string{started.ConnectionId, started.EmspCountryCode, started.EmspPartyId})
+	auth, err := f.store.GetOcpiAuthorization(ctx, queued.Id)
+	require.NoError(t, err)
+	assert.Equal(t, []string{f.hub.Id, "NL", "EMS"}, []string{auth.ConnectionId, auth.EmspCountryCode, auth.EmspPartyId})
+	f.AfterCompletion(ctx, ended(queued, store.CommandStatusAccepted, "Accepted"))
+	callback := f.callbacks(t, f.hub)[queued.Id]
+	require.NotNil(t, callback)
+	assert.Equal(t, []string{"NL", "EMS"}, []string{*callback.ToCountryCode, *callback.ToPartyId})
+
+	_, reserved := f.accepted(t, f.hub, v221.CommandTypeReserveNow, f.reserveBody(f.evse201, "LOC201", "R1"), "HUB")
+	assert.Equal(t, "EMS", reserved.EmspPartyId)
+	reservation, err := f.store.GetOcpiReservation(ctx, "party-a", "NL", "EMS", "R1")
+	require.NoError(t, err)
+	require.NotNil(t, reservation)
+
+	f.session(t, sessionId, station16, ocpp16.ConvertToUUID(4711), f.hub, "EMS", "ACTIVE")
+	for command, tc := range map[v221.CommandType]struct {
+		body object
+		want v221.CommandResponseType
+	}{
+		"STOP_SESSION":       {object{"session_id": sessionId}, v221.CommandResponseUnknownSession},
+		"CANCEL_RESERVATION": {object{"reservation_id": "R1"}, v221.CommandResponseRejected},
+		"UNLOCK_CONNECTOR":   {object{"location_id": "LOC16", "evse_uid": f.evse16.Id, "connector_id": "C1"}, v221.CommandResponseRejected},
+	} {
+		response, err := f.do(t, f.hub, command, tc.body.with(object{"response_url": responseUrl}), "HUB")
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, response.Result, command)
+	}
+
+	for name, tc := range map[string]struct{ party, from string }{
+		"an eMSP that is suspended at the hub": {"SUS", "HUB"},
+		"an eMSP that the hub does not name":   {"OTH", "HUB"},
+		"an eMSP for another one":              {"EMS", "OTH"},
+	} {
+		body := f.startBody(f.evse16b, "LOC16B").with(object{"token": tokenOf(tc.party, testUid, v221.TokenTypeRFID)})
+		_, err := f.do(t, f.hub, v221.CommandTypeStartSession, body, tc.from)
+		var refused *InvalidError
+		assert.ErrorAs(t, err, &refused, name)
 	}
 }
 

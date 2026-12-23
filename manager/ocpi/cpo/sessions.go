@@ -10,7 +10,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/ocpiurl"
-	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -34,14 +33,14 @@ func (s *Server) moduleEnabled(w http.ResponseWriter, conn *store.OcpiConnection
 
 // objectFilter selects the sessions or CDRs that the peer of the request sees: those of
 // the EMSP roles of a direct or internal connection, also when they came through an
-// earlier connection of the peer; through a hub those of the hub connection, for the
-// party of the OCPI-from headers when the request has them. ok is false when the peer
-// sees none.
+// earlier connection of the peer; through a hub those of the hub connection that are of
+// the party that sends the request, or all of them when it is the hub itself. ok is false
+// when the peer sees none.
 func objectFilter(r *http.Request, party *store.OcpiTenantParty, conn *store.OcpiConnection) (f store.OcpiObjectFilter, ok bool) {
 	f = store.OcpiObjectFilter{PartyRef: party.Id}
 	if conn.Kind == store.OcpiConnectionKindHub {
 		f.ConnectionId = &conn.Id
-		if country, partyId, _ := headerPair(r.Header, peer.HeaderFromCountryCode, peer.HeaderFromPartyId); country != "" {
+		if country, partyId := PeerPartyFrom(r.Context()); !conn.HasPeerParty(country, partyId) {
 			f.EmspParties = []store.OcpiPartyCode{{CountryCode: country, PartyId: partyId}}
 		}
 		return f, true

@@ -30,12 +30,12 @@ type tokenPath struct {
 	countryCode, partyId string // in capital letters
 	uid                  string
 	tokenType            v221.TokenType
-	// owned says whether the token is one of the peer (OcpiConnection.OwnsParty).
+	// owned says whether the token is one of the peer (hubs.Parties.OwnsParty).
 	owned bool
 }
 
 // tokenPathOf reads the URL of a request; it answers and returns false when the module is
-// disabled or the URL is not one of a token.
+// disabled, the URL is not one of a token or the owner cannot be checked.
 func (s *Server) tokenPathOf(w http.ResponseWriter, r *http.Request) (tokenPath, bool) {
 	ctx := r.Context()
 	conn := ConnectionFrom(ctx)
@@ -62,7 +62,13 @@ func (s *Server) tokenPathOf(w http.ResponseWriter, r *http.Request) (tokenPath,
 		return tokenPath{}, false
 	}
 	country, party := PeerPartyFrom(ctx)
-	p.owned = conn.OwnsParty(store.OcpiPartyCode{CountryCode: country, PartyId: party}, p.countryCode, p.partyId)
+	var err error
+	p.owned, err = s.hubs.OwnsParty(ctx, conn, store.OcpiPartyCode{CountryCode: country, PartyId: party},
+		store.OcpiPartyCode{CountryCode: p.countryCode, PartyId: p.partyId})
+	if err != nil {
+		s.internalError(w, r, "check the party of a token", err)
+		return tokenPath{}, false
+	}
 	return p, true
 }
 

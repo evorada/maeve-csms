@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/postgres"
 	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 )
 
@@ -97,6 +98,33 @@ func TestOcpiPushClaimsOfConcurrentWorkersAreDisjoint(t *testing.T) {
 		assert.Equal(t, 1, n, "item %d was claimed by both workers", id)
 	}
 	t.Logf("the workers claimed %d and %d items", len(claimed[0]), len(claimed[1]))
+}
+
+// A party may send through its hub right after the hub sent it, also when the read replica
+// is behind. Here the replica is a database that has the tables and no rows.
+func TestTheSendersThroughAHubAreReadFromThePrimary(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+	replicaConnString, _ := migrationTestDatabase(t, "maeve_ocpi_replica")
+	migrateUp(t, replicaConnString)
+	s, err := postgres.NewStore(ctx, connString, replicaConnString)
+	require.NoError(t, err)
+	defer s.Close()
+	require.NoError(t, s.SyncOcpiTenantParties(ctx, testOrgA, []*store.OcpiTenantParty{{
+		Id: "party-a", CountryCode: "GB", PartyId: "AAA", BusinessDetails: store.OcpiBusinessDetails{Name: "A"},
+		Status: store.OcpiTenantPartyStatusActive,
+	}}))
+	conn := &store.OcpiConnection{Id: "0193b2c4-0000-7000-8000-00000000c001", OrgId: testOrgA, PartyRef: "party-a",
+		Name: "hub", Kind: store.OcpiConnectionKindHub, Purpose: store.OcpiConnectionPurposeRoaming,
+		Status: store.OcpiConnectionStatusConnected, InitiatedBy: store.OcpiConnectionInitiatorUs}
+	require.NoError(t, s.CreateOcpiConnection(ctx, conn))
+	_, err = s.SetOcpiHubParty(ctx, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL", PartyId: "EMS", Role: "EMSP",
+		Status: "CONNECTED", LastUpdated: time.Now()})
+	require.NoError(t, err)
+
+	sender, err := s.LookupOcpiHubSender(ctx, conn.Id, "NL", "EMS")
+	require.NoError(t, err)
+	assert.Equal(t, store.OcpiHubSenderListed, sender)
 }
 
 // Migration 000072 creates the tables of the multi-party OCPI role, whose constraints

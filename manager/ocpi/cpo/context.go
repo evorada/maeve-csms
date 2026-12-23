@@ -48,7 +48,8 @@ func ConnectionFrom(ctx context.Context) *store.OcpiConnection { return stateFro
 func PresentedToken(ctx context.Context) string { return stateFrom(ctx).presentedToken }
 
 // PeerPartyFrom is the party of the peer that the request comes from: the OCPI-from-*
-// headers, or the primary role of the connection. Set for the functional modules only.
+// headers, or the primary role of a connection that is no hub. Set for the functional
+// modules only.
 func PeerPartyFrom(ctx context.Context) (countryCode, partyId string) {
 	state := stateFrom(ctx)
 	return state.peerCountryCode, state.peerPartyId

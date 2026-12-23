@@ -41,6 +41,9 @@ const (
 
 var testNow = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 
+// fromHub are the headers of a request of the hub itself.
+var fromHub = []string{peer.HeaderFromCountryCode, "DE", peer.HeaderFromPartyId, "HUB"}
+
 // fixture is a tenant "acme" with the active parties DE*ACM and DE*BCM, the draft party
 // DE*DRF and the retired party DE*RET, and connections of DE*ACM and DE*BCM.
 type fixture struct {

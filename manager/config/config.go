@@ -865,15 +865,14 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 				getOcpiPush(c, multiParty)
 			}
 			multiParty.commands.ResponseTimeout = commandSettings.ResponseTimeout
-			c.OcpiCommands = &ocpicommands.Service{Store: c.Storage, Queue: c.Commands, Client: c.OcpiPeer, Clock: clock.RealClock{},
-				Config: multiParty.commands}
+			c.OcpiHubs = &hubs.Parties{Client: c.OcpiPeer, Connections: c.Storage, Tenants: c.Storage, Clock: clock.RealClock{}}
+			c.OcpiCommands = &ocpicommands.Service{Store: c.Storage, Queue: c.Commands, Client: c.OcpiPeer, Hubs: c.OcpiHubs,
+				Clock: clock.RealClock{}, Config: multiParty.commands}
 			c.CommandDispatcher.AfterCompletion = append(c.CommandDispatcher.AfterCompletion, c.OcpiCommands)
 			c.CommandDispatcher.AfterSweep = append(c.CommandDispatcher.AfterSweep, c.OcpiCommands)
 			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
 				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
-			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
-			c.OcpiHubs = &hubs.Parties{Client: c.OcpiPeer, Connections: c.Storage, Tenants: c.Storage, Clock: clock.RealClock{}}
-			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiHubs)
+			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller, c.OcpiHubs)
 			// the short list of the parties of a hub does not wait for that of its tokens
 			c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected,
 				connections.ConnectedHook{Module: string(v221.ModuleHubClientInfo), Direction: store.OcpiSyncPull, Run: c.OcpiHubs.OnConnected},

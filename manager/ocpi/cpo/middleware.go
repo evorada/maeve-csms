@@ -260,6 +260,8 @@ func cpoPath(r *http.Request) string {
 
 // routingHeaders checks the routing headers of a request of a functional module and sets
 // them on the answer: OCPI-from-* is our party, OCPI-to-* the party the request came from.
+// A hub passes on the requests of many parties, so it must name the sender, and the sender
+// must be one that may send through it (hubs.Parties.MaySend).
 func (s *Server) routingHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state := stateFrom(r.Context())
@@ -275,18 +277,26 @@ func (s *Server) routingHeaders(next http.Handler) http.Handler {
 			v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "OCPI-from-country-code and OCPI-from-party-id go together")
 			return
 		}
-		if fromCountry == "" {
-			role, found := conn.PrimaryPeerRole()
-			if conn.Kind == store.OcpiConnectionKindHub {
-				if i := hubRole(conn); i >= 0 {
-					role, found = conn.PeerRoles[i], true
-				}
+		switch {
+		case conn.Kind == store.OcpiConnectionKindHub:
+			if fromCountry == "" {
+				v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "a hub names the sender in OCPI-from-country-code and OCPI-from-party-id")
+				return
 			}
-			if found {
+			ok, err := s.hubs.MaySend(r.Context(), conn, store.OcpiPartyCode{CountryCode: fromCountry, PartyId: fromParty})
+			if err != nil {
+				s.internalError(w, r, "check the sender of a request", err)
+				return
+			}
+			if !ok {
+				v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "unknown sender party")
+				return
+			}
+		case fromCountry == "":
+			if role, found := conn.PrimaryPeerRole(); found {
 				fromCountry, fromParty = strings.ToUpper(role.CountryCode), strings.ToUpper(role.PartyId)
 			}
-		} else if conn.Kind != store.OcpiConnectionKindHub && !conn.HasPeerParty(fromCountry, fromParty) {
-			// a hub routes for many parties; 12.8 checks them against the hub's party list
+		case !conn.HasPeerParty(fromCountry, fromParty):
 			v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "OCPI-from is not a party of this connection")
 			return
 		}
@@ -308,13 +318,4 @@ func headerPair(h http.Header, countryHeader, partyHeader string) (country, part
 	country = strings.ToUpper(strings.TrimSpace(h.Get(countryHeader)))
 	party = strings.ToUpper(strings.TrimSpace(h.Get(partyHeader)))
 	return country, party, (country == "") == (party == "")
-}
-
-func hubRole(conn *store.OcpiConnection) int {
-	for i, role := range conn.PeerRoles {
-		if role.Role == string(v221.RoleHUB) {
-			return i
-		}
-	}
-	return -1
 }

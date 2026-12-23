@@ -925,6 +925,29 @@ func (q *Queries) LockOcpiTenantPartyCode(ctx context.Context, arg LockOcpiTenan
 	return err
 }
 
+const LookupOcpiHubSender = `-- name: LookupOcpiHubSender :one
+SELECT (CASE
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1 AND p.country_code = $2 AND p.party_id = $3
+                 AND p.status <> 'SUSPENDED') THEN 'listed'
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1 AND p.country_code = $2 AND p.party_id = $3) THEN 'suspended'
+    WHEN EXISTS (SELECT 1 FROM ocpi_hub_parties p WHERE p.connection_id = $1) THEN 'unknown'
+    ELSE 'no_list'
+END)::text AS sender
+`
+
+type LookupOcpiHubSenderParams struct {
+	ConnectionID pgtype.UUID `db:"connection_id" json:"connection_id"`
+	CountryCode  string      `db:"country_code" json:"country_code"`
+	PartyID      string      `db:"party_id" json:"party_id"`
+}
+
+func (q *Queries) LookupOcpiHubSender(ctx context.Context, arg LookupOcpiHubSenderParams) (string, error) {
+	row := q.db.QueryRow(ctx, LookupOcpiHubSender, arg.ConnectionID, arg.CountryCode, arg.PartyID)
+	var sender string
+	err := row.Scan(&sender)
+	return sender, err
+}
+
 const LookupOcpiTenantParty = `-- name: LookupOcpiTenantParty :one
 SELECT id, org_id, role, country_code, party_id, internal, name, website, logo_url, status, created_at, updated_at FROM ocpi_tenant_parties WHERE org_id = $1 AND country_code = $2 AND party_id = $3 AND role = 'CPO'
 ORDER BY (status = 'retired'), updated_at DESC, id

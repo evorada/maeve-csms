@@ -138,6 +138,8 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Equal(t, ocpicommands.Config{ResultTimeout: time.Minute, AuthorizationTTL: 10 * time.Minute, ResponseTimeout: 30 * time.Second},
 			settings.OcpiCommands.Config)
 		assert.Same(t, settings.Commands, settings.OcpiCommands.Queue)
+		require.NotNil(t, settings.OcpiHubs)
+		assert.Same(t, settings.OcpiHubs, settings.OcpiCommands.Hubs)
 		assert.Contains(t, settings.CommandDispatcher.AfterCompletion, commands.CompletionHook(settings.OcpiCommands))
 		assert.Contains(t, settings.CommandDispatcher.AfterSweep, commands.Sweeper(settings.OcpiCommands))
 		results, ok := settings.OcpiPushWorker.Renderers[v221.ModuleCommands].(*push.CommandsRenderer)

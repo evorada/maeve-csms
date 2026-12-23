@@ -73,6 +73,10 @@ func (s *Store) ListOcpiHubParties(context.Context, string, int, int) ([]*store.
 	return nil, 0, fmt.Errorf("ListOcpiHubParties: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) LookupOcpiHubSender(context.Context, string, string, string) (store.OcpiHubSender, error) {
+	return "", fmt.Errorf("LookupOcpiHubSender: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) EnqueueOcpiPush(context.Context, *store.OcpiPushItem) error {
 	return fmt.Errorf("EnqueueOcpiPush: %w", store.ErrNotImplemented)
 }

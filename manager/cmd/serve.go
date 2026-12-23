@@ -105,6 +105,9 @@ the gateway and send appropriate responses.`,
 		if settings.OcpiTokenPuller != nil {
 			settings.OcpiTokenPuller.Background = ctx
 		}
+		if settings.OcpiHubs != nil {
+			settings.OcpiHubs.Background = ctx
+		}
 		apiDeps := server.ApiDeps{
 			Engine:       settings.Storage,
 			Ocpi:         settings.OcpiApi,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package hubs has the parties behind the OCPI hubs (the hubclientinfo module): the
-// lists that the hubs send and that are pulled from them.
+// lists that the hubs send and that are pulled from them, and who may send through a hub.
 package hubs
 
 import (
@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/exp/slog"
@@ -81,12 +82,22 @@ func endpoint(conn *store.OcpiConnection) (string, bool) {
 	return conn.Endpoint(string(v221.ModuleHubClientInfo), string(v221.InterfaceRoleSender))
 }
 
-// Parties keeps the parties of the hubs.
+// Parties keeps the parties of the hubs, and says who may send through a hub. It must not
+// be copied after first use.
 type Parties struct {
 	Client      *peer.Client
 	Connections store.OcpiConnectionStore
 	Tenants     store.TenantStore
 	Clock       clock.PassiveClock
+	// Background ends the pulls that a request started when it is done; nil: they run to
+	// their end.
+	Background context.Context
+
+	mu sync.Mutex
+	// warned are the parties of the hubs without a whole list that were logged
+	warned map[string]struct{}
+	// nextPull is when a request can start a pull of a connection again
+	nextPull map[string]time.Time
 }
 
 var _ push.Syncer = (*Parties)(nil)

@@ -731,6 +731,42 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		assert.Equal(t, []string{"NLEMS EMSP SUSPENDED"}, ocpiHubPartyLines(t, s, conn.Id, 0, 0, 1))
 	})
 
+	t.Run("what the list of a hub says of a sender", func(t *testing.T) {
+		s := newStore(t)
+		syncOcpiParties(t, s, ocpiOrg, ocpiParty("party-a", "GB", "AAA"))
+		conn := createOcpiConnection(t, s, newOcpiConnection(1, ocpiOrg, "party-a"))
+		other := createOcpiConnection(t, s, newOcpiConnection(2, ocpiOrg, "party-a"))
+		sender := func(connectionId, partyId string) store.OcpiHubSender {
+			t.Helper()
+			// in a transaction it sees what the transaction wrote
+			var in store.OcpiHubSender
+			require.NoError(t, s.RunInTx(ctx, func(ctx context.Context) (err error) {
+				in, err = s.LookupOcpiHubSender(ctx, connectionId, "NL", partyId)
+				return err
+			}))
+			got, err := s.LookupOcpiHubSender(ctx, connectionId, "NL", partyId)
+			require.NoError(t, err)
+			assert.Equal(t, got, in)
+			return got
+		}
+		assert.Equal(t, store.OcpiHubSenderNoList, sender(conn.Id, "CON"))
+		for _, p := range []struct{ partyId, role, status string }{
+			{"CON", "EMSP", "CONNECTED"}, {"PLA", "EMSP", "PLANNED"}, {"OFF", "EMSP", "OFFLINE"}, {"NSP", "NSP", "CONNECTED"},
+			{"SUS", "EMSP", "SUSPENDED"}, {"TWO", "EMSP", "SUSPENDED"}, {"TWO", "CPO", "CONNECTED"},
+		} {
+			setOcpiHubParty(t, s, &store.OcpiHubParty{ConnectionId: conn.Id, CountryCode: "NL", PartyId: p.partyId, Role: p.role, Status: p.status, LastUpdated: ocpiAt})
+		}
+		for partyId, want := range map[string]store.OcpiHubSender{
+			"CON": store.OcpiHubSenderListed, "PLA": store.OcpiHubSenderListed, "OFF": store.OcpiHubSenderListed, "NSP": store.OcpiHubSenderListed,
+			"TWO": store.OcpiHubSenderListed, "SUS": store.OcpiHubSenderSuspended, "ABC": store.OcpiHubSenderUnknown,
+		} {
+			assert.Equal(t, want, sender(conn.Id, partyId), partyId)
+		}
+		assert.Equal(t, store.OcpiHubSenderNoList, sender(other.Id, "CON"), "the list of another hub")
+		assert.Equal(t, store.OcpiHubSenderNoList, sender(ocpiConnectionId(9), "CON"))
+		assert.Equal(t, store.OcpiHubSenderNoList, sender("no id", "CON"))
+	})
+
 	// ----- Push queue -----
 
 	newQueue := func(t *testing.T) (store.Engine, string) {

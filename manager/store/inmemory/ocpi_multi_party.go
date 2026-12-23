@@ -492,6 +492,26 @@ func (s *Store) ListOcpiHubParties(_ context.Context, connectionId string, offse
 	return page, int64(len(out)), nil
 }
 
+func (s *Store) LookupOcpiHubSender(_ context.Context, connectionId, countryCode, partyId string) (store.OcpiHubSender, error) {
+	s.Lock()
+	defer s.Unlock()
+	hub := s.ocpiHubParties[canonicalConnectionId(connectionId)]
+	if len(hub) == 0 {
+		return store.OcpiHubSenderNoList, nil
+	}
+	sender := store.OcpiHubSenderUnknown
+	for key, p := range hub {
+		if key.countryCode != countryCode || key.partyId != partyId {
+			continue
+		}
+		if p.Status != "SUSPENDED" {
+			return store.OcpiHubSenderListed, nil
+		}
+		sender = store.OcpiHubSenderSuspended
+	}
+	return sender, nil
+}
+
 // ----- Push queue -----
 
 func copyOcpiPushItem(item *store.OcpiPushItem) *store.OcpiPushItem {

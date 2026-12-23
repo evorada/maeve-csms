@@ -103,7 +103,7 @@ func TestTariffsList(t *testing.T) {
 	t.Run("only the connection of the ad hoc payments sees their tariff", func(t *testing.T) {
 		rec := f.call(t, http.MethodGet, tariffsURL+"?offset=11", tokenInternal, nil)
 		assert.Equal(t, []string{"T11", "PAYMENT"}, objectIds(t, decodeEnvelope(t, rec).Data))
-		rec = f.call(t, http.MethodGet, tariffsURL+"?offset=11", tokenHub, nil)
+		rec = f.call(t, http.MethodGet, tariffsURL+"?offset=11", tokenHub, nil, fromHub...)
 		assert.Equal(t, []string{"T11"}, objectIds(t, decodeEnvelope(t, rec).Data), "a hub is like any peer")
 	})
 
@@ -154,9 +154,13 @@ func TestTariffIdsOfTheLocationsAreInTheList(t *testing.T) {
 		tokenHub:      {{"REGULAR"}, nil},
 		tokenInternal: {{"PAYMENT"}, {"PAYMENT"}},
 	} {
-		listed := objectIds(t, decodeEnvelope(t, f.call(t, http.MethodGet, tariffsURL, token, nil)).Data)
+		var from []string
+		if token == tokenHub {
+			from = fromHub
+		}
+		listed := objectIds(t, decodeEnvelope(t, f.call(t, http.MethodGet, tariffsURL, token, nil, from...)).Data)
 		var locations []v221.Location
-		require.NoError(t, json.Unmarshal(decodeEnvelope(t, f.call(t, http.MethodGet, locationsURL, token, nil)).Data, &locations))
+		require.NoError(t, json.Unmarshal(decodeEnvelope(t, f.call(t, http.MethodGet, locationsURL, token, nil, from...)).Data, &locations))
 		require.Len(t, locations, 1)
 		for i, c := range locations[0].Evses[0].Connectors {
 			assert.Equal(t, want[i], c.TariffIds, token)

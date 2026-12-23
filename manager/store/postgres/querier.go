@@ -556,6 +556,7 @@ type Querier interface {
 	LockStationConnectors(ctx context.Context, stationKey string) ([]LockStationConnectorsRow, error)
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
+	LookupOcpiHubSender(ctx context.Context, arg LookupOcpiHubSenderParams) (string, error)
 	LookupOcpiSessionByTransaction(ctx context.Context, arg LookupOcpiSessionByTransactionParams) (OcpiSession, error)
 	// The org may have retired parties with the code besides the one that has it now.
 	LookupOcpiTenantParty(ctx context.Context, arg LookupOcpiTenantPartyParams) (OcpiTenantParty, error)
