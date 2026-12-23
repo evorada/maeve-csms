@@ -534,6 +534,66 @@ func TestAssetStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		assert.ErrorIs(t, s.UpdateAssetLocation(ctx, unknown), store.ErrNotFound)
 	})
 
+	t.Run("the OCPI id of a location in the OCPI location index does not change", func(t *testing.T) {
+		s := newStore(t)
+		loc := testAssetLocation("Plaza")
+		loc.OcpiId = "LOC-1"
+		loc = createAssetLocation(t, s, loc)
+		loc.OcpiId = "LOC-2"
+		require.NoError(t, s.UpdateAssetLocation(ctx, loc), "a location that no peer has yet")
+
+		syncOcpiParties(t, s, orgA, ocpiParty(assetPartyA, "ES", "AAA"))
+		require.NoError(t, s.TouchOcpiLocation(ctx, &store.OcpiLocationIndexEntry{
+			LocationId: loc.Id, OrgId: orgA, PartyRef: assetPartyA, Publish: true, LastUpdated: ocpiAt,
+		}))
+		loc.Name = ptr("Plaza Mayor")
+		require.NoError(t, s.UpdateAssetLocation(ctx, loc), "the same OCPI id")
+		published := *loc
+
+		for _, ocpiId := range []string{"LOC-3", "loc-2", ""} {
+			changed := published
+			changed.OcpiId = ocpiId
+			changed.Name = ptr("Changed")
+			assert.ErrorIs(t, s.UpdateAssetLocation(ctx, &changed), store.ErrOcpiIdPublished, ocpiId)
+		}
+		stale := published
+		stale.Version--
+		stale.OcpiId = "LOC-3"
+		assert.ErrorIs(t, s.UpdateAssetLocation(ctx, &stale), store.ErrVersionConflict, "the version is checked first")
+		assert.Equal(t, &published, lookupAssetLocation(t, s, loc.Id), "nothing written")
+
+		require.NoError(t, s.DeleteAssetLocation(ctx, loc.Id))
+		again := testAssetLocation("Plaza again")
+		again.OcpiId = "LOC-2"
+		require.NoError(t, s.CreateAssetLocation(ctx, again))
+		assert.Equal(t, loc.Id, again.Id, "the location comes back with its id and OCPI id")
+		again.OcpiId = "LOC-3"
+		assert.ErrorIs(t, s.UpdateAssetLocation(ctx, again), store.ErrOcpiIdPublished, "after it came back")
+	})
+
+	t.Run("the party of a location in the OCPI location index does not change", func(t *testing.T) {
+		s := newStore(t)
+		loc := createAssetLocation(t, s, testAssetLocation("Plaza"))
+		loc.PartyRef = assetPartyB
+		require.NoError(t, s.UpdateAssetLocation(ctx, loc), "a location that no peer has yet")
+
+		syncOcpiParties(t, s, orgA, ocpiParty(assetPartyB, "ES", "BBB"))
+		require.NoError(t, s.TouchOcpiLocation(ctx, &store.OcpiLocationIndexEntry{
+			LocationId: loc.Id, OrgId: orgA, PartyRef: assetPartyB, Publish: true, LastUpdated: ocpiAt,
+		}))
+		loc.Name = ptr("Plaza Mayor")
+		require.NoError(t, s.UpdateAssetLocation(ctx, loc), "the same party")
+		published := *loc
+
+		for _, partyRef := range []string{assetPartyA, "PARTY-B", ""} {
+			changed := published
+			changed.PartyRef = partyRef
+			changed.Name = ptr("Changed")
+			assert.ErrorIs(t, s.UpdateAssetLocation(ctx, &changed), store.ErrOcpiIdPublished, partyRef)
+		}
+		assert.Equal(t, &published, lookupAssetLocation(t, s, loc.Id), "nothing written")
+	})
+
 	t.Run("EVSE update is optimistic and keeps the connectors", func(t *testing.T) {
 		s := newStore(t)
 		registerAssetStations(t, s)

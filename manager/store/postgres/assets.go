@@ -236,6 +236,10 @@ func (s *Store) UpdateAssetLocation(ctx context.Context, loc *store.AssetLocatio
 		if getErr == nil && current.DeletedAt.Valid {
 			getErr = pgx.ErrNoRows
 		}
+		if getErr == nil && current.Version == loc.Version && (current.OcpiID != ocpiId || current.PartyRef != loc.PartyRef) {
+			// the only other reason the update changed no row
+			return fmt.Errorf("update asset location %s: %w", loc.Id, store.ErrOcpiIdPublished)
+		}
 		return versionMismatch("update asset location "+loc.Id, getErr)
 	}
 	if err != nil {

@@ -4,8 +4,14 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
+
+// ErrOcpiIdPublished is returned by UpdateAssetLocation when the update changes the OCPI
+// id or the party of a location that peers may have: one that the OCPI location index
+// holds. Together they are the OCPI identity of the location at the peers.
+var ErrOcpiIdPublished = fmt.Errorf("the OCPI id and the party of a location that is published to OCPI peers cannot change: %w", ErrInvalidState)
 
 // AssetEvseStatus is the lifecycle status of an EVSE in the asset model. The live status
 // of an active EVSE comes from the StatusStore.
@@ -150,7 +156,9 @@ type AssetStore interface {
 	// CreateAssetLocation returns ErrAlreadyExists when the party already has a location
 	// with the OCPI id that is not deleted.
 	CreateAssetLocation(ctx context.Context, loc *AssetLocation) error
-	// UpdateAssetLocation writes every field but Id, OrgId and CreatedAt.
+	// UpdateAssetLocation writes every field but Id, OrgId and CreatedAt. It returns
+	// ErrOcpiIdPublished when it would change the OCPI id or the party of a location that
+	// the OCPI location index holds (OcpiLocationIndexStore): a peer may have it under them.
 	UpdateAssetLocation(ctx context.Context, loc *AssetLocation) error
 	LookupAssetLocation(ctx context.Context, locationId string) (*AssetLocation, error)
 	LookupAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*AssetLocation, error)

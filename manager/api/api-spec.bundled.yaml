@@ -6026,7 +6026,8 @@ paths:
         Replaces the fields of the location with the body. `ocpi_id` and `publish` keep
         their value when the body leaves them out; `org_id`, when given, must be the org of
         the location. With `If-Match` the location is only changed while it has that
-        version.
+        version. The `ocpi_id` and the `party_ref` of a location that is published to OCPI
+        peers cannot change.
       operationId: updateAssetLocation
       x-permission: cpms.station.write
       parameters:
@@ -6086,7 +6087,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409':
-          description: The party already has another location with the `ocpi_id` (error `already_exists`)
+          description: |
+            The party already has another location with the `ocpi_id` (error `already_exists`),
+            or the `ocpi_id` or the `party_ref` changes and the location is published to OCPI
+            peers (error `ocpi_id_published`)
           content:
             application/json:
               schema:

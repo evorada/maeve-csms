@@ -1247,6 +1247,8 @@ UPDATE asset_locations SET
     version = version + 1,
     updated_at = NOW()
 WHERE id = $19 AND version = $20 AND deleted_at IS NULL
+    -- peers may have a location of the OCPI location index under its OCPI id and party
+    AND ((ocpi_id = $2 AND party_ref = $1) OR NOT EXISTS (SELECT 1 FROM ocpi_location_index i WHERE i.location_id = $19::text))
 RETURNING id, org_id, party_ref, ocpi_id, name, address, city, postal_code, state, country, latitude, longitude, time_zone, parking_type, publish, opening_times, facilities, charging_when_closed, external_refs, version, created_at, updated_at, default_tariff_ref, deleted_at
 `
 

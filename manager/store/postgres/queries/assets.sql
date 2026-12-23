@@ -56,6 +56,8 @@ UPDATE asset_locations SET
     version = version + 1,
     updated_at = NOW()
 WHERE id = @id AND version = @version AND deleted_at IS NULL
+    -- peers may have a location of the OCPI location index under its OCPI id and party
+    AND ((ocpi_id = @ocpi_id AND party_ref = @party_ref) OR NOT EXISTS (SELECT 1 FROM ocpi_location_index i WHERE i.location_id = @id::text))
 RETURNING *;
 
 -- The gets find deleted records too.

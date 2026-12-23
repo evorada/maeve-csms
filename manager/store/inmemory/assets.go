@@ -167,6 +167,9 @@ func (s *Store) UpdateAssetLocation(_ context.Context, loc *store.AssetLocation)
 	if updated.OcpiId == "" {
 		updated.OcpiId = id
 	}
+	if (updated.OcpiId != current.OcpiId || updated.PartyRef != current.PartyRef) && s.ocpiLocationIndex[id] != nil {
+		return fmt.Errorf("update asset location %s: %w", loc.Id, store.ErrOcpiIdPublished)
+	}
 	var err error
 	if updated.DefaultTariffRef, err = s.assetLocationTariff(loc.DefaultTariffRef); err != nil {
 		return fmt.Errorf("update asset location %s: %w", loc.Id, err)

@@ -467,8 +467,11 @@ In `multi_party` mode:
   deleted location or EVSE stays in the tables (`deleted_at`) with its connectors: it is served with its EVSEs
   `REMOVED`, and the API of the assets no longer shows it. A location created again with its OCPI id, or an EVSE
   with its OCPP EVSE id, comes back with its id. A deleted connector is gone. An EVSE without connectors is left
-  out. A suspended or cancelled tenant is served, like every other
-  module; a connection with the module disabled gets `404`.
+  out. Once a location is in the OCPI location index (the first change or status of the location that the
+  manager handled for an OCPI party, or a `:sync`), a peer may have it under its `ocpi_id` and party: the API of
+  the assets then refuses to change its `ocpi_id` or its `party_ref` (`409 ocpi_id_published`). The transfer of its
+  station to another org still moves it; the peers of the old party keep it as they last got it. A suspended or
+  cancelled tenant is served, like every other module; a connection with the module disabled gets `404`.
 * The changes are pushed to the peers (`[ocpi.push]`): a change of a location, an EVSE or a connector (the event
   `location.updated`) queues a `PUT` of the location, and a change of the status of a connector or of the
   connection of a station queues a `PATCH` of the status of its EVSEs, for every `connected` connection whose

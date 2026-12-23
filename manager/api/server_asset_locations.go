@@ -31,6 +31,7 @@ const (
 	errorActiveTransaction     = "active_transaction"
 	errorLastConnector         = "last_connector"
 	errorUnknownParty          = "unknown_party"
+	errorOcpiIdPublished       = "ocpi_id_published"
 )
 
 // errAssetsNotAvailable answers an asset operation of a manager whose storage engine does
@@ -106,6 +107,8 @@ func renderAssetError(w http.ResponseWriter, r *http.Request, what string, err e
 	case errors.Is(err, store.ErrVersionConflict):
 		// changed by another request between the read and the write of this one
 		_ = render.Render(w, r, ErrPreconditionFailed(errorVersionConflict+": the "+what+" was changed at the same time"))
+	case errors.Is(err, store.ErrOcpiIdPublished):
+		_ = render.Render(w, r, ErrConflict(errorOcpiIdPublished+": the location is published to OCPI peers, its ocpi_id and party_ref cannot change"))
 	case errors.Is(err, store.ErrAlreadyExists):
 		_ = render.Render(w, r, ErrConflict(errorAlreadyExists))
 	case errors.Is(err, store.ErrInUse):
