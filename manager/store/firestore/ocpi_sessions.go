@@ -24,6 +24,10 @@ func (s *Store) GetOcpiAuthorization(context.Context, string) (*store.OcpiAuthor
 	return nil, fmt.Errorf("GetOcpiAuthorization: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) EndOcpiAuthorization(context.Context, string, time.Time) error {
+	return fmt.Errorf("EndOcpiAuthorization: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) PurgeOcpiAuthorizations(context.Context, time.Time) (int64, error) {
 	return 0, fmt.Errorf("PurgeOcpiAuthorizations: %w", store.ErrNotImplemented)
 }

@@ -49,7 +49,8 @@ type OcpiPartyCode struct{ CountryCode, PartyId string }
 
 // OcpiAuthorization records that an eMSP authorized a token at a station: a session that
 // starts there with the token before ExpiresAt is attributed to the eMSP. The
-// authorization of roaming tokens writes them, and Task 12.7 the commands.
+// authorization of roaming tokens writes them, and the commands of the eMSPs (their id is
+// the one of the OcpiCommand then).
 type OcpiAuthorization struct {
 	Id                     string // UUID
 	OrgId                  string
@@ -127,6 +128,10 @@ type OcpiSessionStore interface {
 	// is the same token.
 	FindOcpiAuthorization(ctx context.Context, orgId, stationKey, tokenUid string, at time.Time) (*OcpiAuthorization, error)
 	GetOcpiAuthorization(ctx context.Context, id string) (*OcpiAuthorization, error)
+	// EndOcpiAuthorization has the authorization expire at the time, when it does not
+	// expire earlier: it is still found for a session that started before. Nothing happens
+	// when a session consumed it or there is none.
+	EndOcpiAuthorization(ctx context.Context, id string, at time.Time) error
 	// PurgeOcpiAuthorizations deletes the authorizations created before createdBefore; a
 	// session that refers to one keeps its data and loses the reference.
 	PurgeOcpiAuthorizations(ctx context.Context, createdBefore time.Time) (int64, error)

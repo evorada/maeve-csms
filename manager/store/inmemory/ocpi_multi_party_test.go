@@ -24,6 +24,12 @@ func TestOcpiTokenStore(t *testing.T) {
 	})
 }
 
+func TestOcpiCommandStore(t *testing.T) {
+	storetest.TestOcpiCommandStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestOcpiSessionStore(t *testing.T) {
 	storetest.TestOcpiSessionStore(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})

@@ -89,7 +89,9 @@ type Querier interface {
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
 	// The reservation belongs to the org of its charge station, or to the legacy org when
 	// the charge station is not registered.
-	CreateReservation(ctx context.Context, arg CreateReservationParams) error
+	// A reservation with the id of one of the same charge station replaces it, as the station
+	// does. One of another station is never replaced: no row.
+	CreateReservation(ctx context.Context, arg CreateReservationParams) (int64, error)
 	// The insert stores nothing, and returns no row, when the org has a rule of the kind for
 	// the scope already, or when the id is taken: no statement fails, so a transaction of the
 	// caller stays usable.
@@ -176,6 +178,7 @@ type Querier interface {
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
+	EndOcpiAuthorization(ctx context.Context, arg EndOcpiAuthorizationParams) error
 	// Push queue
 	EnqueueOcpiPush(ctx context.Context, arg EnqueueOcpiPushParams) error
 	ExpireReservations(ctx context.Context) (int64, error)
@@ -271,6 +274,7 @@ type Querier interface {
 	GetMeterValuesByStationAndEvse(ctx context.Context, arg GetMeterValuesByStationAndEvseParams) ([]MeterValue, error)
 	GetOcpiAuthorization(ctx context.Context, id pgtype.UUID) (OcpiAuthorization, error)
 	GetOcpiCdr(ctx context.Context, id string) (OcpiCdr, error)
+	GetOcpiCommand(ctx context.Context, id pgtype.UUID) (OcpiCommand, error)
 	GetOcpiConnection(ctx context.Context, id pgtype.UUID) (OcpiConnection, error)
 	// The current or, during a rotation, the previous token of a connection.
 	GetOcpiConnectionByInboundToken(ctx context.Context, inboundTokenHash []byte) (OcpiConnection, error)
@@ -281,6 +285,7 @@ type Querier interface {
 	GetOcpiPushForUpdate(ctx context.Context, id int64) (OcpiPushQueue, error)
 	// Registrations (by token)
 	GetOcpiRegistration(ctx context.Context, token string) (OcpiRegistration, error)
+	GetOcpiReservation(ctx context.Context, arg GetOcpiReservationParams) (OcpiReservation, error)
 	GetOcpiSession(ctx context.Context, id pgtype.UUID) (OcpiSession, error)
 	GetOcpiTenantParty(ctx context.Context, id string) (OcpiTenantParty, error)
 	GetOcpiToken(ctx context.Context, arg GetOcpiTokenParams) (OcpiToken, error)
@@ -342,8 +347,10 @@ type Querier interface {
 	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
 	InsertOcpiAuthorization(ctx context.Context, arg InsertOcpiAuthorizationParams) (OcpiAuthorization, error)
 	InsertOcpiCdr(ctx context.Context, arg InsertOcpiCdrParams) error
+	InsertOcpiCommand(ctx context.Context, arg InsertOcpiCommandParams) (InsertOcpiCommandRow, error)
 	// Connections
 	InsertOcpiConnection(ctx context.Context, arg InsertOcpiConnectionParams) (InsertOcpiConnectionRow, error)
+	InsertOcpiReservation(ctx context.Context, arg InsertOcpiReservationParams) (InsertOcpiReservationRow, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
 	// The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
 	// register of the issued charge station certificates. Every query of the anchors and of
@@ -459,6 +466,7 @@ type Querier interface {
 	ListOcpiModuleSyncs(ctx context.Context, connectionID pgtype.UUID) ([]OcpiConnectionModule, error)
 	ListOcpiPartiesForRole(ctx context.Context, role string) ([]OcpiParty, error)
 	ListOcpiPushes(ctx context.Context, arg ListOcpiPushesParams) ([]OcpiPushQueue, error)
+	ListOcpiReserveCommands(ctx context.Context, arg ListOcpiReserveCommandsParams) ([]OcpiCommand, error)
 	ListOcpiSessions(ctx context.Context, arg ListOcpiSessionsParams) ([]OcpiSession, error)
 	ListOcpiTenantParties(ctx context.Context, orgID pgtype.UUID) ([]OcpiTenantParty, error)
 	ListOcpiTokens(ctx context.Context, arg ListOcpiTokensParams) ([]OcpiToken, error)
@@ -471,6 +479,7 @@ type Querier interface {
 	// revoked and has not been replaced. The first page is told apart because the nil UUID is
 	// the id of an org.
 	ListOrgsWithoutSigningIntermediate(ctx context.Context, arg ListOrgsWithoutSigningIntermediateParams) ([]pgtype.UUID, error)
+	ListOverdueOcpiCommands(ctx context.Context, arg ListOverdueOcpiCommandsParams) ([]OcpiCommand, error)
 	ListOverdueSentCommands(ctx context.Context, arg ListOverdueSentCommandsParams) ([]Command, error)
 	ListPlatformIssuingCAs(ctx context.Context) ([]PlatformIssuingCa, error)
 	ListPublishedOutboxEvents(ctx context.Context, arg ListPublishedOutboxEventsParams) ([]OutboxEvent, error)
@@ -557,6 +566,7 @@ type Querier interface {
 	// waits for the first and updates nothing.
 	MarkFileCredentialUsed(ctx context.Context, arg MarkFileCredentialUsedParams) (int64, error)
 	MarkOcpiCdrDelivered(ctx context.Context, arg MarkOcpiCdrDeliveredParams) (int64, error)
+	MarkOcpiCommandDelivered(ctx context.Context, arg MarkOcpiCommandDeliveredParams) (int64, error)
 	MarkOcpiSessionPushed(ctx context.Context, arg MarkOcpiSessionPushedParams) (int64, error)
 	MarkOutboxEventPublished(ctx context.Context, arg MarkOutboxEventPublishedParams) error
 	MarkUnreportedCsmsDisplayMessagesMissing(ctx context.Context, arg MarkUnreportedCsmsDisplayMessagesMissingParams) error
@@ -569,6 +579,7 @@ type Querier interface {
 	// that the store can give each entry its id (COPY returns none).
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
+	NextOcppReservationId(ctx context.Context) (NextOcppReservationIdRow, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
 	OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	// Whether another connection has one of the hashes as its current or previous token.
@@ -583,6 +594,8 @@ type Querier interface {
 	PurgeDeletedStationEvses(ctx context.Context, stationKey string) error
 	PurgeFailedOcpiPushes(ctx context.Context, updatedAt pgtype.Timestamptz) (int64, error)
 	PurgeOcpiAuthorizations(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error)
+	PurgeOcpiCommands(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error)
+	PurgeOcpiReservations(ctx context.Context, expiryDate pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
@@ -650,6 +663,7 @@ type Querier interface {
 	// Location ids are global. SetLocation returns no row, and changes nothing, when the
 	// id is already used by a location of another org.
 	SetLocation(ctx context.Context, arg SetLocationParams) (Location, error)
+	SetOcpiCommandResult(ctx context.Context, arg SetOcpiCommandResultParams) (int64, error)
 	SetOcpiParty(ctx context.Context, arg SetOcpiPartyParams) (OcpiParty, error)
 	SetOcpiRegistration(ctx context.Context, arg SetOcpiRegistrationParams) (OcpiRegistration, error)
 	// SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
@@ -749,6 +763,8 @@ type Querier interface {
 	// The new updated_at is always later than the one it replaces, so that two updates never
 	// leave the same value.
 	UpdateOcpiConnection(ctx context.Context, arg UpdateOcpiConnectionParams) (pgtype.Timestamptz, error)
+	// The new updated_at is always later than the one it replaces, as in UpdateOcpiConnection.
+	UpdateOcpiReservation(ctx context.Context, arg UpdateOcpiReservationParams) (UpdateOcpiReservationRow, error)
 	UpdateReservationStatus(ctx context.Context, arg UpdateReservationStatusParams) error
 	// An update that names a version that is not stored returns no row: the rule does not
 	// exist, or it was changed since the caller read it. Neither does one that names another

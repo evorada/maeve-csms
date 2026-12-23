@@ -561,8 +561,8 @@ var seededTenantDatasets = []store.TenantDataset{
 	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
 	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "display_messages",
 	"trust_anchors",
-	"files", "ocpi_tenant_parties", "ocpi_connections", "ocpi_authorizations", "ocpi_tokens", "ocpi_sessions", "ocpi_cdrs",
-	"ocpi_locations", "ocpi_parties", "ocpi_registrations",
+	"files", "ocpi_tenant_parties", "ocpi_connections", "ocpi_authorizations", "ocpi_tokens", "ocpi_commands",
+	"ocpi_reservations", "ocpi_sessions", "ocpi_cdrs", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
 // newTenantDataFixture stores data of every kind that the store API can write for the org,
@@ -749,6 +749,14 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		VisualNumber: &mark, Issuer: "Issuer " + mark, Valid: true, Whitelist: "ALLOWED",
 		EnergyContract: []byte(`{"supplier_name":"Supplier ` + mark + `"}`), LastUpdated: tenantDataT0})
 	require.NoError(t, err)
+	ocppReservationId := store.MinOcppReservationId + n
+	require.NoError(t, s.CreateOcpiCommand(ctx, &store.OcpiCommand{Id: fmt.Sprintf("0c0c0c0c-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n),
+		Command: "RESERVE_NOW", ResponseUrl: "https://emsp.example.com/" + f.secret("OCPI-RESPONSE-URL"), StationKey: f.station,
+		OcppReservationId: &ocppReservationId, DeadlineAt: tenantDataT0}))
+	require.NoError(t, s.SaveOcpiReservation(ctx, &store.OcpiReservation{OrgId: orgId, PartyRef: partyRef, ConnectionId: connectionId,
+		EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), ReservationId: "RES-" + mark, OcppReservationId: ocppReservationId,
+		StationKey: f.station, ExpiryDate: tenantDataT0.Add(time.Hour)}))
 	ocpiSession := &store.OcpiSessionRecord{Id: fmt.Sprintf("0d0d0d0d-0000-4000-8000-%012d", n), OrgId: orgId,
 		PartyRef: partyRef, ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n),
 		StationKey: f.station, TransactionId: txId, AuthorizationId: &authorization.Id, Status: store.OcpiSessionStatusCompleted,

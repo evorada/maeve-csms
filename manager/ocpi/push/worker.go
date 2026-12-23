@@ -49,8 +49,8 @@ const (
 	maxErrorLength = 500
 	// authorizationPurgeInterval is how often the old OCPI authorizations are deleted.
 	authorizationPurgeInterval = 24 * time.Hour
-	// AuthorizationRetention is how long an OCPI authorization is kept: long after it
-	// expired, and the session that took it keeps what it needs.
+	// AuthorizationRetention is how long an OCPI authorization and a command of an eMSP are
+	// kept: long after they expired, and the session that took it keeps what it needs.
 	AuthorizationRetention = 7 * 24 * time.Hour
 )
 
@@ -79,8 +79,10 @@ type Worker struct {
 	// Events gets ocpi.module.sync_failed; nil emits none.
 	Events events.Emitter
 	// Authorizations are deleted AuthorizationRetention after they were made, once a
-	// day; nil deletes none.
+	// day; nil deletes none. The same holds for the Commands of the eMSPs, whose
+	// reservations are deleted as long after their expiry.
 	Authorizations store.OcpiSessionStore
+	Commands       store.OcpiCommandStore
 	Clock          clock.Clock
 	Config         Config
 
@@ -147,16 +149,22 @@ func (w *Worker) housekeeping(ctx context.Context) {
 	}
 }
 
-// purgeAuthorizations deletes the OCPI authorizations older than AuthorizationRetention.
+// purgeAuthorizations deletes the OCPI authorizations and the commands of the eMSPs older
+// than AuthorizationRetention.
 func (w *Worker) purgeAuthorizations(ctx context.Context) {
-	if w.Authorizations == nil {
-		return
+	before := w.Clock.Now().Add(-AuthorizationRetention)
+	purge := func(what string, purge func(context.Context, time.Time) (int64, error)) {
+		if n, err := purge(ctx, before); err != nil {
+			slog.Warn("ocpi push: delete the old OCPI "+what, "err", err)
+		} else if n > 0 {
+			slog.Info("ocpi push: deleted the old OCPI "+what, "count", n)
+		}
 	}
-	n, err := w.Authorizations.PurgeOcpiAuthorizations(ctx, w.Clock.Now().Add(-AuthorizationRetention))
-	if err != nil {
-		slog.Warn("ocpi push: delete the old OCPI authorizations", "err", err)
-	} else if n > 0 {
-		slog.Info("ocpi push: deleted the old OCPI authorizations", "count", n)
+	if w.Authorizations != nil {
+		purge("authorizations", w.Authorizations.PurgeOcpiAuthorizations)
+	}
+	if w.Commands != nil {
+		purge("commands and reservations", w.Commands.PurgeOcpiCommands)
 	}
 }
 

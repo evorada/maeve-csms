@@ -925,7 +925,7 @@ func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Co
 	}
 	c.OcpiPushWorker = &push.Worker{
 		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
-		Client: c.OcpiPeer, Renderers: renderers, Authorizations: c.Storage,
+		Client: c.OcpiPeer, Renderers: renderers, Authorizations: c.Storage, Commands: c.Storage,
 		Events: c.Events, Clock: clock.RealClock{}, Config: p.worker,
 	}
 	projector := &ocpisessions.Projector{

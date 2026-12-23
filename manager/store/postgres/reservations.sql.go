@@ -20,7 +20,7 @@ func (q *Queries) CancelReservation(ctx context.Context, reservationID int32) er
 	return err
 }
 
-const CreateReservation = `-- name: CreateReservation :exec
+const CreateReservation = `-- name: CreateReservation :execrows
 
 INSERT INTO reservations (
     reservation_id, charge_station_id, connector_id, id_tag, parent_id_tag, expiry_date, status, created_at, org_id
@@ -28,6 +28,15 @@ INSERT INTO reservations (
     $1, $2, $3, $4, $5, $6, $7, $8,
     COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $2), '00000000-0000-0000-0000-000000000000'::uuid)
 )
+ON CONFLICT (reservation_id) DO UPDATE SET
+    connector_id = EXCLUDED.connector_id,
+    id_tag = EXCLUDED.id_tag,
+    parent_id_tag = EXCLUDED.parent_id_tag,
+    expiry_date = EXCLUDED.expiry_date,
+    status = EXCLUDED.status,
+    created_at = EXCLUDED.created_at,
+    org_id = EXCLUDED.org_id
+WHERE reservations.charge_station_id = EXCLUDED.charge_station_id
 `
 
 type CreateReservationParams struct {
@@ -43,8 +52,10 @@ type CreateReservationParams struct {
 
 // The reservation belongs to the org of its charge station, or to the legacy org when
 // the charge station is not registered.
-func (q *Queries) CreateReservation(ctx context.Context, arg CreateReservationParams) error {
-	_, err := q.db.Exec(ctx, CreateReservation,
+// A reservation with the id of one of the same charge station replaces it, as the station
+// does. One of another station is never replaced: no row.
+func (q *Queries) CreateReservation(ctx context.Context, arg CreateReservationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, CreateReservation,
 		arg.ReservationID,
 		arg.ChargeStationID,
 		arg.ConnectorID,
@@ -54,7 +65,10 @@ func (q *Queries) CreateReservation(ctx context.Context, arg CreateReservationPa
 		arg.Status,
 		arg.CreatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const ExpireReservations = `-- name: ExpireReservations :execrows

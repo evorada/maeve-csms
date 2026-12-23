@@ -14,6 +14,10 @@ LIMIT 1;
 -- name: GetOcpiAuthorization :one
 SELECT * FROM ocpi_authorizations WHERE id = $1;
 
+-- name: EndOcpiAuthorization :exec
+UPDATE ocpi_authorizations SET expires_at = LEAST(expires_at, sqlc.arg(at)::timestamptz)
+WHERE id = $1 AND consumed_by_session IS NULL;
+
 -- name: PurgeOcpiAuthorizations :execrows
 DELETE FROM ocpi_authorizations WHERE created_at < $1;
 

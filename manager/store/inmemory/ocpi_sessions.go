@@ -104,6 +104,15 @@ func (s *Store) GetOcpiAuthorization(_ context.Context, id string) (*store.OcpiA
 	return nil, nil
 }
 
+func (s *Store) EndOcpiAuthorization(_ context.Context, id string, at time.Time) error {
+	s.Lock()
+	defer s.Unlock()
+	if a := s.ocpiAuthorizations[canonicalUUID(id)]; a != nil && a.ConsumedBySession == nil && a.ExpiresAt.After(at) {
+		a.ExpiresAt = ocpiTime(at)
+	}
+	return nil
+}
+
 func (s *Store) PurgeOcpiAuthorizations(_ context.Context, createdBefore time.Time) (int64, error) {
 	s.Lock()
 	defer s.Unlock()

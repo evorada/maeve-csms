@@ -538,8 +538,9 @@ In `multi_party` mode:
   periods name the tariff by its OCPI id, those of a session only when the peer can read it. The transactions,
   the CDRs and the charge stations are never changed by this, and an error only makes the event come again later.
   Without NATS nothing is projected and the GETs serve what was stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
-  new is projected for a tenant whose data is being purged. The authorizations are deleted a week after they
-  were made, once a day.
+  new is projected for a tenant whose data is being purged. The authorizations, and the commands that
+  eMSPs sent, are deleted a week after they were made, once a day; the reservations of eMSPs a week after they
+  expired.
 * The tokens module (`/{party}/cpo/2.2.1/tokens/{country_code}/{party_id}/{token_uid}?type=`, `RECEIVER`) takes the
   tokens of the drivers of the eMSPs: `PUT` stores one, `PATCH` changes fields of one (`404` with `2004` when it is
   not there) and `GET` answers one. An eMSP reaches the tokens of its own parties only; through a hub, those of
@@ -1971,6 +1972,7 @@ The datasets, in the order of the file (what other rows refer to comes first):
 | `ocpi_tenant_parties`, `ocpi_connections` | The CPO parties of the org in the multi-party OCPI role and their connections to OCPI peers, without their tokens |
 | `ocpi_authorizations`, `ocpi_sessions`, `ocpi_cdrs` | The authorizations of roaming tokens by eMSPs (with the OCPI token that the eMSP sent), and the OCPI sessions and CDRs as they were sent |
 | `ocpi_tokens` | The tokens that eMSPs sent to the CPO parties of the org |
+| `ocpi_commands`, `ocpi_reservations` | The commands that eMSPs sent for the charge stations of the org, with their results (not the URL that a result went to), and the reservations that they made |
 | `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org (single-party mode) |
 
 The rows are those of the org itself, never those of the orgs below or above it. A
@@ -2329,6 +2331,7 @@ versions, locations, EVSEs and connectors, reservations, charging profiles, comm
 session rules, the status history, the presence ledger, the message log, the trust
 anchors and the certificates issued for its stations, its OCPI parties, connections
 (with their push queues, sync state and hub parties), authorizations, sessions, CDRs,
+the tokens, commands and reservations of eMSPs,
 location index and registrations,
 its files with their credentials, its export jobs, and its domain events
 that were published. Nothing

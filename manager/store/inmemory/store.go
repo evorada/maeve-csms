@@ -146,6 +146,9 @@ type Store struct {
 	ocpiSessions       map[string]*store.OcpiSessionRecord
 	ocpiCdrs           map[string]*store.OcpiCdrRecord
 	ocpiTokens         map[ocpiTokenKey]*store.OcpiToken
+	ocpiCommands       map[string]*store.OcpiCommand
+	ocpiReservations   map[ocpiReservationKey]*store.OcpiReservation
+	ocppReservationSeq int
 }
 
 // Option configures a Store.
@@ -250,6 +253,8 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		ocpiSessions:                     make(map[string]*store.OcpiSessionRecord),
 		ocpiCdrs:                         make(map[string]*store.OcpiCdrRecord),
 		ocpiTokens:                       make(map[ocpiTokenKey]*store.OcpiToken),
+		ocpiCommands:                     make(map[string]*store.OcpiCommand),
+		ocpiReservations:                 make(map[ocpiReservationKey]*store.OcpiReservation),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -1422,6 +1427,9 @@ func (s *Store) GetLocalAuthList(_ context.Context, chargeStationId string) ([]*
 func (s *Store) CreateReservation(_ context.Context, reservation *store.Reservation) error {
 	s.Lock()
 	defer s.Unlock()
+	if old := s.reservations[reservation.ReservationId]; old != nil && old.ChargeStationId != reservation.ChargeStationId {
+		return fmt.Errorf("create reservation %d: %w", reservation.ReservationId, store.ErrAlreadyExists)
+	}
 	r := *reservation
 	r.OrgId = s.orgIdForStation(r.ChargeStationId)
 	s.reservations[reservation.ReservationId] = &r

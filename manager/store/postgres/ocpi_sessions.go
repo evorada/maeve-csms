@@ -97,6 +97,17 @@ func (s *Store) GetOcpiAuthorization(ctx context.Context, id string) (*store.Ocp
 	return ocpiAuthorizationFromRow(&row), nil
 }
 
+func (s *Store) EndOcpiAuthorization(ctx context.Context, id string, at time.Time) error {
+	pgId, err := pgUUID(id)
+	if err != nil {
+		return nil
+	}
+	if err := s.writeQueries(ctx).EndOcpiAuthorization(ctx, EndOcpiAuthorizationParams{ID: pgId, At: toPgTimestamptz(at.UTC())}); err != nil {
+		return fmt.Errorf("end ocpi authorization %s: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Store) PurgeOcpiAuthorizations(ctx context.Context, createdBefore time.Time) (int64, error) {
 	n, err := s.writeQueries(ctx).PurgeOcpiAuthorizations(ctx, toPgTimestamptz(createdBefore.UTC()))
 	if err != nil {

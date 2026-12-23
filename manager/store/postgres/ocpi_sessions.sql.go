@@ -90,6 +90,21 @@ func (q *Queries) CountOcpiSessions(ctx context.Context, arg CountOcpiSessionsPa
 	return count, err
 }
 
+const EndOcpiAuthorization = `-- name: EndOcpiAuthorization :exec
+UPDATE ocpi_authorizations SET expires_at = LEAST(expires_at, $2::timestamptz)
+WHERE id = $1 AND consumed_by_session IS NULL
+`
+
+type EndOcpiAuthorizationParams struct {
+	ID pgtype.UUID        `db:"id" json:"id"`
+	At pgtype.Timestamptz `db:"at" json:"at"`
+}
+
+func (q *Queries) EndOcpiAuthorization(ctx context.Context, arg EndOcpiAuthorizationParams) error {
+	_, err := q.db.Exec(ctx, EndOcpiAuthorization, arg.ID, arg.At)
+	return err
+}
+
 const FindOcpiAuthorization = `-- name: FindOcpiAuthorization :one
 SELECT id, org_id, party_ref, connection_id, auth_method, authorization_reference, token, token_uid, emsp_country_code, emsp_party_id, station_key, location_id, evse_uid, connector_id, expires_at, consumed_by_session, created_at FROM ocpi_authorizations
 WHERE org_id = $1 AND station_key = $2 AND upper(token_uid) = upper($3::text)

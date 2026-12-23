@@ -633,6 +633,25 @@ type OcpiCdr struct {
 	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
+type OcpiCommand struct {
+	ID                pgtype.UUID        `db:"id" json:"id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef          string             `db:"party_ref" json:"party_ref"`
+	ConnectionID      pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode   string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID       string             `db:"emsp_party_id" json:"emsp_party_id"`
+	Command           string             `db:"command" json:"command"`
+	ResponseUrl       string             `db:"response_url" json:"response_url"`
+	StationKey        string             `db:"station_key" json:"station_key"`
+	OcppReservationID pgtype.Int4        `db:"ocpp_reservation_id" json:"ocpp_reservation_id"`
+	DeadlineAt        pgtype.Timestamptz `db:"deadline_at" json:"deadline_at"`
+	Result            pgtype.Text        `db:"result" json:"result"`
+	ResultMessage     pgtype.Text        `db:"result_message" json:"result_message"`
+	DeliveredAt       pgtype.Timestamptz `db:"delivered_at" json:"delivered_at"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type OcpiConnection struct {
 	ID                       pgtype.UUID        `db:"id" json:"id"`
 	OrgID                    pgtype.UUID        `db:"org_id" json:"org_id"`
@@ -721,6 +740,21 @@ type OcpiRegistration struct {
 	CreatedAt pgtype.Timestamp `db:"created_at" json:"created_at"`
 	UpdatedAt pgtype.Timestamp `db:"updated_at" json:"updated_at"`
 	OrgID     pgtype.UUID      `db:"org_id" json:"org_id"`
+}
+
+type OcpiReservation struct {
+	OcppReservationID int32              `db:"ocpp_reservation_id" json:"ocpp_reservation_id"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef          string             `db:"party_ref" json:"party_ref"`
+	ConnectionID      pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	EmspCountryCode   string             `db:"emsp_country_code" json:"emsp_country_code"`
+	EmspPartyID       string             `db:"emsp_party_id" json:"emsp_party_id"`
+	ReservationID     string             `db:"reservation_id" json:"reservation_id"`
+	StationKey        string             `db:"station_key" json:"station_key"`
+	EvseUid           pgtype.Text        `db:"evse_uid" json:"evse_uid"`
+	ExpiryDate        pgtype.Timestamptz `db:"expiry_date" json:"expiry_date"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
 type OcpiSession struct {

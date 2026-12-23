@@ -800,6 +800,27 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			}
 		}
 	},
+	"ocpi_commands": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiCommands {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "connection_id": c.ConnectionId,
+					"emsp_country_code": c.EmspCountryCode, "emsp_party_id": c.EmspPartyId, "command": c.Command,
+					"station_key": c.StationKey, "ocpp_reservation_id": c.OcppReservationId, "deadline_at": c.DeadlineAt,
+					"result": c.Result, "result_message": c.ResultMessage, "delivered_at": c.DeliveredAt,
+					"created_at": c.CreatedAt, "updated_at": c.UpdatedAt})
+			}
+		}
+	},
+	"ocpi_reservations": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, r := range o.s.ocpiReservations {
+			if o.is(r.OrgId) {
+				add(tenantDataRow{"ocpp_reservation_id": r.OcppReservationId, "org_id": r.OrgId, "party_ref": r.PartyRef,
+					"connection_id": r.ConnectionId, "emsp_country_code": r.EmspCountryCode, "emsp_party_id": r.EmspPartyId,
+					"reservation_id": r.ReservationId, "station_key": r.StationKey, "evse_uid": r.EvseUid,
+					"expiry_date": r.ExpiryDate, "created_at": r.CreatedAt, "updated_at": r.UpdatedAt})
+			}
+		}
+	},
 	"ocpi_sessions": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, r := range o.s.ocpiSessions {
 			if o.is(r.OrgId) {

@@ -29,6 +29,10 @@ func TestOcpiTokenStore(t *testing.T) {
 	storetest.TestOcpiTokenStore(t, emptyTestStore)
 }
 
+func TestOcpiCommandStore(t *testing.T) {
+	storetest.TestOcpiCommandStore(t, emptyTestStore)
+}
+
 func TestOcpiSessionStore(t *testing.T) {
 	storetest.TestOcpiSessionStore(t, emptyTestStore)
 }
