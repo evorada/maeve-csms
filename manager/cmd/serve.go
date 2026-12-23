@@ -255,6 +255,7 @@ the gateway and send appropriate responses.`,
 				Tariffs:       settings.Storage,
 				Tokens:        settings.Storage,
 				Tx:            settings.Storage,
+				Commands:      settings.OcpiCommands,
 				Clock:         clock.RealClock{},
 				Config:        settings.OcpiCpo,
 			})))

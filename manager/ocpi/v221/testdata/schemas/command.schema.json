@@ -1,0 +1,346 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OCPI 2.2.1 Commands module: the commands of an eMSP, CommandResponse and CommandResult",
+  "$ref": "#/definitions/CommandResponse",
+  "definitions": {
+    "CiString2": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 2,
+      "maxLength": 2
+    },
+    "CiString3": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 3,
+      "maxLength": 3
+    },
+    "CiString36": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 1,
+      "maxLength": 36
+    },
+    "string2": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 2
+    },
+    "string64": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "DateTime": {
+      "type": "string",
+      "maxLength": 25,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$"
+    },
+    "TokenType": {
+      "enum": [
+        "AD_HOC_USER",
+        "APP_USER",
+        "OTHER",
+        "RFID"
+      ]
+    },
+    "WhitelistType": {
+      "enum": [
+        "ALWAYS",
+        "ALLOWED",
+        "ALLOWED_OFFLINE",
+        "NEVER"
+      ]
+    },
+    "ProfileType": {
+      "enum": [
+        "CHEAP",
+        "FAST",
+        "GREEN",
+        "REGULAR"
+      ]
+    },
+    "EnergyContract": {
+      "type": "object",
+      "required": [
+        "supplier_name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "supplier_name": {
+          "$ref": "#/definitions/string64"
+        },
+        "contract_id": {
+          "$ref": "#/definitions/string64"
+        }
+      }
+    },
+    "Token": {
+      "type": "object",
+      "required": [
+        "country_code",
+        "party_id",
+        "uid",
+        "type",
+        "contract_id",
+        "issuer",
+        "valid",
+        "whitelist",
+        "last_updated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "country_code": {
+          "$ref": "#/definitions/CiString2"
+        },
+        "party_id": {
+          "$ref": "#/definitions/CiString3"
+        },
+        "uid": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "type": {
+          "$ref": "#/definitions/TokenType"
+        },
+        "contract_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "visual_number": {
+          "$ref": "#/definitions/string64"
+        },
+        "issuer": {
+          "$ref": "#/definitions/string64"
+        },
+        "group_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "whitelist": {
+          "$ref": "#/definitions/WhitelistType"
+        },
+        "language": {
+          "$ref": "#/definitions/string2"
+        },
+        "default_profile_type": {
+          "$ref": "#/definitions/ProfileType"
+        },
+        "energy_contract": {
+          "$ref": "#/definitions/EnergyContract"
+        },
+        "last_updated": {
+          "$ref": "#/definitions/DateTime"
+        }
+      }
+    },
+    "URL": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^https?://"
+    },
+    "DisplayText": {
+      "type": "object",
+      "required": [
+        "language",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "$ref": "#/definitions/string2"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "not": {
+            "pattern": "<[a-zA-Z/]"
+          }
+        }
+      }
+    },
+    "CommandResponseType": {
+      "enum": [
+        "NOT_SUPPORTED",
+        "REJECTED",
+        "ACCEPTED",
+        "UNKNOWN_SESSION"
+      ]
+    },
+    "CommandResultType": {
+      "enum": [
+        "ACCEPTED",
+        "CANCELED_RESERVATION",
+        "EVSE_OCCUPIED",
+        "EVSE_INOPERATIVE",
+        "FAILED",
+        "NOT_SUPPORTED",
+        "REJECTED",
+        "TIMEOUT",
+        "UNKNOWN_RESERVATION"
+      ]
+    },
+    "StartSession": {
+      "type": "object",
+      "required": [
+        "response_url",
+        "token",
+        "location_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "response_url": {
+          "$ref": "#/definitions/URL"
+        },
+        "token": {
+          "$ref": "#/definitions/Token"
+        },
+        "location_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "evse_uid": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "connector_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "authorization_reference": {
+          "$ref": "#/definitions/CiString36"
+        }
+      }
+    },
+    "StopSession": {
+      "type": "object",
+      "required": [
+        "response_url",
+        "session_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "response_url": {
+          "$ref": "#/definitions/URL"
+        },
+        "session_id": {
+          "$ref": "#/definitions/CiString36"
+        }
+      }
+    },
+    "UnlockConnector": {
+      "type": "object",
+      "required": [
+        "response_url",
+        "location_id",
+        "evse_uid",
+        "connector_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "response_url": {
+          "$ref": "#/definitions/URL"
+        },
+        "location_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "evse_uid": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "connector_id": {
+          "$ref": "#/definitions/CiString36"
+        }
+      }
+    },
+    "ReserveNow": {
+      "type": "object",
+      "required": [
+        "response_url",
+        "token",
+        "expiry_date",
+        "reservation_id",
+        "location_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "response_url": {
+          "$ref": "#/definitions/URL"
+        },
+        "token": {
+          "$ref": "#/definitions/Token"
+        },
+        "expiry_date": {
+          "$ref": "#/definitions/DateTime"
+        },
+        "reservation_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "location_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "evse_uid": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "authorization_reference": {
+          "$ref": "#/definitions/CiString36"
+        }
+      }
+    },
+    "CancelReservation": {
+      "type": "object",
+      "required": [
+        "response_url",
+        "reservation_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "response_url": {
+          "$ref": "#/definitions/URL"
+        },
+        "reservation_id": {
+          "$ref": "#/definitions/CiString36"
+        }
+      }
+    },
+    "CommandResponse": {
+      "type": "object",
+      "required": [
+        "result",
+        "timeout"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "$ref": "#/definitions/CommandResponseType"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DisplayText"
+          }
+        }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "$ref": "#/definitions/CommandResultType"
+        },
+        "message": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DisplayText"
+          }
+        }
+      }
+    }
+  }
+}

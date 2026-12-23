@@ -648,7 +648,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 	config.Filter = TenantDataFilterMembers
 	config.Members = []string{"version", "default_security_profile", "accepted_cert_org_names", "heartbeat_interval_s",
 		"default_tariff_ref", "adhoc_emsp_parties", "onboarding_mode", "onboarding_open_sp1", "onboarding_max_pending",
-		"onboarding_boot_interval_s"}
+		"onboarding_boot_interval_s", "emsp_max_reservation_s"}
 	config.Dropped = map[string]string{
 		"onboarding_password_sha256": "the hash of the password with which new charge stations of the org connect",
 	}

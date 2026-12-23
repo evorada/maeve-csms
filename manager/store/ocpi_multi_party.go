@@ -251,6 +251,17 @@ func (c *OcpiConnection) HasPeerParty(countryCode, partyId string) bool {
 	})
 }
 
+// OwnsParty reports whether what belongs to the party (countryCode, partyId) is the
+// peer's in a request that comes from the party from: a direct or internal connection
+// speaks for all of its PeerRoles, a hub only for the party that it passes the request on
+// from.
+func (c *OcpiConnection) OwnsParty(from OcpiPartyCode, countryCode, partyId string) bool {
+	if c.Kind == OcpiConnectionKindHub {
+		return strings.EqualFold(from.CountryCode, countryCode) && strings.EqualFold(from.PartyId, partyId)
+	}
+	return c.HasPeerParty(countryCode, partyId)
+}
+
 // PrimaryPeerRole returns the first EMSP role, else the HUB role, else the first role.
 func (c *OcpiConnection) PrimaryPeerRole() (OcpiPeerRole, bool) {
 	for _, want := range []string{"EMSP", "HUB"} {

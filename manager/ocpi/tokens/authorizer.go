@@ -397,7 +397,8 @@ func (a *Authorizer) recorded(ctx context.Context, q store.RoamingTokenQuery) (t
 				if err := json.Unmarshal(rec.Data, &session); err != nil {
 					return fmt.Errorf("decode the OCPI session %s: %w", rec.Id, err)
 				}
-				if t := session.CdrToken; strings.EqualFold(t.Uid, q.Uid) {
+				// a station that got the idTag from a command may only know the alias of the uid
+				if t := session.CdrToken; strings.EqualFold(t.Uid, q.Uid) || strings.EqualFold(IdTag(t.Uid), q.Uid) {
 					token = &v221.Token{CountryCode: t.CountryCode, PartyId: t.PartyId, Uid: t.Uid, Type: t.Type, ContractId: t.ContractId}
 					connectionId = rec.ConnectionId
 					return nil

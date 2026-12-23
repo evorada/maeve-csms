@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,6 +152,38 @@ func (c *Client) CheckURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: it must not have a fragment", ErrInvalidPeerURL)
 	}
 	return u, nil
+}
+
+// CheckResponseURL checks a URL that the peer gave for an answer (response_url): one that
+// CheckURL takes, with the scheme, the host and the port of the versions URL or of an
+// endpoint of the connection. The call carries the token of the connection, which nobody
+// else may get.
+func (c *Client) CheckResponseURL(conn *store.OcpiConnection, raw string) error {
+	u, err := c.CheckURL(raw)
+	if err != nil {
+		return err
+	}
+	own := []string{conn.PeerVersionsUrl}
+	for _, e := range conn.PeerEndpoints {
+		own = append(own, e.Url)
+	}
+	if !slices.ContainsFunc(own, func(raw string) bool {
+		o, err := url.Parse(raw)
+		return err == nil && o.Scheme == u.Scheme && strings.EqualFold(o.Hostname(), u.Hostname()) && port(o) == port(u)
+	}) {
+		return fmt.Errorf("%w: it is not at the host of this connection", ErrInvalidPeerURL)
+	}
+	return nil
+}
+
+func port(u *url.URL) string {
+	switch {
+	case u.Port() != "":
+		return u.Port()
+	case u.Scheme == "https":
+		return "443"
+	}
+	return "80"
 }
 
 // Do sends the request and returns the answer whatever its HTTP status: the caller

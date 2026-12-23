@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -644,4 +645,30 @@ func TestTheTokenOfASessionWithoutAnAuthorization(t *testing.T) {
 	unpublish(t, f, nil)
 	assert.Nil(t, a.FindRoamingToken(ctx, store.RoamingTokenQuery{OrgId: testOrg, StationKey: testStation, Uid: "01"}), "its eMSP does not see the location")
 	assert.NotNil(t, a.FindRoamingToken(ctx, store.RoamingTokenQuery{OrgId: testOrg, StationKey: testStation, Uid: "05"}), "the platform does")
+}
+
+// A station that got its idTag from a START_SESSION may only know the alias of the uid.
+func TestTheTokenOfATransactionWithAnAlias(t *testing.T) {
+	const uid = "0b6d3c1e-8a51-4c8e-9a43-6f2f6f7f1c11"
+	assert.Equal(t, "O64HBF3HAJQQXOW7IPCA", IdTag(uid))
+	assert.Equal(t, IdTag(uid), IdTag(strings.ToUpper(uid)), "OCPI ids are the same in any case")
+	assert.Equal(t, "12345678901234567890", IdTag("12345678901234567890"), "20 characters fit")
+
+	f := newFixture(t)
+	f.station(t, testStation, "party-a", true)
+	conn := f.connection(t, store.OcpiConnectionKindInternal, nil)
+	ctx := context.Background()
+	token := ocpiToken(uid, func(t *v221.Token) { t.Type = v221.TokenTypeAdHocUser })
+	data, err := json.Marshal(v221.Session{CdrToken: token.CdrToken()})
+	require.NoError(t, err)
+	require.NoError(t, f.store.UpsertOcpiSession(ctx, &store.OcpiSessionRecord{Id: uuid.NewString(), OrgId: testOrg, PartyRef: "party-a",
+		ConnectionId: conn.Id, EmspCountryCode: "NL", EmspPartyId: "EMS", StationKey: testStation, TransactionId: "tx-1", Status: "COMPLETED",
+		Data: data, LastUpdated: testNow}))
+	a := f.authorizer()
+	q := store.RoamingTokenQuery{OrgId: testOrg, StationKey: testStation, TransactionId: "tx-1", Uid: strings.ToLower(IdTag(uid))}
+	assert.Equal(t, &store.RoamingToken{Uid: uid, Type: "AD_HOC_USER", ContractId: "NL-EMS-C12345678-X", CountryCode: "NL", PartyId: "EMS", AdHoc: true},
+		a.FindRoamingToken(ctx, q))
+	assert.Equal(t, types16.AuthorizeResponseJsonIdTagInfoStatusInvalid, f.authorize16(t, a, testStation, IdTag(uid)).Status, "not without the transaction")
+	q.Uid = IdTag("another uid with more than 20 characters")
+	assert.Nil(t, a.FindRoamingToken(ctx, q))
 }

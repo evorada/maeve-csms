@@ -221,6 +221,7 @@ Configuration is defined in TOML.
 | ocpi.authorization | realtime_timeout       | string | How long the question to an eMSP whether a driver may charge takes at most. Default `"5s"`; positive. A charge station waits for it, and with MQTT every station does |
 | ocpi.authorization | hub_fallback           | bool   | Ask the hub of the party about a token that no eMSP sent. Default `true` |
 | ocpi.authorization | token_pull_interval    | string | `multi_party` only: the time between two pulls of the tokens of a peer. Default `"24h"`; `"0s"`: the tokens are pulled after a registration and by a `:sync` only |
+| ocpi.commands | result_timeout              | string | `multi_party` only: how long after a command of an eMSP its result is known (the `timeout` of the answer). Default `"60s"`; at least `"1s"`, at most `commands.max_ttl` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -309,6 +310,7 @@ the platform called, within `[tenancy] cache_ttl` on any other instance, and for
 | `onboarding_password_sha256` | With `pending_approval`: the base64 encoded SHA-256 hash of the onboarding password, with which such a station may connect (any username, with or without TLS) | none |
 | `onboarding_max_pending`   | The most pending charge stations of the tenant, 0 to 10000; a new one beyond it is refused (the gateway answers `429`) | `50` |
 | `onboarding_boot_interval_s` | The interval in the answer `Pending` to a BootNotification of a pending charge station, 10 to 86400 seconds | `60` |
+| `emsp_max_reservation_s`   | How far ahead a reservation of an eMSP (`RESERVE_NOW` of multi-party OCPI) may end, 0 to 604800 seconds (7 days). With `0` the eMSPs cannot reserve. Reservations that run already stay, and an eMSP can always cancel its own | `86400` (24 hours) |
 
 A tenant that was never sent a config has the defaults, and so has an org that is not a tenant and every org
 in `mode = "single"`. The onboarding of charge stations that are not registered only exists for a tenant: in
@@ -580,6 +582,29 @@ In `multi_party` mode:
   of a token group with a matching prefix is not used), no session rule refuses or stops it, and its CDR has the
   token of the eMSP. The tokens are authorized with `[ocpi.push] enabled = false` too, but then no session or CDR
   is made for the eMSP: turn the pushes off only on replicas next to others that have them.
+* The commands module (`POST /{party}/cpo/2.2.1/commands/{command}`, `RECEIVER`) takes `START_SESSION`,
+  `STOP_SESSION`, `UNLOCK_CONNECTOR`, `RESERVE_NOW` and `CANCEL_RESERVATION` of the eMSPs for OCPP 1.6 and 2.0.1
+  charge stations, also when the tenant is suspended or cancelled. An `ACCEPTED` command is a command
+  of the command queue (`[commands]`) with the actor `ocpi:{connectionId}`.
+  * The `response_url` must have the scheme, the host and the port of the versions URL or of an endpoint of the
+    connection (`2001` otherwise): the call to it carries the token of the connection. It is never logged.
+  * The token must be one of the eMSP that sends the command. Whether it is `valid` is up to that eMSP, and the token
+    is not stored. It is authorized at the station until `ocpi.authorization.ttl` after the `result_timeout`, and
+    for a reservation until its `expiry_date`, in both cases for at least 15 minutes. The session has the
+    `auth_method` `COMMAND` and the `authorization_reference` of the command (one of ours when it has none).
+  * A location that the connection does not see is unknown (`404` with `2003`). The answer is `REJECTED`, with a
+    `message`, for a station that is offline, has not started yet or may not charge, for an EVSE that is planned or
+    deleted, and without an `evse_uid` at a location with more than one EVSE (a reservation takes any EVSE when all
+    are of one station).
+  * A uid that a token of the org has too is `REJECTED`: the station would charge the token of the org.
+  * An eMSP stops, unlocks and cancels only what is its own: a session of another eMSP is `UNKNOWN_SESSION`, a
+    reservation of another eMSP is unknown, and no connector is unlocked while a session of somebody else runs at
+    the EVSE.
+  * A `RESERVE_NOW` with the id of a reservation that runs replaces it at the same station and is `REJECTED` at
+    another one. A reservation costs nothing. It is `REJECTED` when it ends further ahead than
+    `emsp_max_reservation_s` of the tenant config (24 hours by default), and `NOT_SUPPORTED` when that is `0`.
+  * An OCPP 1.6 `idTag` has at most 20 characters: a longer uid is sent as an alias (`O` and 19 characters). The
+    sessions and the CDRs have the uid of the token.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only

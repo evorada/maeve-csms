@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"k8s.io/utils/clock"
 
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
@@ -57,8 +58,10 @@ type Deps struct {
 	// Tokens serves the tokens module (RECEIVER) with Tx; the module is not served without it.
 	Tokens store.OcpiTokenStore
 	Tx     store.Transactor
-	Clock  clock.PassiveClock
-	Config Config
+	// Commands serves the commands module (RECEIVER); the module is not served without it.
+	Commands *commands.Service
+	Clock    clock.PassiveClock
+	Config   Config
 }
 
 // Server is the inbound server.
@@ -106,6 +109,10 @@ func NewServer(deps Deps) *Server {
 	if deps.Tokens != nil {
 		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleTokens, Role: v221.InterfaceRoleReceiver})
 		s.functional = append(s.functional, s.mountTokens)
+	}
+	if deps.Commands != nil {
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCommands, Role: v221.InterfaceRoleReceiver})
+		s.functional = append(s.functional, func(r chi.Router) { r.Post("/"+string(v221.ModuleCommands)+"/{command}", s.postCommand) })
 	}
 	return s
 }

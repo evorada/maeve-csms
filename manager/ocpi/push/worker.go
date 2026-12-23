@@ -50,7 +50,8 @@ const (
 	// authorizationPurgeInterval is how often the old OCPI authorizations are deleted.
 	authorizationPurgeInterval = 24 * time.Hour
 	// AuthorizationRetention is how long an OCPI authorization and a command of an eMSP are
-	// kept: long after they expired, and the session that took it keeps what it needs.
+	// kept: until they expired, also with the longest reservation (emsp_max_reservation_s of
+	// the tenant config), and the session that took it keeps what it needs.
 	AuthorizationRetention = 7 * 24 * time.Hour
 )
 

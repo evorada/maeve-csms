@@ -30,8 +30,7 @@ type tokenPath struct {
 	countryCode, partyId string // in capital letters
 	uid                  string
 	tokenType            v221.TokenType
-	// owned says whether the token is one of the peer: of a party of a direct or internal
-	// connection, through a hub of the party that the request comes from.
+	// owned says whether the token is one of the peer (OcpiConnection.OwnsParty).
 	owned bool
 }
 
@@ -62,12 +61,8 @@ func (s *Server) tokenPathOf(w http.ResponseWriter, r *http.Request) (tokenPath,
 		v221.WriteError(w, s.now(), v221.StatusInvalidParameters, "unknown token type")
 		return tokenPath{}, false
 	}
-	if conn.Kind == store.OcpiConnectionKindHub {
-		country, party := PeerPartyFrom(ctx)
-		p.owned = p.countryCode == country && p.partyId == party
-	} else {
-		p.owned = conn.HasPeerParty(p.countryCode, p.partyId)
-	}
+	country, party := PeerPartyFrom(ctx)
+	p.owned = conn.OwnsParty(store.OcpiPartyCode{CountryCode: country, PartyId: party}, p.countryCode, p.partyId)
 	return p, true
 }
 

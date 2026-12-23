@@ -26,6 +26,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	ocpicommands "github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
@@ -137,6 +138,8 @@ type Config struct {
 	// OcpiTokenAuthorizer authorizes the tokens of the eMSPs at the charge stations. Set in
 	// multi_party mode only.
 	OcpiTokenAuthorizer *ocpitokens.Authorizer
+	// OcpiCommands takes the commands of the eMSPs. Set in multi_party mode only.
+	OcpiCommands *ocpicommands.Service
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -535,6 +538,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		if multiParty, err = parseOcpiConfig(cfg.Ocpi, cfg.Storage.Type, c.PKI.Vault); err != nil {
 			return nil, err
 		}
+		if multiParty != nil && multiParty.commands.ResultTimeout > commandSettings.MaxTTL {
+			return nil, fmt.Errorf("ocpi.commands.result_timeout (%s) must not be longer than commands.max_ttl (%s)",
+				cfg.Ocpi.Commands.ResultTimeout, cfg.Commands.MaxTTL)
+		}
 	}
 
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
@@ -853,6 +860,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			if multiParty.push != nil {
 				getOcpiPush(c, multiParty.push, multiParty.sessions)
 			}
+			multiParty.commands.ResponseTimeout = commandSettings.ResponseTimeout
+			c.OcpiCommands = &ocpicommands.Service{Store: c.Storage, Queue: c.Commands, Client: c.OcpiPeer, Clock: clock.RealClock{},
+				Config: multiParty.commands}
 			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
 				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
 			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)

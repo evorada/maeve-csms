@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/exp/slog"
 
+	ocpicommands "github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/ocpiurl"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
@@ -60,6 +61,11 @@ const (
 	defaultOcpiTokenPullInterval = "24h"
 )
 
+// The defaults of [ocpi.commands].
+const (
+	defaultOcpiCommandsResultTimeout = "60s"
+)
+
 type OcpiConfig struct {
 	// Mode is "legacy" (also when empty) or "multi_party".
 	Mode string `mapstructure:"mode" toml:"mode" validate:"oneof=legacy multi_party"`
@@ -80,6 +86,14 @@ type OcpiConfig struct {
 	Sessions          OcpiSessionsConfig   `mapstructure:"sessions" toml:"sessions"`
 
 	Authorization OcpiAuthorizationConfig `mapstructure:"authorization" toml:"authorization"`
+	Commands      OcpiCommandsConfig      `mapstructure:"commands" toml:"commands"`
+}
+
+// OcpiCommandsConfig is how the commands of the eMSPs are given to the charge stations.
+type OcpiCommandsConfig struct {
+	// ResultTimeout is how long after a command its result is known. The eMSP is told so,
+	// and gets TIMEOUT when the charge station has not answered by then.
+	ResultTimeout string `mapstructure:"result_timeout" toml:"result_timeout"`
 }
 
 // OcpiAuthorizationConfig is how the tokens of the eMSPs are authorized and pulled.
@@ -175,6 +189,7 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Authorization.Ttl, defaultOcpiAuthorizationTtl)
 	setDefault(&o.Authorization.RealtimeTimeout, defaultOcpiRealtimeTimeout)
 	setDefault(&o.Authorization.TokenPullInterval, defaultOcpiTokenPullInterval)
+	setDefault(&o.Commands.ResultTimeout, defaultOcpiCommandsResultTimeout)
 }
 
 func setDefault[T comparable](field *T, value T) {
@@ -192,6 +207,7 @@ type ocpiSettings struct {
 	push          *ocpiPushSettings
 	sessions      ocpisessions.Config
 	authorization ocpiAuthorizationSettings
+	commands      ocpicommands.Config
 }
 
 // ocpiAuthorizationSettings are the parsed [ocpi.authorization] settings.
@@ -275,6 +291,13 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	}
 	if settings.authorization, err = parseOcpiAuthorizationConfig(&o.Authorization); err != nil {
 		return nil, err
+	}
+	settings.commands.AuthorizationTTL = settings.authorization.ttl
+	if settings.commands.ResultTimeout, err = parsePositiveDuration("ocpi.commands.result_timeout", o.Commands.ResultTimeout, false); err != nil {
+		return nil, err
+	}
+	if settings.commands.ResultTimeout < time.Second {
+		return nil, fmt.Errorf("ocpi.commands.result_timeout must be at least 1s: %s", o.Commands.ResultTimeout)
 	}
 	return settings, nil
 }

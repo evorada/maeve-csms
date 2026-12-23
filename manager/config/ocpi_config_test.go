@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
+	ocpicommands "github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
@@ -132,6 +133,11 @@ func TestConfigureOcpi(t *testing.T) {
 			"no internal_host_suffix: the internal kind is refused")
 		assert.Same(t, settings.OcpiPeer, settings.OcpiConnections.Peer)
 
+		require.NotNil(t, settings.OcpiCommands)
+		assert.Equal(t, ocpicommands.Config{ResultTimeout: time.Minute, AuthorizationTTL: 10 * time.Minute, ResponseTimeout: 30 * time.Second},
+			settings.OcpiCommands.Config)
+		assert.Same(t, settings.Commands, settings.OcpiCommands.Queue)
+
 		require.NotNil(t, settings.OcpiPushWorker, "pushes are on by default")
 		assert.Equal(t, push.Config{
 			Workers: 4, BatchSize: 50, PerConnectionInFlight: 4,
@@ -247,6 +253,9 @@ ttl = "15m"
 realtime_timeout = "2s"
 hub_fallback = false
 token_pull_interval = "0s"
+
+[ocpi.commands]
+result_timeout = "90s"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, cpo.Config{
@@ -277,6 +286,8 @@ token_pull_interval = "0s"
 		assert.Equal(t, 15*time.Minute, settings.OcpiTokenAuthorizer.TTL)
 		assert.Equal(t, 2*time.Second, settings.OcpiTokenAuthorizer.RealtimeTimeout)
 		assert.False(t, settings.OcpiTokenAuthorizer.HubFallback)
+		assert.Equal(t, 90*time.Second, settings.OcpiCommands.Config.ResultTimeout)
+		assert.Equal(t, 15*time.Minute, settings.OcpiCommands.Config.AuthorizationTTL)
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -366,6 +377,14 @@ token_pull_interval = "0s"
 			"a real-time authorization without time": {
 				from: "[ocpi.tokens]", to: "[ocpi.authorization]\nrealtime_timeout = \"0s\"\n\n[ocpi.tokens]",
 				want: "ocpi.authorization.realtime_timeout",
+			},
+			"commands without time for a result": {
+				from: "[ocpi.tokens]", to: "[ocpi.commands]\nresult_timeout = \"500ms\"\n\n[ocpi.tokens]",
+				want: "ocpi.commands.result_timeout",
+			},
+			"commands that the queue does not hold as long": {
+				from: "[ocpi.tokens]", to: "[ocpi.commands]\nresult_timeout = \"10000h\"\n\n[ocpi.tokens]",
+				want: "must not be longer than commands.max_ttl",
 			},
 			"a push consumer name with a dot": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nconsumer_durable = \"ocpi.push\"\n\n[ocpi.tokens]",
