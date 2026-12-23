@@ -7,6 +7,7 @@ package postgres_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -22,6 +23,10 @@ import (
 
 func TestOcpiMultiPartyStore(t *testing.T) {
 	storetest.TestOcpiMultiPartyStore(t, emptyTestStore)
+}
+
+func TestOcpiTokenStore(t *testing.T) {
+	storetest.TestOcpiTokenStore(t, emptyTestStore)
 }
 
 func TestOcpiSessionStore(t *testing.T) {
@@ -278,4 +283,71 @@ func TestMigration_OcpiPreviousInboundToken(t *testing.T) {
 	assert.Equal(t, 0, columns())
 	migrateTo(t, migrationConnString, versionAfter)
 	assert.Equal(t, 1, columns())
+}
+
+// Whoever is first, a close of a connection and the tokens that arrive on it at the same
+// time leave no token on the closed connection, and a change of a token that waits for its
+// lock does not end in a deadlock with the close.
+func TestNoOcpiTokenIsLeftOnAClosedConnection(t *testing.T) {
+	ctx := context.Background()
+	s := emptyTestStore(t)
+	require.NoError(t, s.SyncOcpiTenantParties(ctx, testOrgA, []*store.OcpiTenantParty{{
+		Id: "party-a", CountryCode: "GB", PartyId: "AAA", BusinessDetails: store.OcpiBusinessDetails{Name: "A"},
+		Status: store.OcpiTenantPartyStatusActive,
+	}}))
+	for round := range 5 {
+		conn := &store.OcpiConnection{Id: fmt.Sprintf("0193b2c4-0000-7000-8000-00000000c%03d", round), OrgId: testOrgA, PartyRef: "party-a",
+			Name: "peer", Kind: store.OcpiConnectionKindDirect, Purpose: store.OcpiConnectionPurposeRoaming,
+			Status: store.OcpiConnectionStatusConnected, InitiatedBy: store.OcpiConnectionInitiatorUs}
+		require.NoError(t, s.CreateOcpiConnection(ctx, conn))
+		token := func(uid string) *store.OcpiToken {
+			return &store.OcpiToken{OrgId: testOrgA, PartyRef: "party-a", ConnectionId: conn.Id, CountryCode: "NL", PartyId: "EMS",
+				Uid: uid, Type: "RFID", ContractId: "C1", Issuer: "Issuer", Valid: true, Whitelist: "ALWAYS", LastUpdated: time.Now()}
+		}
+		_, err := s.UpsertOcpiToken(ctx, token("UID-0"))
+		require.NoError(t, err)
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 200)
+		for w := range 4 {
+			wg.Go(func() {
+				for i := range 20 {
+					err := s.RunInTx(ctx, func(ctx context.Context) error {
+						if _, err := s.LockOcpiToken(ctx, conn.Id, "party-a", "NL", "EMS", "UID-0", "RFID"); err != nil {
+							return err
+						}
+						uid := "UID-0"
+						if w%2 == 0 {
+							uid = fmt.Sprintf("UID-%d-%d", w, i)
+						}
+						_, err := s.UpsertOcpiToken(ctx, token(uid))
+						return err
+					})
+					if err != nil && !errors.Is(err, store.ErrNotFound) {
+						errs <- err
+					}
+				}
+			})
+		}
+		wg.Go(func() {
+			time.Sleep(5 * time.Millisecond)
+			errs <- s.RunInTx(ctx, func(ctx context.Context) error {
+				closed := *conn
+				closed.Status = store.OcpiConnectionStatusClosed
+				if err := s.UpdateOcpiConnection(ctx, &closed); err != nil {
+					return err
+				}
+				_, err := s.DeleteOcpiTokens(ctx, conn.Id)
+				return err
+			})
+		})
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			require.NoError(t, err)
+		}
+		_, total, err := s.ListOcpiTokens(ctx, conn.Id, 0, 0)
+		require.NoError(t, err)
+		assert.Zero(t, total)
+	}
 }

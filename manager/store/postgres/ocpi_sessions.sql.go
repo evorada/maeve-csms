@@ -92,7 +92,8 @@ func (q *Queries) CountOcpiSessions(ctx context.Context, arg CountOcpiSessionsPa
 
 const FindOcpiAuthorization = `-- name: FindOcpiAuthorization :one
 SELECT id, org_id, party_ref, connection_id, auth_method, authorization_reference, token, token_uid, emsp_country_code, emsp_party_id, station_key, location_id, evse_uid, connector_id, expires_at, consumed_by_session, created_at FROM ocpi_authorizations
-WHERE org_id = $1 AND station_key = $2 AND token_uid = $3 AND consumed_by_session IS NULL AND expires_at > $4
+WHERE org_id = $1 AND station_key = $2 AND upper(token_uid) = upper($3::text)
+  AND consumed_by_session IS NULL AND expires_at > $4
 ORDER BY created_at DESC, id DESC
 LIMIT 1
 `

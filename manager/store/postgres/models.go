@@ -755,6 +755,28 @@ type OcpiTenantParty struct {
 	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type OcpiToken struct {
+	OrgID              pgtype.UUID        `db:"org_id" json:"org_id"`
+	PartyRef           string             `db:"party_ref" json:"party_ref"`
+	ConnectionID       pgtype.UUID        `db:"connection_id" json:"connection_id"`
+	CountryCode        string             `db:"country_code" json:"country_code"`
+	PartyID            string             `db:"party_id" json:"party_id"`
+	Uid                string             `db:"uid" json:"uid"`
+	Type               string             `db:"type" json:"type"`
+	ContractID         string             `db:"contract_id" json:"contract_id"`
+	VisualNumber       pgtype.Text        `db:"visual_number" json:"visual_number"`
+	Issuer             string             `db:"issuer" json:"issuer"`
+	GroupID            pgtype.Text        `db:"group_id" json:"group_id"`
+	Valid              bool               `db:"valid" json:"valid"`
+	Whitelist          string             `db:"whitelist" json:"whitelist"`
+	Language           pgtype.Text        `db:"language" json:"language"`
+	DefaultProfileType pgtype.Text        `db:"default_profile_type" json:"default_profile_type"`
+	EnergyContract     []byte             `db:"energy_contract" json:"energy_contract"`
+	LastUpdated        pgtype.Timestamptz `db:"last_updated" json:"last_updated"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
 type OcppMessageLog struct {
 	ID               int64              `db:"id" json:"id"`
 	Ts               pgtype.Timestamptz `db:"ts" json:"ts"`

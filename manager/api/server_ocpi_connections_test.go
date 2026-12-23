@@ -103,7 +103,7 @@ func (m *multiTenant) ocpiRouter(t *testing.T) *chi.Mux {
 	require.NoError(t, err)
 	domainEvents := &events.OutboxEmitter{Store: m.engine, Orgs: m.scoper.Resolver, Clock: m.clock, Product: events.Product}
 	svc := &connections.Service{
-		Tenants: m.engine, Parties: m.engine, Connections: m.engine, Pushes: m.engine, Tx: m.engine, Events: domainEvents,
+		Tenants: m.engine, Parties: m.engine, Connections: m.engine, Pushes: m.engine, Tokens: m.engine, Tx: m.engine, Events: domainEvents,
 		Peer: client, Sealer: sealer, Clock: m.clock, Config: connections.Config{PublicURLTemplate: "https://{slug}.ocpi.example.com"},
 	}
 	t.Cleanup(svc.Wait)

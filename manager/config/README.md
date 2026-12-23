@@ -1924,6 +1924,7 @@ The datasets, in the order of the file (what other rows refer to comes first):
 | `files` | What is known about the files of the org (not their content) |
 | `ocpi_tenant_parties`, `ocpi_connections` | The CPO parties of the org in the multi-party OCPI role and their connections to OCPI peers, without their tokens |
 | `ocpi_authorizations`, `ocpi_sessions`, `ocpi_cdrs` | The authorizations of roaming tokens by eMSPs (with the OCPI token that the eMSP sent), and the OCPI sessions and CDRs as they were sent |
+| `ocpi_tokens` | The tokens that eMSPs sent to the CPO parties of the org |
 | `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org (single-party mode) |
 
 The rows are those of the org itself, never those of the orgs below or above it. A

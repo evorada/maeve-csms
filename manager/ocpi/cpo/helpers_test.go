@@ -106,7 +106,7 @@ func newFixture(t *testing.T) *fixture {
 	client, err := peer.NewClient(peer.ClientConfig{AllowHTTP: true, Timeout: 5 * time.Second, MaxResponseBytes: 1 << 20}, sealer)
 	require.NoError(t, err)
 	svc := &connections.Service{
-		Tenants: s, Parties: s, Connections: s, Pushes: s, Tx: s, Peer: client, Sealer: sealer, Clock: clk,
+		Tenants: s, Parties: s, Connections: s, Pushes: s, Tokens: s, Tx: s, Peer: client, Sealer: sealer, Clock: clk,
 		Config: connections.Config{PublicURLTemplate: testTemplate},
 	}
 	t.Cleanup(svc.Wait)

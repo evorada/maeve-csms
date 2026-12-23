@@ -123,7 +123,8 @@ type OcpiSessionStore interface {
 	// ErrNotFound when the connection or the party (of the org) does not exist.
 	CreateOcpiAuthorization(ctx context.Context, a *OcpiAuthorization) error
 	// FindOcpiAuthorization returns the newest authorization of the token uid at the
-	// station of the org that is not consumed and expires after at.
+	// station of the org that is not consumed and expires after at. The uid in another case
+	// is the same token.
 	FindOcpiAuthorization(ctx context.Context, orgId, stationKey, tokenUid string, at time.Time) (*OcpiAuthorization, error)
 	GetOcpiAuthorization(ctx context.Context, id string) (*OcpiAuthorization, error)
 	// PurgeOcpiAuthorizations deletes the authorizations created before createdBefore; a

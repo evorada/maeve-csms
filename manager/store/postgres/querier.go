@@ -60,6 +60,7 @@ type Querier interface {
 	CountOcpiCdrs(ctx context.Context, arg CountOcpiCdrsParams) (int64, error)
 	CountOcpiLocationIndex(ctx context.Context, arg CountOcpiLocationIndexParams) (int64, error)
 	CountOcpiSessions(ctx context.Context, arg CountOcpiSessionsParams) (int64, error)
+	CountOcpiTokens(ctx context.Context, connectionID pgtype.UUID) (int64, error)
 	// The records that refer to a tariff: the connectors that use it as their tariff or as
 	// their ad hoc tariff, the locations that have it as their default tariff (deleted
 	// locations and the connectors of deleted EVSEs do not count), the token
@@ -148,6 +149,7 @@ type Querier interface {
 	DeleteOcpiPush(ctx context.Context, id int64) (int64, error)
 	DeleteOcpiPushesForConnection(ctx context.Context, arg DeleteOcpiPushesForConnectionParams) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	DeleteOcpiTokens(ctx context.Context, connectionID pgtype.UUID) (int64, error)
 	DeletePendingVariableMonitoring(ctx context.Context, arg DeletePendingVariableMonitoringParams) error
 	// The hostnames of a purged tenant go, unless a charge station that has the org key of
 	// the tenant in its station key is in another org now: it was transferred, and still
@@ -193,6 +195,7 @@ type Querier interface {
 	FindOcpiAuthorization(ctx context.Context, arg FindOcpiAuthorizationParams) (OcpiAuthorization, error)
 	FindOcpiConnectionsByPeerRole(ctx context.Context, arg FindOcpiConnectionsByPeerRoleParams) ([]OcpiConnection, error)
 	FindOcpiHubConnectionsForParty(ctx context.Context, arg FindOcpiHubConnectionsForPartyParams) ([]OcpiConnection, error)
+	FindOcpiTokensByUid(ctx context.Context, arg FindOcpiTokensByUidParams) ([]OcpiToken, error)
 	FindOpenDeviceModelReportRequest(ctx context.Context, arg FindOpenDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
 	// The group with prefix_match that has the token with the longest UID that the presented
 	// UID starts with, ignoring case. The UID of the token is matched as plain text: %, _ and
@@ -280,6 +283,7 @@ type Querier interface {
 	GetOcpiRegistration(ctx context.Context, token string) (OcpiRegistration, error)
 	GetOcpiSession(ctx context.Context, id pgtype.UUID) (OcpiSession, error)
 	GetOcpiTenantParty(ctx context.Context, id string) (OcpiTenantParty, error)
+	GetOcpiToken(ctx context.Context, arg GetOcpiTokenParams) (OcpiToken, error)
 	GetOtherPendingOcpiPushForUpdate(ctx context.Context, arg GetOtherPendingOcpiPushForUpdateParams) (OcpiPushQueue, error)
 	GetPlatformIssuingCA(ctx context.Context, id pgtype.UUID) (PlatformIssuingCa, error)
 	// The issuing CA of a new intermediate is read with a lock that a revocation of the CA
@@ -457,6 +461,7 @@ type Querier interface {
 	ListOcpiPushes(ctx context.Context, arg ListOcpiPushesParams) ([]OcpiPushQueue, error)
 	ListOcpiSessions(ctx context.Context, arg ListOcpiSessionsParams) ([]OcpiSession, error)
 	ListOcpiTenantParties(ctx context.Context, orgID pgtype.UUID) ([]OcpiTenantParty, error)
+	ListOcpiTokens(ctx context.Context, arg ListOcpiTokensParams) ([]OcpiToken, error)
 	// A page of the transactions that have not ended, of every org and charge station, by
 	// charge station and id (by their bytes, which is the same on every server): the page
 	// after the transaction with after_station and after_id. A station key is never empty, so
@@ -518,6 +523,9 @@ type Querier interface {
 	// check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
 	// of the store that names this lock (see LockStationCommands).
 	LockOcpiTenantPartyCode(ctx context.Context, arg LockOcpiTenantPartyCodeParams) error
+	// The connection is locked before the token, as UpsertOcpiToken and a close do: the other
+	// order could end in a deadlock with a close.
+	LockOcpiToken(ctx context.Context, arg LockOcpiTokenParams) (OcpiToken, error)
 	// Serialises the onboarding connections of one org until the transaction ends, so that
 	// its pending stations are counted and created one connection at a time. lock_class is
 	// a constant of the store that names this lock (see LockStationCommands).
@@ -779,6 +787,9 @@ type Querier interface {
 	// Parties
 	// A party of another org with the id is not changed: no row comes back.
 	UpsertOcpiTenantParty(ctx context.Context, arg UpsertOcpiTenantPartyParams) (OcpiTenantParty, error)
+	// The share lock on the connection makes a close wait for this statement, and this one for
+	// a close: no token is left on a closed connection.
+	UpsertOcpiToken(ctx context.Context, arg UpsertOcpiTokenParams) (UpsertOcpiTokenRow, error)
 	UpsertPublishFirmwareStatus(ctx context.Context, arg UpsertPublishFirmwareStatusParams) error
 	UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error)
 	// Any other message that a report names is stored as the charge station has it; a

@@ -18,6 +18,12 @@ func TestOcpiMultiPartyStore(t *testing.T) {
 	})
 }
 
+func TestOcpiTokenStore(t *testing.T) {
+	storetest.TestOcpiTokenStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestOcpiSessionStore(t *testing.T) {
 	storetest.TestOcpiSessionStore(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})

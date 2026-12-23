@@ -83,7 +83,7 @@ func newEnv(t *testing.T) *env {
 	fx := eventstest.New(s, testOrg, clk)
 	e := &env{store: s, events: fx, emsp: ocpitest.NewFakeEMSP()}
 	e.svc = &connections.Service{
-		Tenants: s, Parties: s, Connections: s, Pushes: s, Tx: fx.Tx, Events: fx.Events.Emitter.(*events.OutboxEmitter),
+		Tenants: s, Parties: s, Connections: s, Pushes: s, Tokens: s, Tx: fx.Tx, Events: fx.Events.Emitter.(*events.OutboxEmitter),
 		Peer: client, Sealer: sealer, Clock: clk,
 		Config: connections.Config{PublicURLTemplate: testTemplate, InternalHostSuffix: testSuffix, HandshakeTimeout: 5 * time.Second},
 		OnConnected: []connections.ConnectedHook{{Module: "tokens", Direction: store.OcpiSyncPull, Run: func(_ context.Context, c *store.OcpiConnection) error {
@@ -340,6 +340,10 @@ func TestPeerClosesTheConnection(t *testing.T) {
 	for _, module := range []string{"locations", "sessions", "tariffs", "commands", "cdrs"} {
 		require.NoError(t, e.store.EnqueueOcpiPush(ctx, &store.OcpiPushItem{ConnectionId: conn.Id, Module: module, ObjectKey: "K1", Operation: store.OcpiPushPut}))
 	}
+	_, err := e.store.UpsertOcpiToken(ctx, &store.OcpiToken{OrgId: conn.OrgId, PartyRef: conn.PartyRef, ConnectionId: conn.Id,
+		CountryCode: "NL", PartyId: "EMS", Uid: "UID-1", Type: "RFID", ContractId: "C1", Issuer: "Issuer", Valid: true,
+		Whitelist: "ALWAYS", LastUpdated: time.Now()})
+	require.NoError(t, err)
 	tokenC := e.emsp.OurToken()
 
 	answer := e.call(t, http.MethodDelete, ourCreds, tokenC, nil)
@@ -356,6 +360,9 @@ func TestPeerClosesTheConnection(t *testing.T) {
 	assert.Equal(t, "cdrs", pushes[0].Module)
 	assert.Equal(t, store.OcpiPushFailed, pushes[0].Status)
 	assert.Equal(t, "connection closed by peer", *pushes[0].LastError)
+	_, tokens, err := e.store.ListOcpiTokens(ctx, conn.Id, 0, 0)
+	require.NoError(t, err)
+	assert.Zero(t, tokens, "the tokens of the peer authorize nobody anymore")
 
 	evs := e.events.Take(t)
 	require.Equal(t, []string{events.TypeOcpiConnectionClosed}, eventstest.Types(evs))

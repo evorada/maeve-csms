@@ -872,7 +872,7 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 		builder = emitter
 	}
 	return &connections.Service{
-		Tenants: c.Storage, Parties: c.Storage, Connections: c.Storage, Pushes: c.Storage, Tx: c.Storage,
+		Tenants: c.Storage, Parties: c.Storage, Connections: c.Storage, Pushes: c.Storage, Tokens: c.Storage, Tx: c.Storage,
 		Events: builder, Peer: c.OcpiPeer, Sealer: c.OcpiTokenSealer, Clock: clock.RealClock{},
 		Config: connections.Config{PublicURLTemplate: c.OcpiCpo.PublicURLTemplate, InternalHostSuffix: o.Peer.InternalHostSuffix},
 	}

@@ -6,7 +6,8 @@ RETURNING *;
 
 -- name: FindOcpiAuthorization :one
 SELECT * FROM ocpi_authorizations
-WHERE org_id = $1 AND station_key = $2 AND token_uid = $3 AND consumed_by_session IS NULL AND expires_at > $4
+WHERE org_id = $1 AND station_key = $2 AND upper(token_uid) = upper(sqlc.arg(token_uid)::text)
+  AND consumed_by_session IS NULL AND expires_at > sqlc.arg(expires_at)
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 

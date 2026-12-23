@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,7 +82,7 @@ func (s *Store) FindOcpiAuthorization(_ context.Context, orgId, stationKey, toke
 	defer s.Unlock()
 	var found *store.OcpiAuthorization
 	for _, a := range s.ocpiAuthorizations {
-		if a.OrgId != org || a.StationKey != stationKey || a.TokenUid != tokenUid || a.ConsumedBySession != nil || !a.ExpiresAt.After(at) {
+		if a.OrgId != org || a.StationKey != stationKey || !strings.EqualFold(a.TokenUid, tokenUid) || a.ConsumedBySession != nil || !a.ExpiresAt.After(at) {
 			continue
 		}
 		if found == nil || cmp.Or(a.CreatedAt.Compare(found.CreatedAt), cmp.Compare(a.Id, found.Id)) > 0 {

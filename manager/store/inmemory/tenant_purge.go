@@ -112,6 +112,9 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 	"ocpi_authorizations": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.ocpiAuthorizations, limit, func(_ string, a *store.OcpiAuthorization) bool { return o.is(a.OrgId) }, nil)
 	},
+	"ocpi_tokens": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.ocpiTokens, limit, func(_ ocpiTokenKey, t *store.OcpiToken) bool { return o.is(t.OrgId) }, nil)
+	},
 	"ocpi_location_index": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.ocpiLocationIndex, limit, func(_ string, e *store.OcpiLocationIndexEntry) bool { return o.is(e.OrgId) }, nil)
 	},

@@ -94,6 +94,9 @@ func TestOcpiSessionStore(t *testing.T, newStore func(t *testing.T) store.Engine
 		assert.Equal(t, newer.Id, found.Id)
 		assert.Equal(t, "EVSE-1", *found.EvseUid)
 		assert.JSONEq(t, `{"uid":"TOKEN-1"}`, string(found.Token))
+		inAnotherCase, err := s.FindOcpiAuthorization(ctx, ocpiOrg, "cs-1", "token-1", ocpiAt)
+		require.NoError(t, err)
+		assert.Equal(t, found, inAnotherCase)
 		assert.Equal(t, store.OcpiAuthMethodAuthRequest, found.AuthMethod)
 
 		for name, find := range map[string][4]any{

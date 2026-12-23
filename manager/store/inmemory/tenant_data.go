@@ -788,6 +788,18 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			}
 		}
 	},
+	"ocpi_tokens": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, t := range o.s.ocpiTokens {
+			if o.is(t.OrgId) {
+				add(tenantDataRow{"org_id": t.OrgId, "party_ref": t.PartyRef, "connection_id": t.ConnectionId,
+					"country_code": t.CountryCode, "party_id": t.PartyId, "uid": t.Uid, "type": t.Type,
+					"contract_id": t.ContractId, "visual_number": t.VisualNumber, "issuer": t.Issuer, "group_id": t.GroupId,
+					"valid": t.Valid, "whitelist": t.Whitelist, "language": t.Language,
+					"default_profile_type": t.DefaultProfileType, "energy_contract": json.RawMessage(t.EnergyContract),
+					"last_updated": t.LastUpdated, "created_at": t.CreatedAt, "updated_at": t.UpdatedAt})
+			}
+		}
+	},
 	"ocpi_sessions": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, r := range o.s.ocpiSessions {
 			if o.is(r.OrgId) {

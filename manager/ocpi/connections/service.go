@@ -97,6 +97,7 @@ type Service struct {
 	Parties     store.OcpiPartyStore
 	Connections store.OcpiConnectionStore
 	Pushes      store.OcpiPushStore
+	Tokens      store.OcpiTokenStore
 	Tx          store.Transactor
 	// Events builds the events of the changes; nil writes none (events disabled).
 	Events      EventBuilder
@@ -824,6 +825,10 @@ func (s *Service) close(ctx context.Context, conn *store.OcpiConnection, by stri
 			return err
 		}
 		conn = closed
+		// a new registration pulls them again
+		if _, err := s.Tokens.DeleteOcpiTokens(ctx, conn.Id); err != nil {
+			return err
+		}
 		if _, err := s.Pushes.DeleteOcpiPushes(ctx, conn.Id, droppedOnClose); err != nil {
 			return err
 		}

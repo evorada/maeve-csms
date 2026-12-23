@@ -145,6 +145,7 @@ type Store struct {
 	ocpiAuthorizations map[string]*store.OcpiAuthorization
 	ocpiSessions       map[string]*store.OcpiSessionRecord
 	ocpiCdrs           map[string]*store.OcpiCdrRecord
+	ocpiTokens         map[ocpiTokenKey]*store.OcpiToken
 }
 
 // Option configures a Store.
@@ -248,6 +249,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		ocpiAuthorizations:               make(map[string]*store.OcpiAuthorization),
 		ocpiSessions:                     make(map[string]*store.OcpiSessionRecord),
 		ocpiCdrs:                         make(map[string]*store.OcpiCdrRecord),
+		ocpiTokens:                       make(map[ocpiTokenKey]*store.OcpiToken),
 	}
 	for _, opt := range opts {
 		opt(s)
