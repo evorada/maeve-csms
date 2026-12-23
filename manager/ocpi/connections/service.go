@@ -82,8 +82,8 @@ type EventBuilder interface {
 	OutboxEvents(ctx context.Context, events ...events.Event) ([]*store.OutboxEvent, error)
 }
 
-// ConnectedHook runs after a connection is registered (later tasks: the token pull, the
-// hub client info pull). A failure is logged and recorded as a failed sync of Module in
+// ConnectedHook runs after a connection is registered, e.g. the pull of the tokens of the
+// peer. A failure is logged and recorded as a failed sync of Module in
 // Direction; the peer never sees it.
 type ConnectedHook struct {
 	Module    string

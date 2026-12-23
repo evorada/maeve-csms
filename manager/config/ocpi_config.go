@@ -53,6 +53,9 @@ const (
 	defaultOcpiSessionsDefaultCurrency   = "EUR"
 )
 
+// The defaults of [ocpi.authorization].
+const defaultOcpiTokenPullInterval = "24h"
+
 type OcpiConfig struct {
 	// Mode is "legacy" (also when empty) or "multi_party".
 	Mode string `mapstructure:"mode" toml:"mode" validate:"oneof=legacy multi_party"`
@@ -71,6 +74,15 @@ type OcpiConfig struct {
 	Pagination        OcpiPaginationConfig `mapstructure:"pagination" toml:"pagination"`
 	Push              OcpiPushConfig       `mapstructure:"push" toml:"push"`
 	Sessions          OcpiSessionsConfig   `mapstructure:"sessions" toml:"sessions"`
+
+	Authorization OcpiAuthorizationConfig `mapstructure:"authorization" toml:"authorization"`
+}
+
+// OcpiAuthorizationConfig is how the tokens of the eMSPs are pulled.
+type OcpiAuthorizationConfig struct {
+	// TokenPullInterval is the time between two pulls of the tokens of a peer; "0s": they
+	// are pulled after a registration and by a sync only.
+	TokenPullInterval string `mapstructure:"token_pull_interval" toml:"token_pull_interval"`
 }
 
 // OcpiSessionsConfig is how the transactions of the tokens of eMSPs are sent as OCPI
@@ -149,6 +161,7 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Push.ConsumerDurable, push.DefaultConsumer)
 	setDefault(&o.Sessions.PushMinInterval, defaultOcpiSessionsPushMinInterval)
 	setDefault(&o.Sessions.DefaultCurrency, defaultOcpiSessionsDefaultCurrency)
+	setDefault(&o.Authorization.TokenPullInterval, defaultOcpiTokenPullInterval)
 }
 
 func setDefault[T comparable](field *T, value T) {
@@ -163,8 +176,14 @@ type ocpiSettings struct {
 	cpo  cpo.Config
 	peer peer.ClientConfig
 	// push is nil when [ocpi.push] is not enabled
-	push     *ocpiPushSettings
-	sessions ocpisessions.Config
+	push          *ocpiPushSettings
+	sessions      ocpisessions.Config
+	authorization ocpiAuthorizationSettings
+}
+
+// ocpiAuthorizationSettings are the parsed [ocpi.authorization] settings.
+type ocpiAuthorizationSettings struct {
+	tokenPullInterval time.Duration
 }
 
 // ocpiPushSettings are the parsed [ocpi.push] settings.
@@ -239,7 +258,16 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	if settings.sessions, err = parseOcpiSessionsConfig(&o.Sessions); err != nil {
 		return nil, err
 	}
+	if settings.authorization, err = parseOcpiAuthorizationConfig(&o.Authorization); err != nil {
+		return nil, err
+	}
 	return settings, nil
+}
+
+// parseOcpiAuthorizationConfig checks [ocpi.authorization].
+func parseOcpiAuthorizationConfig(a *OcpiAuthorizationConfig) (s ocpiAuthorizationSettings, err error) {
+	s.tokenPullInterval, err = parsePositiveDuration("ocpi.authorization.token_pull_interval", a.TokenPullInterval, true)
+	return s, err
 }
 
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)

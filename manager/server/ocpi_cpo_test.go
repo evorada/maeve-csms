@@ -31,3 +31,14 @@ func TestOcpiCpoHandler(t *testing.T) {
 	assert.Equal(t, "req-1", w.Header().Get("X-Request-ID"))
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "no CORS")
 }
+
+func TestTheUidOfATokenIsNotLogged(t *testing.T) {
+	for path, want := range map[string]string{
+		"/DEACM/cpo/2.2.1/tokens/NL/EMS/04C1D2E3":        "/DEACM/cpo/2.2.1/tokens/NL/EMS/...",
+		"/DEACM/cpo/2.2.1/tokens/NL/EMS/a%2Fb?type=RFID": "/DEACM/cpo/2.2.1/tokens/NL/EMS/...",
+		"/DEACM/cpo/2.2.1/locations/DE/ACM/LOC1":         "/DEACM/cpo/2.2.1/locations/DE/ACM/LOC1",
+	} {
+		entry := ocpiLogFormatter{}.NewLogEntry(httptest.NewRequest(http.MethodPut, "https://acme.ocpi.example.com"+path, nil))
+		assert.Equal(t, want, entry.(*logEntry).path)
+	}
+}

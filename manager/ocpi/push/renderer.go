@@ -55,9 +55,9 @@ func Receives(conn *store.OcpiConnection, module v221.ModuleID) bool {
 	return ok && conn.ModuleEnabled(string(module))
 }
 
-// recipient is the peer party that a push goes to: a hub gets broadcast pushes addressed
+// Recipient is the peer party that a push goes to: a hub gets broadcast pushes addressed
 // to the hub itself, any other peer its primary role.
-func recipient(conn *store.OcpiConnection) (store.OcpiPeerRole, bool) {
+func Recipient(conn *store.OcpiConnection) (store.OcpiPeerRole, bool) {
 	if conn.Kind == store.OcpiConnectionKindHub {
 		for _, r := range conn.PeerRoles {
 			if r.Role == string(v221.RoleHUB) {

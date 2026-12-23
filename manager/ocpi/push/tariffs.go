@@ -40,7 +40,7 @@ func (r *TariffsRenderer) Render(ctx context.Context, _ *store.Tenant, p *store.
 	if !ok {
 		return nil, ErrSkip
 	}
-	to, ok := recipient(conn)
+	to, ok := Recipient(conn)
 	if !ok {
 		return nil, ErrSkip
 	}

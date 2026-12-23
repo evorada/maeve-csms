@@ -1,0 +1,19 @@
+{
+  "country_code": "NL",
+  "party_id": "EMS",
+  "uid": "04C1D2E3F4A580",
+  "type": "RFID",
+  "contract_id": "NL-EMS-C00042317-V",
+  "visual_number": "0042-3170-0001",
+  "issuer": "Example Mobility",
+  "group_id": "NL-EMS-G0000042",
+  "valid": true,
+  "whitelist": "ALLOWED_OFFLINE",
+  "language": "nl",
+  "default_profile_type": "GREEN",
+  "energy_contract": {
+    "supplier_name": "Example Energy",
+    "contract_id": "EE-77120"
+  },
+  "last_updated": "2026-12-01T10:16:00Z"
+}

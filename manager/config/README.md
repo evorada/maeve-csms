@@ -217,6 +217,7 @@ Configuration is defined in TOML.
 | ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
 | ocpi.sessions | push_min_interval           | string | The least time between two pushes of a session that runs; the changes in between make one `PATCH`. Default `"60s"`; `"0s"`: every change |
 | ocpi.sessions | default_currency            | string | The currency of a session without a price (ISO 4217, 3 capital letters). Default `"EUR"` |
+| ocpi.authorization | token_pull_interval    | string | `multi_party` only: the time between two pulls of the tokens of a peer. Default `"24h"`; `"0s"`: the tokens are pulled after a registration and by a `:sync` only |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -508,8 +509,9 @@ In `multi_party` mode:
     location of the party that the connection sees (`202`, with how many), with `{"module": "tariffs"}` one of
     every tariff that it sees, with `{"module": "cdrs"}` a `POST` of
     every CDR of the party for the eMSPs of the connection that was never delivered (through a hub, of the
-    sessions that came through it); `409` when the connection is not `connected` or its peer does not take the
-    module, `400` for a module that cannot be synced yet;
+    sessions that came through it), and with `{"module": "tokens"}` pulls the tokens of the peer (see below);
+    `409` when the connection is not `connected` or its peer does not take the module, or when the pushes are off
+    (not for `tokens`), `400` for a module that cannot be synced yet;
   * `GET /api/v0/ocpi/connections/{connectionId}/pushes?status=pending|failed&limit=` lists the queued pushes
     with their tries and last error, and `POST /api/v0/ocpi/connections/{connectionId}/pushes/{pushId}:retry`
     queues a failed one again (`409` when it is not failed).
@@ -535,6 +537,19 @@ In `multi_party` mode:
   Without NATS nothing is projected and the GETs serve what was stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
   new is projected for a tenant whose data is being purged. The authorizations are deleted a week after they
   were made, once a day.
+* The tokens module (`/{party}/cpo/2.2.1/tokens/{country_code}/{party_id}/{token_uid}?type=`, `RECEIVER`) takes the
+  tokens of the drivers of the eMSPs: `PUT` stores one, `PATCH` changes fields of one (`404` with `2004` when it is
+  not there) and `GET` answers one. An eMSP reaches the tokens of its own parties only; through a hub, those of
+  the party of the `OCPI-from` headers. The tokens belong to the party that the connection is one of, and the
+  uid is compared without case. A token with an older `last_updated` than the stored one changes nothing. The
+  manager also pulls the list of the tokens of a peer with a `SENDER` endpoint for them: all of it after a
+  registration, and what changed since the start of the last pull that ended without an error every
+  `token_pull_interval` (the job `ocpi-token-pull`) and on a `:sync` with `{"module": "tokens"}`, which works
+  with `[ocpi.push] enabled = false` too and goes on in the background after a minute. A pull that fails keeps
+  what it stored, is in the `modules` of the connection and is tried again within 15 minutes. A link to the next
+  page is followed only on the scheme and host of the tokens module of the peer. The tokens of a connection are
+  deleted when it is closed. `GET /api/v0/ocpi/connections/{connectionId}/tokens?offset=&limit=` lists them, with
+  their number in `X-Total-Count`. The uid of a token is not in the request log of the OCPI server.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
@@ -728,7 +743,9 @@ work to do once a UTC day) and `presence-prune` (every hour), both not with Fire
 storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every hour,
 only with a `[pki] key_backend` that creates keys, see
 [the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
-only with `[files] enabled`, see [the file store](#the-file-store)), and
+only with `[files] enabled`, see [the file store](#the-file-store)),
+`ocpi-token-pull` (every 15 minutes, or every `token_pull_interval` when that is shorter,
+only with `[ocpi] mode = "multi_party"`, see [OCPI](#ocpi)), and
 `tenant-data-jobs` (every 30 seconds, only with `[files] enabled` or
 `[legal_archive] enabled` and not with Firestore storage, see
 [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) and

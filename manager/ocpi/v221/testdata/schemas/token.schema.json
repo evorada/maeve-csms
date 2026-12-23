@@ -1,0 +1,138 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OCPI 2.2.1 Token object (tokens module) with EnergyContract, ProfileType, TokenType and WhitelistType",
+  "$ref": "#/definitions/Token",
+  "definitions": {
+    "CiString2": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 2,
+      "maxLength": 2
+    },
+    "CiString3": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 3,
+      "maxLength": 3
+    },
+    "CiString36": {
+      "type": "string",
+      "pattern": "^[\\x20-\\x7E]*$",
+      "minLength": 1,
+      "maxLength": 36
+    },
+    "string2": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 2
+    },
+    "string64": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "DateTime": {
+      "type": "string",
+      "maxLength": 25,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$"
+    },
+    "TokenType": {
+      "enum": [
+        "AD_HOC_USER",
+        "APP_USER",
+        "OTHER",
+        "RFID"
+      ]
+    },
+    "WhitelistType": {
+      "enum": [
+        "ALWAYS",
+        "ALLOWED",
+        "ALLOWED_OFFLINE",
+        "NEVER"
+      ]
+    },
+    "ProfileType": {
+      "enum": [
+        "CHEAP",
+        "FAST",
+        "GREEN",
+        "REGULAR"
+      ]
+    },
+    "EnergyContract": {
+      "type": "object",
+      "required": [
+        "supplier_name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "supplier_name": {
+          "$ref": "#/definitions/string64"
+        },
+        "contract_id": {
+          "$ref": "#/definitions/string64"
+        }
+      }
+    },
+    "Token": {
+      "type": "object",
+      "required": [
+        "country_code",
+        "party_id",
+        "uid",
+        "type",
+        "contract_id",
+        "issuer",
+        "valid",
+        "whitelist",
+        "last_updated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "country_code": {
+          "$ref": "#/definitions/CiString2"
+        },
+        "party_id": {
+          "$ref": "#/definitions/CiString3"
+        },
+        "uid": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "type": {
+          "$ref": "#/definitions/TokenType"
+        },
+        "contract_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "visual_number": {
+          "$ref": "#/definitions/string64"
+        },
+        "issuer": {
+          "$ref": "#/definitions/string64"
+        },
+        "group_id": {
+          "$ref": "#/definitions/CiString36"
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "whitelist": {
+          "$ref": "#/definitions/WhitelistType"
+        },
+        "language": {
+          "$ref": "#/definitions/string2"
+        },
+        "default_profile_type": {
+          "$ref": "#/definitions/ProfileType"
+        },
+        "energy_contract": {
+          "$ref": "#/definitions/EnergyContract"
+        },
+        "last_updated": {
+          "$ref": "#/definitions/DateTime"
+        }
+      }
+    }
+  }
+}

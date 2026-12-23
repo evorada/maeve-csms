@@ -5,6 +5,7 @@ package server
 import (
 	"net/http"
 	"os"
+	"regexp"
 
 	oapimiddleware "github.com/deepmap/oapi-codegen/pkg/chi-middleware"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -26,9 +27,19 @@ import (
 // the server checks what it is sent.
 func NewOcpiCpoHandler(srv *cpo.Server) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer, securityHeaders(), middleware.RequestLogger(logFormatter{}))
+	r.Use(middleware.Recoverer, securityHeaders(), middleware.RequestLogger(ocpiLogFormatter{}))
 	r.Mount("/", srv.Handler())
 	return r
+}
+
+// ocpiLogFormatter is logFormatter without the uid of the token of a driver, which ends
+// the paths of the tokens module.
+type ocpiLogFormatter struct{}
+
+var tokenUidPath = regexp.MustCompile(`(/tokens/[^/]*/[^/]*/).+`)
+
+func (ocpiLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry {
+	return &logEntry{method: r.Method, path: tokenUidPath.ReplaceAllString(r.URL.Path, "$1..."), remoteAddr: r.RemoteAddr}
 }
 
 // NewOcpiHandler creates the handler of the OCPI listener. The options set up the OCPI

@@ -473,7 +473,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
   /ocpi/connections/{connectionId}:sync:
     post:
-      summary: Push all the objects of a module to the peer of an OCPI connection again
+      summary: Push all the objects of a module to the peer of an OCPI connection again, or pull those of the peer
       description: |
         Queues a push of every object of the module that the connection sees: for
         `locations` a `PUT` of each location of the party with `publish` on (all of them
@@ -483,8 +483,13 @@ paths:
         through it); for `tariffs` a `PUT` of each tariff of the party that the
         connection sees. The pushes are sent in the background;
         `GET /ocpi/connections/{connectionId}/pushes` shows those that wait or failed.
-        Only `locations`, `tariffs` and `cdrs` can be synced so far. Works for a
-        suspended tenant too.
+
+        For `tokens` it pulls the tokens of the peer that changed since the last pull;
+        `enqueued` is how many were stored. A pull that takes longer than a minute goes
+        on in the background and counts what was stored so far. It does not need the
+        pushes (`[ocpi.push] enabled`).
+
+        `hubclientinfo` cannot be synced yet. Works for a suspended tenant too.
       operationId: syncOcpiConnection
       x-permission: cpms.roaming.write
       parameters:
@@ -503,7 +508,7 @@ paths:
               $ref: '../schemas/schemas.yaml#/components/schemas/OcpiSyncRequest'
       responses:
         '202':
-          description: 'The pushes are queued'
+          description: 'The pushes are queued, or the tokens are pulled'
           content:
             application/json:
               schema:
@@ -533,7 +538,88 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '409':
-          description: 'The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, or the module is disabled), or the pushes are off (`[ocpi.push] enabled = false`)'
+          description: 'The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, for `tokens` no `SENDER` endpoint, or the module is disabled), or the pushes are off (`[ocpi.push] enabled = false`)'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '502':
+          description: 'The tokens of the peer were not pulled; `modules` of the connection has the reason'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        default:
+          description: 'Unexpected error'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/tokens:
+    get:
+      summary: List the tokens of the eMSPs of an OCPI connection
+      description: |
+        The tokens of the drivers that the peer of the connection sent or that were pulled
+        from it, ordered by eMSP and uid. A connection that is closed has none.
+      operationId: listOcpiConnectionTokens
+      x-permission: cpms.roaming.read
+      parameters:
+      - name: connectionId
+        in: path
+        description: The id of the connection
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: offset
+        in: query
+        description: How many tokens to skip
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        description: The most tokens in the answer
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      responses:
+        '200':
+          description: 'A page of the tokens'
+          headers:
+            X-Total-Count:
+              description: How many tokens the connection has
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/OcpiTokenList'
+        '400':
+          description: 'An offset or limit that is not valid'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '401':
+          description: 'Unauthorized'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '403':
+          description: 'The caller does not have the permission of the operation'
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '404':
+          description: 'The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)'
           content:
             application/json:
               schema:

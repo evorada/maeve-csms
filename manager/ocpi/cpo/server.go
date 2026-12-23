@@ -54,8 +54,11 @@ type Deps struct {
 	Cdrs     store.OcpiCdrStore
 	// Tariffs serves the tariffs module (SENDER); the module is not served without it.
 	Tariffs store.TariffStore
-	Clock   clock.PassiveClock
-	Config  Config
+	// Tokens serves the tokens module (RECEIVER) with Tx; the module is not served without it.
+	Tokens store.OcpiTokenStore
+	Tx     store.Transactor
+	Clock  clock.PassiveClock
+	Config Config
 }
 
 // Server is the inbound server.
@@ -99,6 +102,10 @@ func NewServer(deps Deps) *Server {
 	if deps.Tariffs != nil {
 		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleTariffs, Role: v221.InterfaceRoleSender})
 		s.functional = append(s.functional, func(r chi.Router) { r.Get("/"+string(v221.ModuleTariffs), s.listTariffs) })
+	}
+	if deps.Tokens != nil {
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleTokens, Role: v221.InterfaceRoleReceiver})
+		s.functional = append(s.functional, s.mountTokens)
 	}
 	return s
 }

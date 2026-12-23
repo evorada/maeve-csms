@@ -291,13 +291,13 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 		w.record(sctx, conn, item, nil, policy, false)
 	case outcome == peer.Unknown && item.Operation == store.OcpiPushPatch:
 		// the peer does not have the object yet: it gets all of it
-		w.retry(sctx, item, store.OcpiPushPut, now, failure(resp, err))
+		w.retry(sctx, item, store.OcpiPushPut, now, peer.Failure(resp, err))
 	case outcome == peer.Unknown || outcome == peer.ClientError:
-		w.fail(sctx, conn, item, failure(resp, err), policy)
+		w.fail(sctx, conn, item, peer.Failure(resp, err), policy)
 	case policy.MaxAge > 0 && now.Sub(item.CreatedAt) > policy.MaxAge:
-		w.fail(sctx, conn, item, "given up after "+policy.MaxAge.String()+": "+failure(resp, err), policy)
+		w.fail(sctx, conn, item, "given up after "+policy.MaxAge.String()+": "+peer.Failure(resp, err), policy)
 	default:
-		msg := failure(resp, err)
+		msg := peer.Failure(resp, err)
 		w.retry(sctx, item, item.Operation, now.Add(w.backoff(item.Attempts)), msg)
 		w.record(sctx, conn, item, &msg, policy, false)
 	}
@@ -417,18 +417,6 @@ func (w *Worker) record(ctx context.Context, conn *store.OcpiConnection, item *s
 		},
 	}); err != nil {
 		slog.Warn("ocpi push: emit ocpi.module.sync_failed", "connection_id", conn.Id, "module", item.Module, "err", err)
-	}
-}
-
-// failure says why a call failed, in words that hold no token.
-func failure(resp *peer.Response, err error) string {
-	switch {
-	case err != nil:
-		return err.Error()
-	case resp.Envelope != nil:
-		return fmt.Sprintf("the peer answered HTTP %d with the OCPI status %d: %s", resp.HTTPStatus, resp.Envelope.StatusCode, resp.Envelope.StatusMessage)
-	default:
-		return fmt.Sprintf("the peer answered HTTP %d (%s) without an OCPI answer", resp.HTTPStatus, http.StatusText(resp.HTTPStatus))
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 )
@@ -61,7 +62,15 @@ func (p *stubPeer) serve(w http.ResponseWriter, r *http.Request) {
 			{"identifier": "credentials", "role": "RECEIVER", "url": p.URL + "/credentials"},
 			{"identifier": "locations", "role": "RECEIVER", "url": p.URL + "/locations"},
 			{"identifier": "cdrs", "role": "RECEIVER", "url": p.URL + "/cdrs"},
+			{"identifier": "tokens", "role": "SENDER", "url": p.URL + "/tokens"},
 		}})
+	case r.URL.Path == "/tokens":
+		answer(http.StatusOK, 1000, []map[string]any{
+			{"country_code": "NL", "party_id": "EMS", "uid": "04A1", "type": "RFID", "contract_id": "NL-EMS-C1", "issuer": "Peer eMSP",
+				"valid": true, "whitelist": "ALLOWED", "last_updated": "2026-01-02T03:04:05Z"},
+			{"country_code": "NL", "party_id": "EMS", "uid": "04A2", "type": "RFID", "contract_id": "NL-EMS-C2", "issuer": "Peer eMSP",
+				"valid": false, "whitelist": "NEVER", "last_updated": "2026-01-02T03:04:05Z"},
+		})
 	case r.URL.Path == "/credentials" && r.Method == http.MethodDelete:
 		answer(http.StatusOK, 1000, nil)
 	case r.URL.Path == "/credentials":
@@ -91,6 +100,13 @@ func (p *stubPeer) handedOut() []string {
 // tenants A and B are OCPI parties.
 func (m *multiTenant) ocpiRouter(t *testing.T) *chi.Mux {
 	t.Helper()
+	return m.ocpiRouterWith(t, &push.LocationSyncer{Assets: m.engine, Index: m.engine, Pushes: m.engine},
+		&push.CdrSyncer{Cdrs: m.engine, Pushes: m.engine})
+}
+
+// ocpiRouterWith is ocpiRouter with the syncers of the modules that are pushed.
+func (m *multiTenant) ocpiRouterWith(t *testing.T, pushed ...push.Syncer) *chi.Mux {
+	t.Helper()
 	ctx := context.Background()
 	for _, orgId := range []string{orgA, orgB} {
 		tenant, err := m.engine.GetTenant(ctx, orgId)
@@ -109,8 +125,8 @@ func (m *multiTenant) ocpiRouter(t *testing.T) *chi.Mux {
 	t.Cleanup(svc.Wait)
 	srv, err := api.NewServer(m.engine, m.clock, ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId), domainEvents,
 		api.WithScoper(m.scoper), api.WithOcpiConnections(svc),
-		api.WithOcpiSyncers(&push.LocationSyncer{Assets: m.engine, Index: m.engine, Pushes: m.engine},
-			&push.CdrSyncer{Cdrs: m.engine, Pushes: m.engine}))
+		api.WithOcpiSyncers(append(pushed, &tokens.Puller{Client: client, Tokens: m.engine, Connections: m.engine, Parties: m.engine,
+			Tenants: m.engine, Clock: m.clock})...))
 	require.NoError(t, err)
 	return routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
 		p, _ := tenancy.FromContext(r.Context())
@@ -416,7 +432,7 @@ func TestOcpiConnectionPushes(t *testing.T) {
 		name, patch, body string
 		want              int
 	}{
-		{name: "a module that cannot be synced yet", body: `{"module":"tokens"}`, want: http.StatusBadRequest},
+		{name: "a module that cannot be synced yet", body: `{"module":"hubclientinfo"}`, want: http.StatusBadRequest},
 		{name: "an unknown module", body: `{"module":"chargingprofiles"}`, want: http.StatusBadRequest},
 		{name: "a connection with the module disabled", patch: `{"disabled_modules":["locations"]}`, body: `{"module":"locations"}`, want: http.StatusConflict},
 		{name: "the module enabled again", patch: `{"disabled_modules":[]}`, body: `{"module":"locations"}`, want: http.StatusAccepted},
@@ -442,4 +458,36 @@ func TestOcpiConnectionPushes(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rr.Code, "%s %s: the connection of another tenant", req.Method, req.URL)
 	}
 	assert.NotContains(t, rr.Body.String(), "peer-token")
+}
+
+// The tokens of a peer are pulled and listed also when the pushes are off.
+func TestOcpiConnectionTokens(t *testing.T) {
+	m := newMultiTenant(t)
+	r := m.ocpiRouterWith(t)
+	callerOfA := callerOf(orgA, tenancy.OrgScopeSelf)
+	rr := serve(r, as(callerOfA, http.MethodPost, "/ocpi/parties/"+partyOfA+"/connections:register", registerBody(newStubPeer(t).URL, "peer-token-a")))
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	connection := "/ocpi/connections/" + decode[api.OcpiConnection](t, rr).Id
+
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"locations"}`))
+	assert.Equal(t, http.StatusConflict, rr.Code, "the pushes are off: %s", rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"tokens"}`))
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.Equal(t, api.OcpiSyncResult{Module: "tokens", Enqueued: 2}, decode[api.OcpiSyncResult](t, rr))
+
+	rr = inSpec(t, r, as(callerOfA, http.MethodGet, connection+"/tokens?offset=1&limit=1", ""))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, "2", rr.Header().Get("X-Total-Count"))
+	assert.JSONEq(t, `{"items":[{"country_code":"NL","party_id":"EMS","uid":"04A2","type":"RFID","contract_id":"NL-EMS-C2",
+		"visual_number":null,"issuer":"Peer eMSP","group_id":null,"valid":false,"whitelist":"NEVER","last_updated":"2026-01-02T03:04:05Z"}]}`,
+		rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodGet, connection+"/tokens?limit=501", ""))
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	rr = serve(r, as(callerOf(orgB, tenancy.OrgScopeSelf), http.MethodGet, connection+"/tokens", ""))
+	assert.Equal(t, http.StatusNotFound, rr.Code, "the connection of another tenant")
+
+	rr = serve(r, as(callerOfA, http.MethodPatch, connection, `{"disabled_modules":["tokens"]}`))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	rr = serve(r, as(callerOfA, http.MethodPost, connection+":sync", `{"module":"tokens"}`))
+	assert.Equal(t, http.StatusConflict, rr.Code, "the module is disabled: %s", rr.Body.String())
 }

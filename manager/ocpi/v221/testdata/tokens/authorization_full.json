@@ -1,0 +1,25 @@
+{
+  "allowed": "ALLOWED",
+  "token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "04C1D2E3F4A580",
+    "type": "RFID",
+    "contract_id": "NL-EMS-C00042317-V",
+    "issuer": "Example Mobility",
+    "valid": true,
+    "whitelist": "NEVER",
+    "last_updated": "2026-12-01T10:16:00Z"
+  },
+  "location": {
+    "location_id": "LOC-1",
+    "evse_uids": [
+      "0193b2c4-0000-7000-8000-00000000e001"
+    ]
+  },
+  "authorization_reference": "AUTH-2026-000417",
+  "info": {
+    "language": "en",
+    "text": "Have a good trip"
+  }
+}

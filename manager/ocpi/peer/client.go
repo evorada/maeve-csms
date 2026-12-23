@@ -209,6 +209,11 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 
 	httpResp, err := c.http.Do(httpReq)
 	if err != nil {
+		// without the URL, which can name a token of a driver
+		var urlError *url.Error
+		if errors.As(err, &urlError) {
+			err = urlError.Err
+		}
 		return nil, &TransportError{Err: err}
 	}
 	defer func() { _ = httpResp.Body.Close() }()
@@ -293,4 +298,17 @@ func Classify(resp *Response, err error) Outcome {
 		return Success
 	}
 	return ClientError
+}
+
+// Failure says why a call failed (the answer of Do, or its error), in words that hold no
+// token of the connection.
+func Failure(resp *Response, err error) string {
+	switch {
+	case err != nil:
+		return err.Error()
+	case resp.Envelope != nil:
+		return fmt.Sprintf("the peer answered HTTP %d with the OCPI status %d: %s", resp.HTTPStatus, resp.Envelope.StatusCode, resp.Envelope.StatusMessage)
+	default:
+		return fmt.Sprintf("the peer answered HTTP %d (%s) without an OCPI answer", resp.HTTPStatus, http.StatusText(resp.HTTPStatus))
+	}
 }

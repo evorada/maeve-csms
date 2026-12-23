@@ -231,6 +231,8 @@ paths:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:rotate-token'
   /ocpi/connections/{connectionId}:sync:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:sync'
+  /ocpi/connections/{connectionId}/tokens:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1tokens'
   /ocpi/connections/{connectionId}/pushes:
     $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes'
   /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
@@ -698,6 +700,10 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushStatus'
     OcpiPushItem:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushItem'
+    OcpiToken:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiToken'
+    OcpiTokenList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiTokenList'
     OcpiPushList:
       $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushList'
     OcpiConnectionCreate:

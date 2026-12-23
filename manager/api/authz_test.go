@@ -308,6 +308,7 @@ var wantPermissions = map[string]string{
 	"POST /ocpi/connections/{connectionId}:rotate-token":          tenancy.PermRoamingWrite,
 	"POST /ocpi/connections/{connectionId}:sync":                  tenancy.PermRoamingWrite,
 	"GET /ocpi/connections/{connectionId}/pushes":                 tenancy.PermRoamingRead,
+	"GET /ocpi/connections/{connectionId}/tokens":                 tenancy.PermRoamingRead,
 	"POST /ocpi/connections/{connectionId}/pushes/{pushId}:retry": tenancy.PermRoamingWrite,
 	"GET /token":                                                  tenancy.PermTokenRead,
 	"POST /token":                                                 tenancy.PermTokenWrite,

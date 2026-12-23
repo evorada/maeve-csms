@@ -6269,7 +6269,7 @@ components:
       properties:
         module:
           type: string
-          description: The module to sync; only `locations` can be synced so far
+          description: The module to sync; `hubclientinfo` cannot be synced yet
           enum:
           - locations
           - tariffs
@@ -6292,7 +6292,80 @@ components:
           type: string
         enqueued:
           type: integer
-          description: How many pushes were queued
+          description: How many pushes were queued; for `tokens`, how many tokens were stored
+    OcpiToken:
+      type: object
+      description: The token of a driver that an eMSP sent
+      required:
+      - country_code
+      - party_id
+      - uid
+      - type
+      - contract_id
+      - visual_number
+      - issuer
+      - group_id
+      - valid
+      - whitelist
+      - last_updated
+      properties:
+        country_code:
+          type: string
+          description: The country of the eMSP
+        party_id:
+          type: string
+          description: The party id of the eMSP
+        uid:
+          type: string
+        type:
+          type: string
+          enum:
+          - AD_HOC_USER
+          - APP_USER
+          - OTHER
+          - RFID
+          x-enum-varnames:
+          - OcpiTokenTypeAdHocUser
+          - OcpiTokenTypeAppUser
+          - OcpiTokenTypeOther
+          - OcpiTokenTypeRfid
+        contract_id:
+          type: string
+        visual_number:
+          type: string
+          nullable: true
+        issuer:
+          type: string
+        group_id:
+          type: string
+          nullable: true
+        valid:
+          type: boolean
+        whitelist:
+          type: string
+          description: When the token is accepted without asking the eMSP
+          enum:
+          - ALWAYS
+          - ALLOWED
+          - ALLOWED_OFFLINE
+          - NEVER
+          x-enum-varnames:
+          - OcpiTokenWhitelistAlways
+          - OcpiTokenWhitelistAllowed
+          - OcpiTokenWhitelistAllowedOffline
+          - OcpiTokenWhitelistNever
+        last_updated:
+          type: string
+          format: date-time
+    OcpiTokenList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiToken'
     OcpiPushStatus:
       type: string
       description: |

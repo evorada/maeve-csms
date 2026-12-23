@@ -53,3 +53,30 @@ const (
 func (t *Token) CdrToken() CdrToken {
 	return CdrToken{CountryCode: t.CountryCode, PartyId: t.PartyId, Uid: t.Uid, Type: t.Type, ContractId: t.ContractId}
 }
+
+// LocationReferences names the location, and possibly its EVSEs, that a token is to be
+// authorized for.
+type LocationReferences struct {
+	LocationId string   `json:"location_id"`
+	EvseUids   []string `json:"evse_uids,omitempty"`
+}
+
+// AuthorizationInfo is the answer of an eMSP to a real-time authorization.
+type AuthorizationInfo struct {
+	Allowed                AllowedType         `json:"allowed"`
+	Token                  Token               `json:"token"`
+	Location               *LocationReferences `json:"location,omitempty"`
+	AuthorizationReference *string             `json:"authorization_reference,omitempty"`
+	Info                   *DisplayText        `json:"info,omitempty"`
+}
+
+// AllowedType says whether an eMSP lets a token charge.
+type AllowedType string
+
+const (
+	AllowedTypeAllowed    AllowedType = "ALLOWED"
+	AllowedTypeBlocked    AllowedType = "BLOCKED"
+	AllowedTypeExpired    AllowedType = "EXPIRED"
+	AllowedTypeNoCredit   AllowedType = "NO_CREDIT"
+	AllowedTypeNotAllowed AllowedType = "NOT_ALLOWED"
+)

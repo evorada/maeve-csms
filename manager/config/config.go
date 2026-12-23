@@ -32,6 +32,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
 	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
+	ocpitokens "github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
@@ -119,14 +120,20 @@ type Config struct {
 	// OcpiLocations renders the locations of the OCPI locations module. Set in multi_party
 	// mode only.
 	OcpiLocations *render.LocationRenderer
-	// OcpiPushWorker sends the pushes of the OCPI push queue to the peers, OcpiPushEnqueuer
-	// enqueues them from the domain events that OcpiPushConsumer (the durable name of the
-	// NATS consumer) reads, and OcpiSyncers enqueue the objects of a module for the sync
-	// operation of the API. Set in multi_party mode with [ocpi.push] enabled only.
+	// OcpiPushWorker sends the pushes of the OCPI push queue to the peers and
+	// OcpiPushEnqueuer enqueues them from the domain events that OcpiPushConsumer (the
+	// durable name of the NATS consumer) reads. Set in multi_party mode with [ocpi.push]
+	// enabled only.
 	OcpiPushWorker   *push.Worker
 	OcpiPushEnqueuer *push.Enqueuer
 	OcpiPushConsumer string
-	OcpiSyncers      []push.Syncer
+	// OcpiSyncers are what the sync operation of the API runs, one per module: they
+	// enqueue the objects of a module that is pushed (with [ocpi.push] enabled only), or
+	// pull the tokens. Set in multi_party mode only.
+	OcpiSyncers []push.Syncer
+	// OcpiTokenPuller pulls the tokens of the eMSPs: after a registration, by a sync and,
+	// when its interval is not 0, in a job. Set in multi_party mode only.
+	OcpiTokenPuller *ocpitokens.Puller
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -823,6 +830,11 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 				if multiParty.push != nil {
 					getOcpiPush(c, multiParty.push, multiParty.sessions)
 				}
+				c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
+					Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
+				c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
+				c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected, connections.ConnectedHook{
+					Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
 			}
 		}
 		if err != nil {
@@ -879,8 +891,8 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 }
 
 // getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes with
-// the projector of the sessions and the CDRs, and the syncers of the sync operation of
-// the API.
+// the projector of the sessions and the CDRs, and the syncers of the modules that are
+// pushed.
 func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Config) {
 	renderers := map[v221.ModuleID]push.Renderer{
 		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Pushes: c.Storage, Retry: p.retry},

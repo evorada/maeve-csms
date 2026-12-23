@@ -139,10 +139,13 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Same(t, settings.OcpiLocations, locations.Locations)
 		assert.NotNil(t, settings.OcpiPushEnqueuer)
 		assert.Equal(t, push.DefaultConsumer, settings.OcpiPushConsumer)
-		require.Len(t, settings.OcpiSyncers, 3)
+		require.Len(t, settings.OcpiSyncers, 4)
 		assert.Equal(t, v221.ModuleLocations, settings.OcpiSyncers[0].Module())
 		assert.Equal(t, v221.ModuleCdrs, settings.OcpiSyncers[1].Module())
 		assert.Equal(t, v221.ModuleTariffs, settings.OcpiSyncers[2].Module())
+		assert.Same(t, settings.OcpiTokenPuller, settings.OcpiSyncers[3])
+		assert.Equal(t, 24*time.Hour, settings.OcpiTokenPuller.Interval)
+		require.Len(t, settings.OcpiConnections.OnConnected, 1, "a registration pulls the tokens")
 		tariffPushes, ok := settings.OcpiPushWorker.Renderers[v221.ModuleTariffs].(*push.TariffsRenderer)
 		require.True(t, ok)
 		assert.Equal(t, push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 10}, tariffPushes.Retry)
@@ -170,7 +173,8 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.NotNil(t, settings.OcpiConnections)
 		assert.Nil(t, settings.OcpiPushWorker)
 		assert.Nil(t, settings.OcpiPushEnqueuer)
-		assert.Empty(t, settings.OcpiSyncers, "the sync operation answers 409")
+		require.Len(t, settings.OcpiSyncers, 1, "the tokens are pulled, the sync of the other modules answers 409")
+		assert.Equal(t, v221.ModuleTokens, settings.OcpiSyncers[0].Module())
 	})
 
 	t.Run("multi_party with every setting", func(t *testing.T) {
@@ -216,6 +220,9 @@ consumer_durable = "ocpi-push-2"
 [ocpi.sessions]
 push_min_interval = "0s"
 default_currency = "CHF"
+
+[ocpi.authorization]
+token_pull_interval = "0s"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, cpo.Config{
@@ -242,6 +249,7 @@ default_currency = "CHF"
 		assert.Equal(t, "ocpi-push-2", settings.OcpiPushConsumer)
 		assert.Equal(t, ocpisessions.Config{DefaultCurrency: "CHF"}, settings.OcpiPushEnqueuer.Sessions.(*ocpisessions.Projector).Config,
 			"push_min_interval 0s pushes every change")
+		assert.Zero(t, settings.OcpiTokenPuller.Interval, "no periodic pull")
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -319,6 +327,10 @@ default_currency = "CHF"
 			"a push interval of the sessions that is negative": {
 				from: "[ocpi.tokens]", to: "[ocpi.sessions]\npush_min_interval = \"-1s\"\n\n[ocpi.tokens]",
 				want: "ocpi.sessions.push_min_interval",
+			},
+			"a pull interval of the tokens that is negative": {
+				from: "[ocpi.tokens]", to: "[ocpi.authorization]\ntoken_pull_interval = \"-1s\"\n\n[ocpi.tokens]",
+				want: "ocpi.authorization.token_pull_interval",
 			},
 			"a push consumer name with a dot": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nconsumer_durable = \"ocpi.push\"\n\n[ocpi.tokens]",

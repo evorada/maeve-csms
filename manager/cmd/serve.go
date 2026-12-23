@@ -102,6 +102,9 @@ the gateway and send appropriate responses.`,
 		// what creates the CA of a tenant in the background as soon as the tenant needs
 		// one; nil, which asks for nothing, when the manager does not create them
 		tenantCAs := tenantCAProvisioner(settings)
+		if settings.OcpiTokenPuller != nil {
+			settings.OcpiTokenPuller.Background = ctx
+		}
 		apiDeps := server.ApiDeps{
 			Engine:       settings.Storage,
 			Ocpi:         settings.OcpiApi,
@@ -250,6 +253,8 @@ the gateway and send appropriate responses.`,
 				Sessions:      settings.Storage,
 				Cdrs:          settings.Storage,
 				Tariffs:       settings.Storage,
+				Tokens:        settings.Storage,
+				Tx:            settings.Storage,
 				Clock:         clock.RealClock{},
 				Config:        settings.OcpiCpo,
 			})))
@@ -389,8 +394,8 @@ func waitForStop(signals context.Context, errCh <-chan error) error {
 // relay and the purge of the outbox, the sweep and purge of the command queue, the sweep
 // of the CDRs, the time limits and purge of the session rules, the maintenance of the
 // message log, the prune of the status history, the rollover and prune of the presence
-// ledger, the renewal of the tenant CAs and the retention of the files are left out when
-// the storage or the configuration has no use for them.
+// ledger, the renewal of the tenant CAs, the retention of the files and the pull of the
+// OCPI tokens are left out when the storage or the configuration has no use for them.
 func backgroundJobs(settings *config.Config) []jobs.Job {
 	jobList := sync.Jobs(settings.Storage, clock.RealClock{}, settings.Tracer, settings.MsgEmitter,
 		settings.SyncInterval, settings.SyncRetryAfter)
@@ -454,6 +459,10 @@ func backgroundJobs(settings *config.Config) []jobs.Job {
 	// does nothing
 	if settings.TenantData != nil {
 		jobList = append(jobList, settings.TenantData.Job())
+	}
+	// the tokens of the eMSPs whose connection was not pulled for the interval, or never
+	if settings.OcpiTokenPuller != nil && settings.OcpiTokenPuller.Interval > 0 {
+		jobList = append(jobList, settings.OcpiTokenPuller.Job())
 	}
 	return jobList
 }

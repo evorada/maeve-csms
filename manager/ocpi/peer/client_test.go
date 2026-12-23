@@ -227,6 +227,7 @@ func TestATimeoutIsATransportError(t *testing.T) {
 	resp, err := client.Do(context.Background(), peer.Request{Token: "token", Module: v221.ModuleVersions, Method: http.MethodGet, URL: server.URL + "/ocpi/versions"})
 	var transportError *peer.TransportError
 	require.ErrorAs(t, err, &transportError)
+	assert.NotContains(t, err.Error(), "/ocpi/versions", "a URL can name the token of a driver")
 	assert.Nil(t, resp)
 	assert.Equal(t, peer.Retryable, peer.Classify(resp, err))
 }
