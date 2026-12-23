@@ -544,7 +544,8 @@ func TestRunOnceWritesTheExport(t *testing.T) {
 		assert.Equal(t, orgA, text(t, tenant[0]["org_id"]))
 
 		all := b.text()
-		for _, other := range []string{orgB, stationB, uidB, "bbbb", "DDCCBBAA"} {
+		// each with a character that a hash of the manifest cannot have
+		for _, other := range []string{orgB, stationB, uidB, `"bbbb"`, "tenant-bbbb", "tx-bbbb", "DDCCBBAA"} {
 			assert.NotContains(t, all, other)
 		}
 	})
