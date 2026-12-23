@@ -100,6 +100,9 @@ type cachedConnection struct {
 // the deletion of the old failed pushes going.
 func (w *Worker) Run(ctx context.Context) error {
 	go w.housekeeping(ctx)
+	var answers sync.WaitGroup
+	answers.Go(func() { w.sendAnswers(ctx) })
+	defer answers.Wait()
 	for {
 		n, err := w.ProcessOnce(ctx)
 		if ctx.Err() != nil {
@@ -114,6 +117,37 @@ func (w *Worker) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-w.Clock.After(w.Config.PollInterval):
+		}
+	}
+}
+
+// sendAnswers claims the pushes that a driver waits for (RetryPolicy.Answer) every
+// PollInterval and sends them at once: Run may have a long queue, or wait for a slow peer.
+// shortcut: BatchSize of them in a PollInterval, claim again at once when that is not enough.
+func (w *Worker) sendAnswers(ctx context.Context) {
+	var modules []string
+	for module, renderer := range w.Renderers {
+		if renderer.Policy().Answer {
+			modules = append(modules, string(module))
+		}
+	}
+	if len(modules) == 0 {
+		return
+	}
+	var sends sync.WaitGroup
+	defer sends.Wait()
+	for {
+		items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, max(1, w.Config.BatchSize), modules...)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("ocpi push: claim the due answers", "err", err)
+		}
+		for _, item := range items {
+			sends.Go(func() { w.process(ctx, item) })
+		}
+		select {
+		case <-ctx.Done():
+			return
 		case <-w.Clock.After(w.Config.PollInterval):
 		}
 	}
@@ -180,7 +214,8 @@ func (w *Worker) countDue(ctx context.Context) {
 
 // ProcessOnce claims the due pushes and sends them, and returns how many it claimed.
 // Pushes of one object go one after the other in their order; the others go in parallel,
-// at most Workers at once and PerConnectionInFlight to one connection.
+// at most Workers at once and PerConnectionInFlight to one connection, those that a driver
+// waits for on top of that.
 func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 	items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, max(1, w.Config.BatchSize))
 	if err != nil {
@@ -205,6 +240,10 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 			slots = make(chan struct{}, max(1, w.Config.PerConnectionInFlight))
 			perConnection[k.connection] = slots
 		}
+		workers := workers
+		if w.policy(k.module).Answer {
+			slots, workers = make(chan struct{}, 1), make(chan struct{}, 1)
+		}
 		wg.Add(1)
 		go func(group []*store.OcpiPushItem) {
 			defer wg.Done()
@@ -223,6 +262,14 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 	return len(items), nil
 }
 
+// policy is the policy of the module; the zero one when nothing renders it.
+func (w *Worker) policy(module string) RetryPolicy {
+	if renderer := w.Renderers[v221.ModuleID(module)]; renderer != nil {
+		return renderer.Policy()
+	}
+	return RetryPolicy{}
+}
+
 // process sends one push and records how it went.
 func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 	// what the store is told stays told when ctx ends during the call
@@ -234,9 +281,15 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 		w.retry(sctx, item, item.Operation, now.Add(w.backoff(item.Attempts)), "read the connection: "+err.Error())
 		return
 	}
+	policy := w.policy(item.Module)
+	tooOld := func(now time.Time) bool { return policy.MaxAge > 0 && now.Sub(item.CreatedAt) > policy.MaxAge }
 	switch {
 	case conn == nil || conn.Status == store.OcpiConnectionStatusClosed:
 		w.drop(sctx, item, "connection closed")
+		return
+	case policy.Answer && tooOld(now):
+		// also one that nobody sent: the driver does not wait any more
+		w.fail(sctx, conn, item, "given up after "+policy.MaxAge.String(), policy)
 		return
 	case conn.Status != store.OcpiConnectionStatusConnected:
 		// suspended, pending, registering or failed: held until it is connected again
@@ -248,7 +301,7 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 	}
 	renderer := w.Renderers[module]
 	if renderer == nil {
-		w.fail(sctx, conn, item, "no renderer of the module", RetryPolicy{})
+		w.fail(sctx, conn, item, "no renderer of the module", policy)
 		return
 	}
 	tenant, party, err := w.owner(sctx, conn)
@@ -288,7 +341,6 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 		w.retry(sctx, item, item.Operation, now, "stopped before the answer")
 		return
 	}
-	policy := renderer.Policy()
 	switch outcome := peer.Classify(resp, err); {
 	case outcome == peer.Success, outcome == peer.Unknown && req.Method == http.MethodDelete:
 		// a peer that does not know the object has nothing to delete
@@ -301,9 +353,10 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 	case outcome == peer.Unknown && item.Operation == store.OcpiPushPatch:
 		// the peer does not have the object yet: it gets all of it
 		w.retry(sctx, item, store.OcpiPushPut, now, peer.Failure(resp, err))
-	case outcome == peer.Unknown || outcome == peer.ClientError:
+	case outcome == peer.Unknown || outcome == peer.ClientError ||
+		policy.Answer && resp != nil && resp.HTTPStatus < http.StatusInternalServerError:
 		w.fail(sctx, conn, item, peer.Failure(resp, err), policy)
-	case policy.MaxAge > 0 && now.Sub(item.CreatedAt) > policy.MaxAge:
+	case tooOld(now):
 		w.fail(sctx, conn, item, "given up after "+policy.MaxAge.String()+": "+peer.Failure(resp, err), policy)
 	default:
 		msg := peer.Failure(resp, err)

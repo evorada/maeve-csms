@@ -16,12 +16,13 @@ WITH due AS (
     SELECT q.id FROM ocpi_push_queue q
     WHERE ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
         OR (q.status = 'in_flight' AND q.claimed_until < $2::timestamptz))
+      AND (COALESCE(cardinality($3::text[]), 0) = 0 OR q.module = ANY($3::text[]))
       AND NOT EXISTS (
           SELECT 1 FROM ocpi_push_queue f
           WHERE f.connection_id = q.connection_id AND f.module = q.module AND f.object_key = q.object_key
             AND f.id <> q.id AND f.status = 'in_flight' AND f.claimed_until >= $2::timestamptz)
     ORDER BY q.next_attempt_at, q.id
-    LIMIT $3
+    LIMIT $4
     FOR UPDATE SKIP LOCKED)
 UPDATE ocpi_push_queue q
 SET status = 'in_flight', claimed_until = $1::timestamptz, updated_at = NOW()
@@ -32,11 +33,17 @@ RETURNING q.id, q.connection_id, q.module, q.object_key, q.operation, q.payload,
 type ClaimOcpiPushesParams struct {
 	ClaimedUntil pgtype.Timestamptz `db:"claimed_until" json:"claimed_until"`
 	Now          pgtype.Timestamptz `db:"now" json:"now"`
+	Modules      []string           `db:"modules" json:"modules"`
 	MaxItems     int32              `db:"max_items" json:"max_items"`
 }
 
 func (q *Queries) ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error) {
-	rows, err := q.db.Query(ctx, ClaimOcpiPushes, arg.ClaimedUntil, arg.Now, arg.MaxItems)
+	rows, err := q.db.Query(ctx, ClaimOcpiPushes,
+		arg.ClaimedUntil,
+		arg.Now,
+		arg.Modules,
+		arg.MaxItems,
+	)
 	if err != nil {
 		return nil, err
 	}

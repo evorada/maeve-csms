@@ -101,6 +101,7 @@ func newFixture(t *testing.T) *fixture {
 			v221.ModuleSessions: &push.SessionsRenderer{Sessions: s, Clock: clk, Retry: push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3}},
 			v221.ModuleCdrs:     &push.CdrsRenderer{Cdrs: s, Clock: clk, Retry: push.RetryPolicy{SyncFailedAfter: 3}},
 			v221.ModuleTariffs:  &push.TariffsRenderer{Tariffs: s, Retry: push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3}},
+			v221.ModuleCommands: &push.CommandsRenderer{Commands: s, Tx: s, Client: client, Clock: clk, Retry: push.RetryPolicy{MaxAge: 15 * time.Minute, SyncFailedAfter: 3, Answer: true}},
 		},
 		Events: f.events, Clock: clk,
 		Config: push.Config{Workers: 4, BatchSize: 50, PerConnectionInFlight: 4, PollInterval: time.Second, Lease: 2 * time.Minute,

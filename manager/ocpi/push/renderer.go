@@ -35,6 +35,10 @@ var ErrSkip = errors.New("nothing to push")
 type RetryPolicy struct {
 	MaxAge          time.Duration // a push that is older is failed at its next failure; 0: never
 	SyncFailedAfter int           // ocpi.module.sync_failed when the consecutive failures reach this; 0: never
+	// Answer is a module whose pushes a driver waits for: they do not wait for other pushes,
+	// any answer of the peer but HTTP 5xx ends them, and MaxAge counts also while the
+	// connection is held.
+	Answer bool
 }
 
 // Renderer renders the pushes of one module.

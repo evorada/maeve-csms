@@ -525,7 +525,8 @@ type OcpiPushStore interface {
 	// returns them ordered by (next_attempt_at, id). Due = pending with next_attempt_at <= now,
 	// or in_flight with claimed_until < now (crashed worker). A pending item is not due while
 	// another unexpired in_flight item has the same key. Concurrent callers never get the same item.
-	ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*OcpiPushItem, error)
+	// With modules only the items of those are claimed.
+	ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit int, modules ...string) ([]*OcpiPushItem, error)
 	CompleteOcpiPush(ctx context.Context, id int64) error // deletes the row; ErrNotFound when there is none
 	// RetryOcpiPush sets status=pending, attempts+1, operation, next_attempt_at, last_error (also used to
 	// re-queue a failed item). When another pending item with the same key exists (enqueued while this one

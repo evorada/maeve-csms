@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ var testNow = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 
 // queue records the commands that it is given.
 type queue struct {
+	mu        sync.Mutex // of cancelled: two replicas sweep
 	enqueued  []*store.Command
 	cancelled []string
 	err       error
@@ -57,6 +59,8 @@ func (q *queue) Enqueue(_ context.Context, cmd *store.Command) (*store.Command, 
 }
 
 func (q *queue) Cancel(_ context.Context, id string) (*store.Command, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	q.cancelled = append(q.cancelled, id)
 	return nil, nil
 }

@@ -222,6 +222,7 @@ Configuration is defined in TOML.
 | ocpi.authorization | hub_fallback           | bool   | Ask the hub of the party about a token that no eMSP sent. Default `true` |
 | ocpi.authorization | token_pull_interval    | string | `multi_party` only: the time between two pulls of the tokens of a peer. Default `"24h"`; `"0s"`: the tokens are pulled after a registration and by a `:sync` only |
 | ocpi.commands | result_timeout              | string | `multi_party` only: how long after a command of an eMSP its result is known (the `timeout` of the answer). Default `"60s"`; at least `"1s"`, at most `commands.max_ttl` |
+| ocpi.commands | callback_max_age            | string | `multi_party` only: how long the result of a command is sent to the eMSP again while its platform does not answer. Default `"15m"`; positive |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -605,6 +606,21 @@ In `multi_party` mode:
     `emsp_max_reservation_s` of the tenant config (24 hours by default), and `NOT_SUPPORTED` when that is `0`.
   * An OCPP 1.6 `idTag` has at most 20 characters: a longer uid is sent as an alias (`O` and 19 characters). The
     sessions and the CDRs have the uid of the token.
+  * The result is a `POST` of a `CommandResult` to the `response_url`: `ACCEPTED`, `REJECTED`, `EVSE_OCCUPIED`,
+    `EVSE_INOPERATIVE`, `UNKNOWN_RESERVATION`, `NOT_SUPPORTED`, or `FAILED` for any other answer of the charge
+    station, whose text is not passed on. `TIMEOUT` is a station that did not answer within
+    `commands.response_timeout`, and any command without an answer after `result_timeout` (the job `commands-sweep`).
+    An eMSP gets one result: an answer that comes later changes nothing for it. This needs neither NATS nor the
+    domain events.
+  * A start or a reservation that the station refuses, and a reservation that is cancelled, do not authorize the
+    token any more. After a `TIMEOUT` they still do: the station may start all the same.
+  * A driver waits for the result, so it does not wait for the other pushes: it leaves within `poll_interval` of the
+    answer of the station. It is sent again after no answer and HTTP 5xx, until `callback_max_age`; any other answer
+    of the peer is final. The result for a connection that is suspended waits as long, for one that is closed it is
+    dropped. It goes only to a `response_url` that is still one of the connection.
+  * With `[ocpi.push] enabled = false` a replica leaves the results to the others. When no replica sends, the eMSPs
+    get none and take their commands for timed out; the results stay in the push queue, and the first replica that
+    sends drops those older than `callback_max_age`.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only

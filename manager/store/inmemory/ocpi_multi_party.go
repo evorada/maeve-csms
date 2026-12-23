@@ -548,7 +548,7 @@ func (s *Store) EnqueueOcpiPush(_ context.Context, item *store.OcpiPushItem) err
 	return nil
 }
 
-func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Duration, limit int) ([]*store.OcpiPushItem, error) {
+func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Duration, limit int, modules ...string) ([]*store.OcpiPushItem, error) {
 	if limit < 1 || lease <= 0 {
 		return nil, fmt.Errorf("claim ocpi pushes: the limit (%d) and the lease (%s) must be positive", limit, lease)
 	}
@@ -564,6 +564,9 @@ func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Dur
 	for _, item := range s.ocpiPushes {
 		expired := item.Status == store.OcpiPushInFlight && item.ClaimedUntil != nil && item.ClaimedUntil.Before(now)
 		if (item.Status != store.OcpiPushPending || item.NextAttemptAt.After(now)) && !expired {
+			continue
+		}
+		if len(modules) > 0 && !slices.Contains(modules, item.Module) {
 			continue
 		}
 		keyLeased := false

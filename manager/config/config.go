@@ -858,11 +858,13 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage,
 				Tariffs: &tariffs.Selector{Tariffs: c.Storage, Tenants: render.TenantConfigs{Tenants: c.Storage}}, Clock: clock.RealClock{}}
 			if multiParty.push != nil {
-				getOcpiPush(c, multiParty.push, multiParty.sessions)
+				getOcpiPush(c, multiParty)
 			}
 			multiParty.commands.ResponseTimeout = commandSettings.ResponseTimeout
 			c.OcpiCommands = &ocpicommands.Service{Store: c.Storage, Queue: c.Commands, Client: c.OcpiPeer, Clock: clock.RealClock{},
 				Config: multiParty.commands}
+			c.CommandDispatcher.AfterCompletion = append(c.CommandDispatcher.AfterCompletion, c.OcpiCommands)
+			c.CommandDispatcher.AfterSweep = append(c.CommandDispatcher.AfterSweep, c.OcpiCommands)
 			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
 				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
 			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller)
@@ -925,13 +927,16 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 // getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes with
 // the projector of the sessions and the CDRs, and the syncers of the modules that are
 // pushed.
-func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Config) {
+func getOcpiPush(c *Config, settings *ocpiSettings) {
+	p := settings.push
 	renderers := map[v221.ModuleID]push.Renderer{
 		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Pushes: c.Storage, Retry: p.retry},
 		v221.ModuleSessions:  &push.SessionsRenderer{Sessions: c.Storage, Clock: clock.RealClock{}, Retry: p.retry},
 		// a CDR is never given up on while the peer can be reached
 		v221.ModuleCdrs:    &push.CdrsRenderer{Cdrs: c.Storage, Clock: clock.RealClock{}, Retry: push.RetryPolicy{SyncFailedAfter: p.retry.SyncFailedAfter}},
 		v221.ModuleTariffs: &push.TariffsRenderer{Tariffs: c.Storage, Retry: p.retry},
+		v221.ModuleCommands: &push.CommandsRenderer{Commands: c.Storage, Tx: c.Storage, Client: c.OcpiPeer, Clock: clock.RealClock{},
+			Retry: push.RetryPolicy{MaxAge: settings.callbackMaxAge, SyncFailedAfter: p.retry.SyncFailedAfter, Answer: true}},
 	}
 	c.OcpiPushWorker = &push.Worker{
 		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
@@ -942,7 +947,7 @@ func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Co
 		Tx: c.Storage, Tenants: c.Storage, Transactions: c.Storage, Assets: c.Storage, Parties: c.Storage, Cdrs: c.Storage,
 		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage, Tariffs: c.Storage,
 		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage, Tokens: c.OcpiTokenAuthorizer},
-		Clock:      clock.RealClock{}, Config: sessionSettings,
+		Clock:      clock.RealClock{}, Config: settings.sessions,
 	}
 	if c.Sessions != nil {
 		projector.Rater = c.Sessions

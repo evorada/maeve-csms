@@ -776,6 +776,22 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		assert.Error(t, err)
 	})
 
+	t.Run("only the pushes of a module are claimed when it is named", func(t *testing.T) {
+		s, conn := newQueue(t)
+		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, "", ocpiAt.Add(-time.Hour)))
+		result := push(conn, "command-1", store.OcpiPushPost, "", ocpiAt)
+		result.Module = "commands"
+		enqueueOcpiPush(t, s, result)
+
+		claimed, err := s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 1, "commands", "tokens")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"commands/command-1 POST in_flight"}, ocpiPushKeys(claimed))
+		claimed, err = s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 10, "commands", "tokens")
+		require.NoError(t, err)
+		assert.Empty(t, claimed)
+		assert.Equal(t, []string{"locations/LOC1 PUT in_flight"}, ocpiPushKeys(claimOcpiPushes(t, s, ocpiAt, 10)))
+	})
+
 	t.Run("a push of an object in flight waits for it, and an expired lease is claimed again", func(t *testing.T) {
 		s, conn := newQueue(t)
 		enqueueOcpiPush(t, s, push(conn, "LOC1", store.OcpiPushPut, `{"v":1}`, ocpiAt))

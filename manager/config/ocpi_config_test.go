@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
@@ -137,6 +138,11 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Equal(t, ocpicommands.Config{ResultTimeout: time.Minute, AuthorizationTTL: 10 * time.Minute, ResponseTimeout: 30 * time.Second},
 			settings.OcpiCommands.Config)
 		assert.Same(t, settings.Commands, settings.OcpiCommands.Queue)
+		assert.Contains(t, settings.CommandDispatcher.AfterCompletion, commands.CompletionHook(settings.OcpiCommands))
+		assert.Contains(t, settings.CommandDispatcher.AfterSweep, commands.Sweeper(settings.OcpiCommands))
+		results, ok := settings.OcpiPushWorker.Renderers[v221.ModuleCommands].(*push.CommandsRenderer)
+		require.True(t, ok)
+		assert.Equal(t, push.RetryPolicy{MaxAge: 15 * time.Minute, SyncFailedAfter: 10, Answer: true}, results.Retry)
 
 		require.NotNil(t, settings.OcpiPushWorker, "pushes are on by default")
 		assert.Equal(t, push.Config{
@@ -202,6 +208,7 @@ func TestConfigureOcpi(t *testing.T) {
 		require.Len(t, settings.OcpiSyncers, 1, "the tokens are pulled, the sync of the other modules answers 409")
 		assert.Equal(t, v221.ModuleTokens, settings.OcpiSyncers[0].Module())
 		assert.NotNil(t, settings.OcpiTokenAuthorizer, "the tokens are authorized without pushes too")
+		assert.Contains(t, settings.CommandDispatcher.AfterCompletion, commands.CompletionHook(settings.OcpiCommands), "another replica sends the results")
 	})
 
 	t.Run("multi_party with every setting", func(t *testing.T) {
@@ -256,6 +263,7 @@ token_pull_interval = "0s"
 
 [ocpi.commands]
 result_timeout = "90s"
+callback_max_age = "5m"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, cpo.Config{
@@ -288,6 +296,7 @@ result_timeout = "90s"
 		assert.False(t, settings.OcpiTokenAuthorizer.HubFallback)
 		assert.Equal(t, 90*time.Second, settings.OcpiCommands.Config.ResultTimeout)
 		assert.Equal(t, 15*time.Minute, settings.OcpiCommands.Config.AuthorizationTTL)
+		assert.Equal(t, 5*time.Minute, settings.OcpiPushWorker.Renderers[v221.ModuleCommands].Policy().MaxAge)
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -381,6 +390,10 @@ result_timeout = "90s"
 			"commands without time for a result": {
 				from: "[ocpi.tokens]", to: "[ocpi.commands]\nresult_timeout = \"500ms\"\n\n[ocpi.tokens]",
 				want: "ocpi.commands.result_timeout",
+			},
+			"results that are never sent again": {
+				from: "[ocpi.tokens]", to: "[ocpi.commands]\ncallback_max_age = \"0s\"\n\n[ocpi.tokens]",
+				want: "ocpi.commands.callback_max_age",
 			},
 			"commands that the queue does not hold as long": {
 				from: "[ocpi.tokens]", to: "[ocpi.commands]\nresult_timeout = \"10000h\"\n\n[ocpi.tokens]",

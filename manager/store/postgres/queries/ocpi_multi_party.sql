@@ -181,6 +181,7 @@ WITH due AS (
     SELECT q.id FROM ocpi_push_queue q
     WHERE ((q.status = 'pending' AND q.next_attempt_at <= sqlc.arg(now)::timestamptz)
         OR (q.status = 'in_flight' AND q.claimed_until < sqlc.arg(now)::timestamptz))
+      AND (COALESCE(cardinality(sqlc.arg(modules)::text[]), 0) = 0 OR q.module = ANY(sqlc.arg(modules)::text[]))
       AND NOT EXISTS (
           SELECT 1 FROM ocpi_push_queue f
           WHERE f.connection_id = q.connection_id AND f.module = q.module AND f.object_key = q.object_key

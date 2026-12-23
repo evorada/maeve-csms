@@ -15,10 +15,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/testutil"
 )
 
 const okEnvelope = `{"data":[],"status_code":1000,"timestamp":"2026-12-01T09:00:00Z"}`
@@ -141,6 +143,24 @@ func TestRoutingHeadersOnlyForFunctionalModules(t *testing.T) {
 		for _, header := range []string{"OCPI-from-country-code", "OCPI-from-party-id", "OCPI-to-country-code", "OCPI-to-party-id"} {
 			assert.Equal(t, routed, got.Header.Get(header) != "", "%s %s", module, header)
 		}
+	}
+}
+
+// The response_url of a command can hold a secret of the eMSP: it must not reach the traces.
+func TestACallbackHasNoSpan(t *testing.T) {
+	before := otel.GetTracerProvider()
+	t.Cleanup(func() { otel.SetTracerProvider(before) })
+	_, exporter := testutil.GetTracer()
+	server := httptest.NewServer(&recordingPeer{body: okEnvelope})
+	t.Cleanup(server.Close)
+	client := newTestClient(t, peer.ClientConfig{AllowHTTP: true})
+
+	for module, spans := range map[v221.ModuleID]int{v221.ModuleCommands: 0, v221.ModuleSessions: 1} {
+		exporter.Reset()
+		resp, err := client.Do(context.Background(), peer.Request{Token: "token", Module: module, Method: http.MethodPost, URL: server.URL + "/callback/secret"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, resp.HTTPStatus)
+		assert.Len(t, exporter.GetSpans(), spans, module)
 	}
 }
 

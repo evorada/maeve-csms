@@ -77,7 +77,7 @@ func (s *Store) EnqueueOcpiPush(context.Context, *store.OcpiPushItem) error {
 	return fmt.Errorf("EnqueueOcpiPush: %w", store.ErrNotImplemented)
 }
 
-func (s *Store) ClaimOcpiPushes(context.Context, time.Time, time.Duration, int) ([]*store.OcpiPushItem, error) {
+func (s *Store) ClaimOcpiPushes(context.Context, time.Time, time.Duration, int, ...string) ([]*store.OcpiPushItem, error) {
 	return nil, fmt.Errorf("ClaimOcpiPushes: %w", store.ErrNotImplemented)
 }
 

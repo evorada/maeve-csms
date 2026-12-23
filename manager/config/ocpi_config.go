@@ -63,7 +63,8 @@ const (
 
 // The defaults of [ocpi.commands].
 const (
-	defaultOcpiCommandsResultTimeout = "60s"
+	defaultOcpiCommandsResultTimeout  = "60s"
+	defaultOcpiCommandsCallbackMaxAge = "15m"
 )
 
 type OcpiConfig struct {
@@ -94,6 +95,9 @@ type OcpiCommandsConfig struct {
 	// ResultTimeout is how long after a command its result is known. The eMSP is told so,
 	// and gets TIMEOUT when the charge station has not answered by then.
 	ResultTimeout string `mapstructure:"result_timeout" toml:"result_timeout"`
+	// CallbackMaxAge is how long the result of a command is sent to the eMSP again when
+	// that fails.
+	CallbackMaxAge string `mapstructure:"callback_max_age" toml:"callback_max_age"`
 }
 
 // OcpiAuthorizationConfig is how the tokens of the eMSPs are authorized and pulled.
@@ -190,6 +194,7 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Authorization.RealtimeTimeout, defaultOcpiRealtimeTimeout)
 	setDefault(&o.Authorization.TokenPullInterval, defaultOcpiTokenPullInterval)
 	setDefault(&o.Commands.ResultTimeout, defaultOcpiCommandsResultTimeout)
+	setDefault(&o.Commands.CallbackMaxAge, defaultOcpiCommandsCallbackMaxAge)
 }
 
 func setDefault[T comparable](field *T, value T) {
@@ -208,6 +213,8 @@ type ocpiSettings struct {
 	sessions      ocpisessions.Config
 	authorization ocpiAuthorizationSettings
 	commands      ocpicommands.Config
+	// callbackMaxAge is how long the result of a command is sent again
+	callbackMaxAge time.Duration
 }
 
 // ocpiAuthorizationSettings are the parsed [ocpi.authorization] settings.
@@ -298,6 +305,9 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	}
 	if settings.commands.ResultTimeout < time.Second {
 		return nil, fmt.Errorf("ocpi.commands.result_timeout must be at least 1s: %s", o.Commands.ResultTimeout)
+	}
+	if settings.callbackMaxAge, err = parsePositiveDuration("ocpi.commands.callback_max_age", o.Commands.CallbackMaxAge, false); err != nil {
+		return nil, err
 	}
 	return settings, nil
 }

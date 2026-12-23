@@ -125,7 +125,7 @@ func NewClient(cfg ClientConfig, sealer *TokenSealer) (*Client, error) {
 	}
 	return &Client{
 		http: &http.Client{
-			Transport: otelhttp.NewTransport(transport),
+			Transport: otelhttp.NewTransport(transport, otelhttp.WithFilter(func(r *http.Request) bool { return r.Context().Value(untraced{}) == nil })),
 			Timeout:   cfg.Timeout,
 			// a redirect could lead past the policy of the proxy: the answer is returned as it is
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -186,6 +186,9 @@ func port(u *url.URL) string {
 	return "80"
 }
 
+// untraced marks the context of a call without a span: a span has the whole URL.
+type untraced struct{}
+
 // Do sends the request and returns the answer whatever its HTTP status: the caller
 // classifies it (Classify). The token goes as "Token base64(token)"; the routing headers
 // only with a functional module.
@@ -213,6 +216,10 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 			return nil, fmt.Errorf("ocpi peer request: encode the body: %w", err)
 		}
 		body = bytes.NewReader(payload)
+	}
+	if req.Module == v221.ModuleCommands {
+		// the response_url of an eMSP can hold a secret
+		ctx = context.WithValue(ctx, untraced{}, true)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, u.String(), body)
 	if err != nil {
