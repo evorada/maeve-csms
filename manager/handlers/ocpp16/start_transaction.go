@@ -14,6 +14,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/sessions"
@@ -97,7 +98,9 @@ type StartTransactionHandler struct {
 func (t StartTransactionHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
 	req := request.(*types.StartTransactionJson)
 
-	slog.Info("starting transaction", slog.Any("request", req))
+	logged := *req
+	logged.IdTag = privacy.MaskTokenValue(req.IdTag)
+	slog.Info("starting transaction", slog.Any("request", &logged))
 
 	allowed, err := chargingAllowed(ctx, t.RegistryStore, chargeStationId)
 	if err != nil {
@@ -379,7 +382,7 @@ func (t StartTransactionHandler) consumeReservation(ctx context.Context, chargeS
 		slog.String("chargeStationId", chargeStationId),
 		slog.Int("reservationId", reservationId),
 		slog.Int("connectorId", req.ConnectorId),
-		slog.String("idTag", req.IdTag),
+		slog.String("idTag", privacy.MaskTokenValue(req.IdTag)),
 	}
 
 	reservation, err := t.ReservationStore.GetReservation(ctx, reservationId)

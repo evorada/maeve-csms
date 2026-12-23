@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -75,7 +76,7 @@ func (o *OcppTokenAuthService) AuthorizeAt(ctx context.Context, chargeStationId 
 	stage sessionrules.Stage, evseId *int) ocpp201.IdTokenInfoType {
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(
-		attribute.String("token_auth.id", token.IdToken),
+		attribute.String("token_auth.id", privacy.MaskTokenValue(token.IdToken)),
 		attribute.String("token_auth.type", string(token.Type)))
 
 	allowed, err := stations.ChargingAllowed(ctx, o.Registry, chargeStationId)
@@ -156,7 +157,7 @@ func (o *OcppTokenAuthService) AuthorizeAt(ctx context.Context, chargeStationId 
 					Type:    ocpp201.IdTokenEnumTypeCentral,
 					IdToken: *foundToken.GroupId,
 				}
-				span.SetAttributes(attribute.String("token_auth.group_id", *foundToken.GroupId))
+				span.SetAttributes(attribute.String("token_auth.group_id", privacy.MaskTokenValue(*foundToken.GroupId)))
 			}
 
 			tokenInfo = &ocpp201.IdTokenInfoType{

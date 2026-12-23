@@ -146,8 +146,9 @@ func TestRoutingHeadersOnlyForFunctionalModules(t *testing.T) {
 	}
 }
 
-// The response_url of a command can hold a secret of the eMSP: it must not reach the traces.
-func TestACallbackHasNoSpan(t *testing.T) {
+// The response_url of a command can hold a secret of the eMSP, and the URL of a real-time
+// authorization has the uid of a card: they must not reach the traces.
+func TestAURLWithASecretHasNoSpan(t *testing.T) {
 	before := otel.GetTracerProvider()
 	t.Cleanup(func() { otel.SetTracerProvider(before) })
 	_, exporter := testutil.GetTracer()
@@ -155,7 +156,7 @@ func TestACallbackHasNoSpan(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := newTestClient(t, peer.ClientConfig{AllowHTTP: true})
 
-	for module, spans := range map[v221.ModuleID]int{v221.ModuleCommands: 0, v221.ModuleSessions: 1} {
+	for module, spans := range map[v221.ModuleID]int{v221.ModuleCommands: 0, v221.ModuleTokens: 0, v221.ModuleSessions: 1} {
 		exporter.Reset()
 		resp, err := client.Do(context.Background(), peer.Request{Token: "token", Module: module, Method: http.MethodPost, URL: server.URL + "/callback/secret"})
 		require.NoError(t, err)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -61,7 +62,7 @@ func TokenGroupOf(ctx context.Context, groups TokenGroupFinder, orgId, uid strin
 	case errors.Is(err, store.ErrNotImplemented):
 		return "", nil
 	case err != nil:
-		return "", fmt.Errorf("token group of %s in org %s: %w", uid, orgId, err)
+		return "", fmt.Errorf("token group of %s in org %s: %w", privacy.MaskTokenValue(uid), orgId, err)
 	case group == nil:
 		return "", nil
 	default:

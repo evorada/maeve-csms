@@ -557,7 +557,8 @@ In `multi_party` mode:
   what it stored, is in the `modules` of the connection and is tried again within 15 minutes. A link to the next
   page is followed only on the scheme and host of the tokens module of the peer. The tokens of a connection are
   deleted when it is closed. `GET /api/v0/ocpi/connections/{connectionId}/tokens?offset=&limit=` lists them, with
-  their number in `X-Total-Count`. The uid of a token is not in the request log of the OCPI server.
+  their number in `X-Total-Count`. The uid of a token is not in the request log of
+  the OCPI server, and the log and the traces of the manager have only the last 4 characters of the uid of a card.
 * A token that the token store of the org does not have may be one of an eMSP (OCPP 1.6 `Authorize`,
   `StartTransaction` and `StopTransaction`; OCPP 2.0.1 `Authorize` and `TransactionEvent`), also when the tenant is
   suspended or cancelled. The party is the one of the location of the EVSE; a charge station without a location in

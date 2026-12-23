@@ -217,8 +217,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 		}
 		body = bytes.NewReader(payload)
 	}
-	if req.Module == v221.ModuleCommands {
-		// the response_url of an eMSP can hold a secret
+	if req.Module == v221.ModuleCommands || (req.Module == v221.ModuleTokens && req.Method == http.MethodPost) {
+		// the response_url of an eMSP can hold a secret, and the URL of a real-time
+		// authorization has the uid of the card of a driver
 		ctx = context.WithValue(ctx, untraced{}, true)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, u.String(), body)

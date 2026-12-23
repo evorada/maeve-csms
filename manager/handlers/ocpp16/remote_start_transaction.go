@@ -9,6 +9,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.opentelemetry.io/otel/attribute"
@@ -28,7 +29,7 @@ func (r RemoteStartTransactionHandler) HandleCallResult(ctx context.Context, cha
 
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(
-		attribute.String("request.idTag", req.IdTag),
+		attribute.String("request.idTag", privacy.MaskTokenValue(req.IdTag)),
 		attribute.String("response.status", string(resp.Status)))
 
 	if req.ConnectorId != nil {
@@ -48,12 +49,12 @@ func (r RemoteStartTransactionHandler) HandleCallResult(ctx context.Context, cha
 		if tok == nil {
 			slog.Warn("remote start transaction requested with unknown token",
 				"chargeStationId", chargeStationId,
-				"idTag", req.IdTag,
+				"idTag", privacy.MaskTokenValue(req.IdTag),
 				"status", resp.Status)
 		} else if !tok.Valid {
 			slog.Warn("remote start transaction requested with invalid token",
 				"chargeStationId", chargeStationId,
-				"idTag", req.IdTag,
+				"idTag", privacy.MaskTokenValue(req.IdTag),
 				"status", resp.Status)
 		}
 	}
@@ -61,7 +62,7 @@ func (r RemoteStartTransactionHandler) HandleCallResult(ctx context.Context, cha
 	if resp.Status == ocpp16.RemoteStartTransactionResponseJsonStatusAccepted {
 		logAttrs := []any{
 			"chargeStationId", chargeStationId,
-			"idTag", req.IdTag,
+			"idTag", privacy.MaskTokenValue(req.IdTag),
 		}
 		if req.ConnectorId != nil {
 			logAttrs = append(logAttrs, "connectorId", *req.ConnectorId)
@@ -73,7 +74,7 @@ func (r RemoteStartTransactionHandler) HandleCallResult(ctx context.Context, cha
 	} else {
 		logAttrs := []any{
 			"chargeStationId", chargeStationId,
-			"idTag", req.IdTag,
+			"idTag", privacy.MaskTokenValue(req.IdTag),
 			"status", resp.Status,
 		}
 		if req.ConnectorId != nil {
