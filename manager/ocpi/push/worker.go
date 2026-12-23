@@ -47,6 +47,11 @@ const (
 	purgeInterval = time.Hour
 	// maxErrorLength is the most bytes of an error that is stored with a push.
 	maxErrorLength = 500
+	// authorizationPurgeInterval is how often the old OCPI authorizations are deleted.
+	authorizationPurgeInterval = 24 * time.Hour
+	// AuthorizationRetention is how long an OCPI authorization is kept: long after it
+	// expired, and the session that took it keeps what it needs.
+	AuthorizationRetention = 7 * 24 * time.Hour
 )
 
 // Config is how the worker claims and sends the pushes.
@@ -73,8 +78,11 @@ type Worker struct {
 	Renderers   map[v221.ModuleID]Renderer
 	// Events gets ocpi.module.sync_failed; nil emits none.
 	Events events.Emitter
-	Clock  clock.Clock
-	Config Config
+	// Authorizations are deleted AuthorizationRetention after they were made, once a
+	// day; nil deletes none.
+	Authorizations store.OcpiSessionStore
+	Clock          clock.Clock
+	Config         Config
 
 	mu    sync.Mutex
 	conns map[string]cachedConnection
@@ -113,13 +121,18 @@ func (w *Worker) housekeeping(ctx context.Context) {
 	defer due.Stop()
 	purge := time.NewTicker(purgeInterval)
 	defer purge.Stop()
+	authorizations := time.NewTicker(authorizationPurgeInterval)
+	defer authorizations.Stop()
 	w.countDue(ctx)
+	w.purgeAuthorizations(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-due.C:
 			w.countDue(ctx)
+		case <-authorizations.C:
+			w.purgeAuthorizations(ctx)
 		case <-purge.C:
 			if w.Config.FailedRetention <= 0 {
 				continue
@@ -131,6 +144,19 @@ func (w *Worker) housekeeping(ctx context.Context) {
 				slog.Info("ocpi push: deleted the old failed pushes", "count", n)
 			}
 		}
+	}
+}
+
+// purgeAuthorizations deletes the OCPI authorizations older than AuthorizationRetention.
+func (w *Worker) purgeAuthorizations(ctx context.Context) {
+	if w.Authorizations == nil {
+		return
+	}
+	n, err := w.Authorizations.PurgeOcpiAuthorizations(ctx, w.Clock.Now().Add(-AuthorizationRetention))
+	if err != nil {
+		slog.Warn("ocpi push: delete the old OCPI authorizations", "err", err)
+	} else if n > 0 {
+		slog.Info("ocpi push: deleted the old OCPI authorizations", "count", n)
 	}
 }
 

@@ -561,7 +561,8 @@ var seededTenantDatasets = []store.TenantDataset{
 	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
 	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "display_messages",
 	"trust_anchors",
-	"files", "ocpi_tenant_parties", "ocpi_connections", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
+	"files", "ocpi_tenant_parties", "ocpi_connections", "ocpi_authorizations", "ocpi_sessions", "ocpi_cdrs", "ocpi_locations",
+	"ocpi_parties", "ocpi_registrations",
 }
 
 // newTenantDataFixture stores data of every kind that the store API can write for the org,
@@ -736,6 +737,21 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		ObjectKey: location.Id, Operation: store.OcpiPushPut}))
 	require.NoError(t, s.TouchOcpiLocation(ctx, &store.OcpiLocationIndexEntry{LocationId: location.Id, OrgId: orgId,
 		PartyRef: partyRef, Publish: true, LastUpdated: tenantDataT0}))
+	// a session of a roaming token, the authorization by its eMSP and its CDR
+	ocpiToken := []byte(`{"uid":"` + uid + `","contract_id":"` + token.ContractId + `","visual_number":"` + mark + `"}`)
+	authorization := &store.OcpiAuthorization{Id: fmt.Sprintf("0a0a0a0a-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, AuthMethod: store.OcpiAuthMethodWhitelist, Token: ocpiToken,
+		TokenUid: uid, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), StationKey: f.station,
+		LocationId: "LOC-" + mark, ExpiresAt: tenantDataT0.Add(time.Hour)}
+	require.NoError(t, s.CreateOcpiAuthorization(ctx, authorization))
+	ocpiSession := &store.OcpiSessionRecord{Id: fmt.Sprintf("0d0d0d0d-0000-4000-8000-%012d", n), OrgId: orgId,
+		PartyRef: partyRef, ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n),
+		StationKey: f.station, TransactionId: txId, AuthorizationId: &authorization.Id, Status: store.OcpiSessionStatusCompleted,
+		Data: []byte(`{"location_id":"LOC-` + mark + `","cdr_token":` + string(ocpiToken) + `}`), LastUpdated: tenantDataT0}
+	require.NoError(t, s.UpsertOcpiSession(ctx, ocpiSession))
+	require.NoError(t, s.CreateOcpiCdr(ctx, &store.OcpiCdrRecord{Id: cdr.Id, OrgId: orgId, PartyRef: partyRef,
+		ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: fmt.Sprintf("E%02d", n), SessionId: &ocpiSession.Id,
+		Data: []byte(`{"id":"` + cdr.OcpiId + `","cdr_token":` + string(ocpiToken) + `}`), LastUpdated: tenantDataT0}))
 
 	require.NoError(t, s.SetLocation(ctx, testLocation("loc-"+lower, orgId, "Legacy "+mark)))
 	require.NoError(t, s.SetPartyDetails(ctx, &store.OcpiParty{

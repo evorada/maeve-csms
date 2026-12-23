@@ -17,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
+	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 )
 
@@ -138,8 +139,21 @@ func TestConfigureOcpi(t *testing.T) {
 		assert.Same(t, settings.OcpiLocations, locations.Locations)
 		assert.NotNil(t, settings.OcpiPushEnqueuer)
 		assert.Equal(t, push.DefaultConsumer, settings.OcpiPushConsumer)
-		require.Len(t, settings.OcpiSyncers, 1)
+		require.Len(t, settings.OcpiSyncers, 2)
 		assert.Equal(t, v221.ModuleLocations, settings.OcpiSyncers[0].Module())
+		assert.Equal(t, v221.ModuleCdrs, settings.OcpiSyncers[1].Module())
+
+		sessions, ok := settings.OcpiPushWorker.Renderers[v221.ModuleSessions].(*push.SessionsRenderer)
+		require.True(t, ok)
+		assert.Equal(t, push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 10}, sessions.Retry)
+		cdrs, ok := settings.OcpiPushWorker.Renderers[v221.ModuleCdrs].(*push.CdrsRenderer)
+		require.True(t, ok)
+		assert.Equal(t, push.RetryPolicy{SyncFailedAfter: 10}, cdrs.Retry, "a CDR is never given up")
+		projector, ok := settings.OcpiPushEnqueuer.Sessions.(*ocpisessions.Projector)
+		require.True(t, ok)
+		assert.Equal(t, ocpisessions.Config{PushMinInterval: time.Minute, DefaultCurrency: "EUR"}, projector.Config)
+		assert.Nil(t, projector.Attributor.Tokens, "the tokens of the eMSPs come with a later task")
+		assert.NotNil(t, settings.OcpiPushWorker.Authorizations)
 	})
 
 	t.Run("multi_party without pushes", func(t *testing.T) {
@@ -191,6 +205,10 @@ max_age = "0s"
 sync_failed_after = 0
 failed_retention = "0s"
 consumer_durable = "ocpi-push-2"
+
+[ocpi.sessions]
+push_min_interval = "0s"
+default_currency = "CHF"
 `)
 		require.NoError(t, err)
 		assert.Equal(t, cpo.Config{
@@ -215,6 +233,8 @@ consumer_durable = "ocpi-push-2"
 		assert.Equal(t, push.RetryPolicy{SyncFailedAfter: 10}, locations.Retry,
 			"max_age 0s never gives up; sync_failed_after 0 is not set, so the default stays")
 		assert.Equal(t, "ocpi-push-2", settings.OcpiPushConsumer)
+		assert.Equal(t, ocpisessions.Config{DefaultCurrency: "CHF"}, settings.OcpiPushEnqueuer.Sessions.(*ocpisessions.Projector).Config,
+			"push_min_interval 0s pushes every change")
 	})
 
 	t.Run("multi_party refuses", func(t *testing.T) {
@@ -284,6 +304,14 @@ consumer_durable = "ocpi-push-2"
 			"a push lease that is not a duration": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nlease = \"soon\"\n\n[ocpi.tokens]",
 				want: "ocpi.push.lease",
+			},
+			"a default currency that is not a code": {
+				from: "[ocpi.tokens]", to: "[ocpi.sessions]\ndefault_currency = \"eur\"\n\n[ocpi.tokens]",
+				want: "ocpi.sessions.default_currency",
+			},
+			"a push interval of the sessions that is negative": {
+				from: "[ocpi.tokens]", to: "[ocpi.sessions]\npush_min_interval = \"-1s\"\n\n[ocpi.tokens]",
+				want: "ocpi.sessions.push_min_interval",
 			},
 			"a push consumer name with a dot": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nconsumer_durable = \"ocpi.push\"\n\n[ocpi.tokens]",

@@ -776,6 +776,39 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			}
 		}
 	},
+	"ocpi_authorizations": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, a := range o.s.ocpiAuthorizations {
+			if o.is(a.OrgId) {
+				add(tenantDataRow{"id": a.Id, "org_id": a.OrgId, "party_ref": a.PartyRef, "connection_id": a.ConnectionId,
+					"auth_method": a.AuthMethod, "authorization_reference": a.AuthorizationReference,
+					"token": json.RawMessage(a.Token), "token_uid": a.TokenUid, "emsp_country_code": a.EmspCountryCode,
+					"emsp_party_id": a.EmspPartyId, "station_key": a.StationKey, "location_id": a.LocationId,
+					"evse_uid": a.EvseUid, "connector_id": a.ConnectorId, "expires_at": a.ExpiresAt,
+					"consumed_by_session": a.ConsumedBySession, "created_at": a.CreatedAt})
+			}
+		}
+	},
+	"ocpi_sessions": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, r := range o.s.ocpiSessions {
+			if o.is(r.OrgId) {
+				add(tenantDataRow{"id": r.Id, "org_id": r.OrgId, "party_ref": r.PartyRef, "connection_id": r.ConnectionId,
+					"emsp_country_code": r.EmspCountryCode, "emsp_party_id": r.EmspPartyId, "station_key": r.StationKey,
+					"transaction_id": r.TransactionId, "authorization_id": r.AuthorizationId, "status": r.Status,
+					"data": json.RawMessage(r.Data), "last_updated": r.LastUpdated, "last_pushed_at": r.LastPushedAt,
+					"created_at": r.CreatedAt})
+			}
+		}
+	},
+	"ocpi_cdrs": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, c := range o.s.ocpiCdrs {
+			if o.is(c.OrgId) {
+				add(tenantDataRow{"id": c.Id, "org_id": c.OrgId, "party_ref": c.PartyRef, "connection_id": c.ConnectionId,
+					"emsp_country_code": c.EmspCountryCode, "emsp_party_id": c.EmspPartyId, "session_id": c.SessionId,
+					"credit": c.Credit, "data": json.RawMessage(c.Data), "last_updated": c.LastUpdated,
+					"delivered_at": c.DeliveredAt, "peer_location_url": c.PeerLocationUrl, "created_at": c.CreatedAt})
+			}
+		}
+	},
 	"ocpi_locations": func(o tenantDataOrg, add func(tenantDataRow)) {
 		for _, l := range o.s.locations {
 			if o.is(l.OrgId) {

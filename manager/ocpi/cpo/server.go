@@ -48,8 +48,12 @@ type Deps struct {
 	Locations     *render.LocationRenderer
 	Assets        store.AssetStore
 	LocationIndex store.OcpiLocationIndexStore
-	Clock         clock.PassiveClock
-	Config        Config
+	// Sessions and Cdrs serve the sessions and the cdrs modules (SENDER); the modules are
+	// not served without them.
+	Sessions store.OcpiSessionStore
+	Cdrs     store.OcpiCdrStore
+	Clock    clock.PassiveClock
+	Config   Config
 }
 
 // Server is the inbound server.
@@ -60,7 +64,8 @@ type Server struct {
 	functional []func(chi.Router)
 	// modules are the endpoints of the version details, in their order
 	modules []ModuleEndpoint
-	// servedAt is when a list of the locations was last recorded as a sync, by connection
+	// servedAt is when a list of a module was last recorded as a sync, by connection and
+	// module
 	servedMu sync.Mutex
 	servedAt map[string]time.Time
 }
@@ -83,6 +88,11 @@ func NewServer(deps Deps) *Server {
 	if deps.Locations != nil {
 		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleLocations, Role: v221.InterfaceRoleSender})
 		s.functional = append(s.functional, s.mountLocations)
+	}
+	if deps.Sessions != nil && deps.Cdrs != nil {
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleSessions, Role: v221.InterfaceRoleSender})
+		s.RegisterModule(ModuleEndpoint{Identifier: v221.ModuleCdrs, Role: v221.InterfaceRoleSender})
+		s.functional = append(s.functional, s.mountSessions)
 	}
 	return s
 }

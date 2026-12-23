@@ -34,6 +34,7 @@ type Scripted struct {
 	Data          any           // the data of the answer
 	Delay         time.Duration // waits before it answers (or until the request is cancelled)
 	Times         int           // how many requests it answers; 0 is all of them
+	Header        http.Header   // headers of the answer, e.g. Location
 }
 
 // Request is a request that the fake received.
@@ -251,6 +252,9 @@ func (f *FakeEMSP) serve(w http.ResponseWriter, r *http.Request) {
 		status := script.HTTPStatus
 		if status == 0 {
 			status = http.StatusOK
+		}
+		for name, values := range script.Header {
+			w.Header()[name] = values
 		}
 		writeEnvelope(w, status, v221.Response{Data: script.Data, StatusCode: code, StatusMessage: script.StatusMessage})
 		return

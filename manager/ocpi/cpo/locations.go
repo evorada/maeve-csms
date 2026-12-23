@@ -17,7 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
-// serveSyncInterval is how often a list of the locations is recorded as a sync of the
+// serveSyncInterval is how often a list of a module is recorded as a sync of the
 // connection at most.
 const serveSyncInterval = time.Minute
 
@@ -91,21 +91,22 @@ func (s *Server) listLocations(w http.ResponseWriter, r *http.Request) {
 	self.RawQuery = r.URL.RawQuery
 	v221.WritePageHeaders(w, self, req, total, len(entries))
 	v221.WriteData(w, s.now(), data)
-	s.recordServed(ctx, conn)
+	s.recordServed(ctx, conn, v221.ModuleLocations)
 }
 
 // recordServed records a list as a sync of the module, once a minute per connection.
-func (s *Server) recordServed(ctx context.Context, conn *store.OcpiConnection) {
+func (s *Server) recordServed(ctx context.Context, conn *store.OcpiConnection, module v221.ModuleID) {
 	now := s.now()
+	key := conn.Id + "/" + string(module)
 	s.servedMu.Lock()
-	if last, ok := s.servedAt[conn.Id]; ok && now.Sub(last) < serveSyncInterval {
+	if last, ok := s.servedAt[key]; ok && now.Sub(last) < serveSyncInterval {
 		s.servedMu.Unlock()
 		return
 	}
-	s.servedAt[conn.Id] = now
+	s.servedAt[key] = now
 	s.servedMu.Unlock()
-	if _, err := s.deps.Connections.RecordOcpiModuleSync(ctx, conn.Id, string(v221.ModuleLocations), store.OcpiSyncServe, now, nil); err != nil {
-		slog.WarnContext(ctx, "ocpi: record a sync of the locations", "connection_id", conn.Id, "error", err)
+	if _, err := s.deps.Connections.RecordOcpiModuleSync(ctx, conn.Id, string(module), store.OcpiSyncServe, now, nil); err != nil {
+		slog.WarnContext(ctx, "ocpi: record a sync of a module", "connection_id", conn.Id, "module", module, "error", err)
 	}
 }
 

@@ -1,0 +1,41 @@
+{
+  "country_code": "ES",
+  "party_id": "CPO",
+  "id": "0193b2c4-1000-7000-8000-000000000001",
+  "start_date_time": "2026-12-01T09:00:00Z",
+  "end_date_time": "2026-12-01T10:15:00Z",
+  "kwh": 15.342,
+  "cdr_token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "012345678",
+    "type": "RFID",
+    "contract_id": "NLEMSC000000001"
+  },
+  "auth_method": "COMMAND",
+  "authorization_reference": "AUTH-REF-0001",
+  "location_id": "LOC-1",
+  "evse_uid": "0193b2c4-2000-7000-8000-000000000001",
+  "connector_id": "1",
+  "meter_id": "METER-1",
+  "currency": "EUR",
+  "charging_periods": [
+    {
+      "start_date_time": "2026-12-01T09:00:00Z",
+      "dimensions": [
+        {"type": "ENERGY", "volume": 15.342},
+        {"type": "TIME", "volume": 1.0833}
+      ],
+      "tariff_id": "TARIFF-1"
+    },
+    {
+      "start_date_time": "2026-12-01T10:05:00Z",
+      "dimensions": [
+        {"type": "PARKING_TIME", "volume": 0.1667}
+      ]
+    }
+  ],
+  "total_cost": {"excl_vat": 6.5, "incl_vat": 7.865},
+  "status": "COMPLETED",
+  "last_updated": "2026-12-01T10:15:00Z"
+}

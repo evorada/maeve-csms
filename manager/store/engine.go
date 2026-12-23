@@ -22,6 +22,8 @@ type Engine interface {
 	OcpiConnectionStore
 	OcpiPushStore
 	OcpiLocationIndexStore
+	OcpiSessionStore
+	OcpiCdrStore
 	LocationStore
 	ChargingProfileStore
 	FirmwareStore

@@ -60,6 +60,7 @@ func (p *stubPeer) serve(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, 1000, map[string]any{"version": "2.2.1", "endpoints": []map[string]string{
 			{"identifier": "credentials", "role": "RECEIVER", "url": p.URL + "/credentials"},
 			{"identifier": "locations", "role": "RECEIVER", "url": p.URL + "/locations"},
+			{"identifier": "cdrs", "role": "RECEIVER", "url": p.URL + "/cdrs"},
 		}})
 	case r.URL.Path == "/credentials" && r.Method == http.MethodDelete:
 		answer(http.StatusOK, 1000, nil)
@@ -108,7 +109,8 @@ func (m *multiTenant) ocpiRouter(t *testing.T) *chi.Mux {
 	t.Cleanup(svc.Wait)
 	srv, err := api.NewServer(m.engine, m.clock, ocpi.NewOCPI(m.engine, nil, "GB", "TWK", testOrgId), domainEvents,
 		api.WithScoper(m.scoper), api.WithOcpiConnections(svc),
-		api.WithOcpiSyncers(&push.LocationSyncer{Assets: m.engine, Index: m.engine, Pushes: m.engine}))
+		api.WithOcpiSyncers(&push.LocationSyncer{Assets: m.engine, Index: m.engine, Pushes: m.engine},
+			&push.CdrSyncer{Cdrs: m.engine, Pushes: m.engine}))
 	require.NoError(t, err)
 	return routerOf(t, srv, m.scoper, func(r *http.Request) *tenancy.Principal {
 		p, _ := tenancy.FromContext(r.Context())
@@ -331,7 +333,8 @@ func TestOcpiConnectionPushes(t *testing.T) {
 	stub := newStubPeer(t)
 	rr := serve(r, as(callerOfA, http.MethodPost, "/ocpi/parties/"+partyOfA+"/connections:register", registerBody(stub.URL, "peer-token-a")))
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	connection := "/ocpi/connections/" + decode[api.OcpiConnection](t, rr).Id
+	connectionId := decode[api.OcpiConnection](t, rr).Id
+	connection := "/ocpi/connections/" + connectionId
 	for i, publish := range []bool{true, true, false} {
 		require.NoError(t, m.engine.CreateAssetLocation(ctx, &store.AssetLocation{
 			OrgId: orgA, PartyRef: partyOfA, OcpiId: fmt.Sprintf("SYNC-%d", i),
@@ -393,6 +396,21 @@ func TestOcpiConnectionPushes(t *testing.T) {
 	rr = sync(t, `{"module":"locations"}`)
 	assert.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 	m.setTenantStatus(t, orgA, store.TenantStatusActive)
+
+	// a POST of each CDR of the eMSP of the connection that was never delivered
+	session := &store.OcpiSessionRecord{Id: "0193b2c4-0000-7000-8000-00000000d001", OrgId: orgA, PartyRef: partyOfA,
+		ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: "EMS", StationKey: "cs-sync", TransactionId: "tx-sync",
+		Status: store.OcpiSessionStatusCompleted, Data: []byte(`{}`), LastUpdated: m.clock.Now()}
+	require.NoError(t, m.engine.UpsertOcpiSession(ctx, session))
+	for _, id := range []string{"cdr-sync-1", "cdr-sync-2"} {
+		require.NoError(t, m.engine.CreateOcpiCdr(ctx, &store.OcpiCdrRecord{Id: id, OrgId: orgA, PartyRef: partyOfA,
+			ConnectionId: connectionId, EmspCountryCode: "NL", EmspPartyId: "EMS", SessionId: &session.Id, Data: []byte(`{}`),
+			LastUpdated: m.clock.Now()}))
+	}
+	require.NoError(t, m.engine.MarkOcpiCdrDelivered(ctx, "cdr-sync-2", connectionId, m.clock.Now(), nil))
+	rr = sync(t, `{"module":"cdrs"}`)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	assert.Equal(t, api.OcpiSyncResult{Module: "cdrs", Enqueued: 1}, decode[api.OcpiSyncResult](t, rr))
 
 	for _, c := range []struct {
 		name, patch, body string

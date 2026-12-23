@@ -31,6 +31,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
+	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
@@ -819,7 +820,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 				c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
 				c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage}
 				if multiParty.push != nil {
-					getOcpiPush(c, multiParty.push)
+					getOcpiPush(c, multiParty.push, multiParty.sessions)
 				}
 			}
 		}
@@ -876,19 +877,38 @@ func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
 	}
 }
 
-// getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes and
-// the syncers of the sync operation of the API.
-func getOcpiPush(c *Config, p *ocpiPushSettings) {
-	locations := &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Retry: p.retry}
+// getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes with
+// the projector of the sessions and the CDRs, and the syncers of the sync operation of
+// the API.
+func getOcpiPush(c *Config, p *ocpiPushSettings, sessionSettings ocpisessions.Config) {
+	renderers := map[v221.ModuleID]push.Renderer{
+		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Retry: p.retry},
+		v221.ModuleSessions:  &push.SessionsRenderer{Sessions: c.Storage, Clock: clock.RealClock{}, Retry: p.retry},
+		// a CDR is never given up on while the peer can be reached
+		v221.ModuleCdrs: &push.CdrsRenderer{Cdrs: c.Storage, Clock: clock.RealClock{}, Retry: push.RetryPolicy{SyncFailedAfter: p.retry.SyncFailedAfter}},
+	}
 	c.OcpiPushWorker = &push.Worker{
 		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
-		Client:    c.OcpiPeer,
-		Renderers: map[v221.ModuleID]push.Renderer{v221.ModuleLocations: locations},
-		Events:    c.Events, Clock: clock.RealClock{}, Config: p.worker,
+		Client: c.OcpiPeer, Renderers: renderers, Authorizations: c.Storage,
+		Events: c.Events, Clock: clock.RealClock{}, Config: p.worker,
 	}
-	c.OcpiPushEnqueuer = &push.Enqueuer{Pushes: c.Storage, Connections: c.Storage, Index: c.Storage, Assets: c.Storage, Clock: clock.RealClock{}}
+	projector := &ocpisessions.Projector{
+		Tx: c.Storage, Tenants: c.Storage, Transactions: c.Storage, Assets: c.Storage, Parties: c.Storage, Cdrs: c.Storage,
+		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage,
+		// the tokens that eMSPs send come with Task 12.6
+		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage},
+		Clock:      clock.RealClock{}, Config: sessionSettings,
+	}
+	if c.Sessions != nil {
+		projector.Rater = c.Sessions
+	}
+	c.OcpiPushEnqueuer = &push.Enqueuer{Pushes: c.Storage, Connections: c.Storage, Index: c.Storage, Assets: c.Storage,
+		Clock: clock.RealClock{}, Sessions: projector}
 	c.OcpiPushConsumer = p.consumer
-	c.OcpiSyncers = []push.Syncer{&push.LocationSyncer{Assets: c.Storage, Index: c.Storage, Pushes: c.Storage}}
+	c.OcpiSyncers = []push.Syncer{
+		&push.LocationSyncer{Assets: c.Storage, Index: c.Storage, Pushes: c.Storage},
+		&push.CdrSyncer{Cdrs: c.Storage, Pushes: c.Storage},
+	}
 }
 
 func getOcpiApi(o *OcpiConfig, engine store.Engine, httpClient *http.Client, defaultOrgId string) (ocpi.Api, error) {

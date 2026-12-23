@@ -17,3 +17,9 @@ func TestOcpiMultiPartyStore(t *testing.T) {
 		return inmemory.NewStore(clock.RealClock{})
 	})
 }
+
+func TestOcpiSessionStore(t *testing.T) {
+	storetest.TestOcpiSessionStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}

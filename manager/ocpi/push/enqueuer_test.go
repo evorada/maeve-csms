@@ -196,3 +196,35 @@ func TestLocationSync(t *testing.T) {
 		assert.Equal(t, v221.StatusRemoved, e.Status, "a deleted location has all its EVSEs REMOVED")
 	}
 }
+
+// projectorCalls records what the enqueuer hands to the session projector.
+type projectorCalls struct{ calls []string }
+
+func (p *projectorCalls) OnSessionEvent(_ context.Context, orgId, stationKey, transactionId, kind string) error {
+	p.calls = append(p.calls, kind+" "+orgId+" "+stationKey+" "+transactionId)
+	return nil
+}
+
+func (p *projectorCalls) OnCdrCreated(_ context.Context, orgId, cdrId string) error {
+	p.calls = append(p.calls, "cdr "+orgId+" "+cdrId)
+	return nil
+}
+
+func TestSessionEventsGoToTheProjector(t *testing.T) {
+	f := newFixture(t)
+	f.handle(t, events.TypeSessionStarted, events.SessionStartedData{StationKey: testStation, TransactionId: "tx-1"})
+	f.handle(t, events.TypeCdrCreated, events.CdrCreatedData{CdrId: "cdr-1"})
+
+	p := &projectorCalls{}
+	f.enqueuer.Sessions = p
+	f.handle(t, events.TypeSessionStarted, events.SessionStartedData{StationKey: testStation, TransactionId: "tx-1"})
+	f.handle(t, events.TypeSessionUpdated, events.SessionUpdatedData{StationKey: testStation, TransactionId: "tx-1"})
+	f.handle(t, events.TypeSessionCompleted, events.SessionCompletedData{StationKey: testStation, TransactionId: "tx-1"})
+	f.handle(t, events.TypeCdrCreated, events.CdrCreatedData{CdrId: "cdr-1"})
+	assert.Equal(t, []string{
+		"started " + testOrg + " " + testStation + " tx-1",
+		"updated " + testOrg + " " + testStation + " tx-1",
+		"completed " + testOrg + " " + testStation + " tx-1",
+		"cdr " + testOrg + " cdr-1",
+	}, p.calls)
+}

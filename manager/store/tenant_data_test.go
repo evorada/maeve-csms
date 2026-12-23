@@ -211,6 +211,9 @@ func TestTenantDatasetsMarkTheIdentifiersOfTokens(t *testing.T) {
 		"session_rules":       {"scope_ref": store.TenantDataMaskToken},
 		"session_rule_events": {"token_uid": store.TenantDataMaskToken},
 		"commands":            {"payload": store.TenantDataMaskOcpp, "result": store.TenantDataMaskOcpp, "progress": store.TenantDataMaskOcpp},
+		"ocpi_authorizations": {"token_uid": store.TenantDataMaskToken, "token": store.TenantDataMaskCdrToken},
+		"ocpi_sessions":       {"data": store.TenantDataMaskOcpiObject},
+		"ocpi_cdrs":           {"data": store.TenantDataMaskOcpiObject},
 	}
 	for i := range store.TenantDatasets {
 		spec := &store.TenantDatasets[i]

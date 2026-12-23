@@ -89,11 +89,15 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{store: s, clock: clk, emsp: emsp, sealer: sealer, events: &recorder{}}
 	f.worker = &push.Worker{
 		Pushes: s, Connections: s, Parties: s, Tenants: s, Client: client,
-		Renderers: map[v221.ModuleID]push.Renderer{v221.ModuleLocations: &push.LocationsRenderer{
-			Assets:    s,
-			Locations: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s},
-			Retry:     push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3},
-		}},
+		Renderers: map[v221.ModuleID]push.Renderer{
+			v221.ModuleLocations: &push.LocationsRenderer{
+				Assets:    s,
+				Locations: &render.LocationRenderer{Assets: s, Index: s, Status: s, Stations: s},
+				Retry:     push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3},
+			},
+			v221.ModuleSessions: &push.SessionsRenderer{Sessions: s, Clock: clk, Retry: push.RetryPolicy{MaxAge: 24 * time.Hour, SyncFailedAfter: 3}},
+			v221.ModuleCdrs:     &push.CdrsRenderer{Cdrs: s, Clock: clk, Retry: push.RetryPolicy{SyncFailedAfter: 3}},
+		},
 		Events: f.events, Clock: clk,
 		Config: push.Config{Workers: 4, BatchSize: 50, PerConnectionInFlight: 4, PollInterval: time.Second, Lease: 2 * time.Minute,
 			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour, DeferWhileHeld: 5 * time.Minute},
@@ -120,7 +124,11 @@ func (f *fixture) connection(t *testing.T, kind store.OcpiConnectionKind) *store
 		Kind: kind, Purpose: store.OcpiConnectionPurposeRoaming, Status: store.OcpiConnectionStatusConnected,
 		InitiatedBy: store.OcpiConnectionInitiatorUs, Version: "2.2.1",
 		PeerVersionsUrl: f.emsp.VersionsURL(), PeerVersionUrl: f.emsp.VersionURL(), PeerRoles: []store.OcpiPeerRole{role},
-		PeerEndpoints:    []store.OcpiPeerEndpoint{{Identifier: "locations", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleLocations)}},
+		PeerEndpoints: []store.OcpiPeerEndpoint{
+			{Identifier: "locations", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleLocations)},
+			{Identifier: "sessions", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleSessions)},
+			{Identifier: "cdrs", Role: "RECEIVER", Url: f.emsp.ModuleURL(v221.ModuleCdrs)},
+		},
 		InboundTokenHash: peer.HashToken(token + "-c"), OutboundToken: &sealed,
 	}
 	require.NoError(t, f.store.CreateOcpiConnection(context.Background(), conn))
@@ -173,10 +181,15 @@ func (f *fixture) pushes(t *testing.T, conn *store.OcpiConnection, status store.
 
 func (f *fixture) syncOf(t *testing.T, conn *store.OcpiConnection) *store.OcpiModuleSync {
 	t.Helper()
+	return f.moduleSyncOf(t, conn, "locations")
+}
+
+func (f *fixture) moduleSyncOf(t *testing.T, conn *store.OcpiConnection, module string) *store.OcpiModuleSync {
+	t.Helper()
 	syncs, err := f.store.ListOcpiModuleSyncs(context.Background(), conn.Id)
 	require.NoError(t, err)
 	for _, s := range syncs {
-		if s.Module == "locations" && s.Direction == store.OcpiSyncPush {
+		if s.Module == module && s.Direction == store.OcpiSyncPush {
 			return s
 		}
 	}

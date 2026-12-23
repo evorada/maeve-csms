@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/ocpiurl"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
+	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 )
 
@@ -47,6 +49,8 @@ const (
 	defaultOcpiPushMaxAge                = "24h"
 	defaultOcpiPushSyncFailedAfter       = 10
 	defaultOcpiPushFailedRetention       = "720h"
+	defaultOcpiSessionsPushMinInterval   = "60s"
+	defaultOcpiSessionsDefaultCurrency   = "EUR"
 )
 
 type OcpiConfig struct {
@@ -66,6 +70,16 @@ type OcpiConfig struct {
 	Tokens            OcpiTokenConfig      `mapstructure:"tokens" toml:"tokens"`
 	Pagination        OcpiPaginationConfig `mapstructure:"pagination" toml:"pagination"`
 	Push              OcpiPushConfig       `mapstructure:"push" toml:"push"`
+	Sessions          OcpiSessionsConfig   `mapstructure:"sessions" toml:"sessions"`
+}
+
+// OcpiSessionsConfig is how the transactions of the tokens of eMSPs are sent as OCPI
+// sessions.
+type OcpiSessionsConfig struct {
+	// PushMinInterval is the least time between two pushes of a session that runs.
+	PushMinInterval string `mapstructure:"push_min_interval" toml:"push_min_interval"`
+	// DefaultCurrency is the currency of a session without a price.
+	DefaultCurrency string `mapstructure:"default_currency" toml:"default_currency"`
 }
 
 // OcpiPushConfig is the push worker of multi_party mode, which sends the objects of the
@@ -133,6 +147,8 @@ func (o *OcpiConfig) applyDefaults() {
 	setDefault(&o.Push.SyncFailedAfter, defaultOcpiPushSyncFailedAfter)
 	setDefault(&o.Push.FailedRetention, defaultOcpiPushFailedRetention)
 	setDefault(&o.Push.ConsumerDurable, push.DefaultConsumer)
+	setDefault(&o.Sessions.PushMinInterval, defaultOcpiSessionsPushMinInterval)
+	setDefault(&o.Sessions.DefaultCurrency, defaultOcpiSessionsDefaultCurrency)
 }
 
 func setDefault[T comparable](field *T, value T) {
@@ -147,7 +163,8 @@ type ocpiSettings struct {
 	cpo  cpo.Config
 	peer peer.ClientConfig
 	// push is nil when [ocpi.push] is not enabled
-	push *ocpiPushSettings
+	push     *ocpiPushSettings
+	sessions ocpisessions.Config
 }
 
 // ocpiPushSettings are the parsed [ocpi.push] settings.
@@ -219,7 +236,24 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	if settings.push, err = parseOcpiPushConfig(&o.Push); err != nil {
 		return nil, err
 	}
+	if settings.sessions, err = parseOcpiSessionsConfig(&o.Sessions); err != nil {
+		return nil, err
+	}
 	return settings, nil
+}
+
+var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// parseOcpiSessionsConfig checks [ocpi.sessions].
+func parseOcpiSessionsConfig(s *OcpiSessionsConfig) (ocpisessions.Config, error) {
+	interval, err := parsePositiveDuration("ocpi.sessions.push_min_interval", s.PushMinInterval, true)
+	if err != nil {
+		return ocpisessions.Config{}, err
+	}
+	if !currencyCode.MatchString(s.DefaultCurrency) {
+		return ocpisessions.Config{}, fmt.Errorf("ocpi.sessions.default_currency must be an ISO 4217 code of 3 capital letters: %q", s.DefaultCurrency)
+	}
+	return ocpisessions.Config{PushMinInterval: interval, DefaultCurrency: s.DefaultCurrency}, nil
 }
 
 // parseOcpiPushConfig checks [ocpi.push]; it returns nil when the pushes are off.

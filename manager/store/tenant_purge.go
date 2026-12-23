@@ -81,7 +81,11 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	{Table: "file_credentials", Owner: TenantDataOwnerOrg},
 	{Table: "files", Owner: TenantDataOwnerOrg},
 
-	// the multi-party OCPI data: the index and the connections refer to their party
+	// the multi-party OCPI data: the CDRs refer to their session, which refers to its
+	// authorization; all of them, the index and the connections refer to their party
+	{Table: "ocpi_cdrs", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_sessions", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_authorizations", Owner: TenantDataOwnerOrg},
 	{Table: "ocpi_location_index", Owner: TenantDataOwnerOrg},
 	{Table: "ocpi_connections", Owner: TenantDataOwnerOrg},
 	{Table: "ocpi_tenant_parties", Owner: TenantDataOwnerOrg},

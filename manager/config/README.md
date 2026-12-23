@@ -215,6 +215,8 @@ Configuration is defined in TOML.
 | ocpi.push     | sync_failed_after           | int    | The failures in a row of a module of a connection that write the event `ocpi.module.sync_failed`. Default `10` |
 | ocpi.push     | failed_retention            | string | How long failed pushes are kept. Default `"720h"`; `"0s"`: kept until the connection is closed |
 | ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
+| ocpi.sessions | push_min_interval           | string | The least time between two pushes of a session that runs; the changes in between make one `PATCH`. Default `"60s"`; `"0s"`: every change |
+| ocpi.sessions | default_currency            | string | The currency of a session without a price (ISO 4217, 3 capital letters). Default `"EUR"` |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -487,11 +489,33 @@ In `multi_party` mode:
   pushes (a warning says so at the start). The consumer starts at the events that come after it was created.
   The API:
   * `POST /api/v0/ocpi/connections/{connectionId}:sync` with `{"module": "locations"}` queues a `PUT` of every
-    location of the party that the connection sees (`202`, with how many); `409` when the connection is not
-    `connected` or its peer does not take the module, `400` for a module that cannot be synced yet;
+    location of the party that the connection sees (`202`, with how many), with `{"module": "cdrs"}` a `POST` of
+    every CDR of the party for the eMSPs of the connection that was never delivered (through a hub, of the
+    sessions that came through it); `409` when the connection is not `connected` or its peer does not take the
+    module, `400` for a module that cannot be synced yet;
   * `GET /api/v0/ocpi/connections/{connectionId}/pushes?status=pending|failed&limit=` lists the queued pushes
     with their tries and last error, and `POST /api/v0/ocpi/connections/{connectionId}/pushes/{pushId}:retry`
     queues a failed one again (`409` when it is not failed).
+* The sessions and cdrs modules (`/{party}/cpo/2.2.1/sessions` and `/cdrs`, `SENDER`) serve the sessions and
+  the CDRs of the roaming tokens at the locations of the party, as they were last pushed (`date_from`, `date_to`,
+  `offset`, `limit`, `Link`). A peer sees those of its EMSP roles, also when they came through another
+  connection of it; a hub sees those that came through it, and only those of the party of the `OCPI-from`
+  headers when the request has them. `PUT /sessions/{session_id}/charging_preferences` answers `NOT_POSSIBLE`;
+  a session that the peer does not see is `404` with `2003`. The sessions come from the domain events
+  `session.started`, `session.updated` and `session.completed`, and the CDRs from `cdr.created`, through the
+  consumer of `[ocpi.push]`: a transaction at a location of an OCPI party of its org whose token an eMSP
+  authorized there (an authorization that has not expired and that no other session took, the newest first) or
+  sent for the party is an OCPI session with the id of its own; the session of a local token is not one. A new
+  session and its end are a `PUT` to the eMSP of the token (`OCPI-to-*`, also through a hub); the changes while
+  it runs are one `PATCH` (without the charging periods) at most every `push_min_interval`, and a session whose
+  rendering did not change is not written or sent. Every CDR of such a session (also the credit CDR and the new
+  CDR of a correction) is a `POST` of the CDR with its OCPI id, as it was rendered when it was made; it is never
+  given up while it fails (not even after `max_age`), and the `Location` header of the answer is kept. The CDRs
+  have no tariffs yet. The transactions, the CDRs and the charge stations are never changed by this, and an
+  error only makes the event come again later. Without NATS nothing is projected and the GETs serve what was
+  stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
+  new is projected for a tenant whose data is being purged. The authorizations are deleted a week after they
+  were made, once a day.
 * `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
   the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`).
 * Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
@@ -1876,6 +1900,7 @@ The datasets, in the order of the file (what other rows refer to comes first):
 | `trust_anchors`, `station_certificates` | The CA certificates of the org and the certificates that were issued to its charge stations (certificates only, never a key) |
 | `files` | What is known about the files of the org (not their content) |
 | `ocpi_tenant_parties`, `ocpi_connections` | The CPO parties of the org in the multi-party OCPI role and their connections to OCPI peers, without their tokens |
+| `ocpi_authorizations`, `ocpi_sessions`, `ocpi_cdrs` | The authorizations of roaming tokens by eMSPs (with the OCPI token that the eMSP sent), and the OCPI sessions and CDRs as they were sent |
 | `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org (single-party mode) |
 
 The rows are those of the org itself, never those of the orgs below or above it. A
@@ -1924,8 +1949,8 @@ table or a column of the schema is neither exported nor left out with a reason.
 **Masking.** The identifiers of tokens are masked like in the message log: of an
 identifier only its last 4 characters are shown, and one of 4 characters or less not at
 all. That holds for the uid, the contract id, the visual number and the group id of a
-token, wherever they are: in the tokens, the sessions, the CDRs, the reservations, the
-local authorization lists, the session rules for a token and their events, and in the
+token, wherever they are: in the tokens, the sessions, the CDRs, the OCPI authorizations,
+sessions and CDRs, the reservations, the local authorization lists, the session rules for a token and their events, and in the
 payloads, results and progress of the commands. A request with the body
 `{"unmasked": true}` asks for an export with the identifiers as they are. It needs the
 permission `cpms.message_log.read_sensitive` on top; without it the request is answered
@@ -2233,7 +2258,8 @@ that is in another org now), its CDRs, tokens and token groups, tariffs with the
 versions, locations, EVSEs and connectors, reservations, charging profiles, commands,
 session rules, the status history, the presence ledger, the message log, the trust
 anchors and the certificates issued for its stations, its OCPI parties, connections
-(with their push queues, sync state and hub parties), location index and registrations,
+(with their push queues, sync state and hub parties), authorizations, sessions, CDRs,
+location index and registrations,
 its files with their credentials, its export jobs, and its domain events
 that were published. Nothing
 of another org: a session of another org on a charge station that is in the purged org

@@ -14,7 +14,8 @@ import (
 // DefaultConsumer is the durable name of the consumer of the events that make pushes.
 const DefaultConsumer = "maeve-ocpi-push"
 
-// Subjects are the subjects of the events that the Enqueuer handles, for the subject
+// Subjects are the subjects of the events that the Enqueuer handles (the session events
+// and the new CDRs for its SessionProjector), for the subject
 // prefix of the events (events.DefaultSubjectPrefix).
 func Subjects(prefix string) []string {
 	return []string{
@@ -22,6 +23,10 @@ func Subjects(prefix string) []string {
 		prefix + "." + events.TypeConnectorStatusChanged + ".>",
 		prefix + "." + events.TypeStationConnected + ".>",
 		prefix + "." + events.TypeStationDisconnected + ".>",
+		prefix + "." + events.TypeSessionStarted + ".>",
+		prefix + "." + events.TypeSessionUpdated + ".>",
+		prefix + "." + events.TypeSessionCompleted + ".>",
+		prefix + "." + events.TypeCdrCreated + ".>",
 	}
 }
 

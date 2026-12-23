@@ -135,13 +135,16 @@ type Store struct {
 	// the multi-party OCPI data: the parties by id; the connections, and their module
 	// syncs and hub parties, by the canonical text of the connection id; the push queue
 	// by id, and the id of the last item; the location index by location id
-	ocpiParties       map[string]*store.OcpiTenantParty
-	ocpiConnections   map[string]*store.OcpiConnection
-	ocpiModuleSyncs   map[string]map[ocpiModuleSyncKey]*store.OcpiModuleSync
-	ocpiHubParties    map[string]map[ocpiHubPartyKey]*store.OcpiHubParty
-	ocpiPushes        map[int64]*store.OcpiPushItem
-	ocpiPushSeq       int64
-	ocpiLocationIndex map[string]*store.OcpiLocationIndexEntry
+	ocpiParties        map[string]*store.OcpiTenantParty
+	ocpiConnections    map[string]*store.OcpiConnection
+	ocpiModuleSyncs    map[string]map[ocpiModuleSyncKey]*store.OcpiModuleSync
+	ocpiHubParties     map[string]map[ocpiHubPartyKey]*store.OcpiHubParty
+	ocpiPushes         map[int64]*store.OcpiPushItem
+	ocpiPushSeq        int64
+	ocpiLocationIndex  map[string]*store.OcpiLocationIndexEntry
+	ocpiAuthorizations map[string]*store.OcpiAuthorization
+	ocpiSessions       map[string]*store.OcpiSessionRecord
+	ocpiCdrs           map[string]*store.OcpiCdrRecord
 }
 
 // Option configures a Store.
@@ -242,6 +245,9 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		ocpiHubParties:                   make(map[string]map[ocpiHubPartyKey]*store.OcpiHubParty),
 		ocpiPushes:                       make(map[int64]*store.OcpiPushItem),
 		ocpiLocationIndex:                make(map[string]*store.OcpiLocationIndexEntry),
+		ocpiAuthorizations:               make(map[string]*store.OcpiAuthorization),
+		ocpiSessions:                     make(map[string]*store.OcpiSessionRecord),
+		ocpiCdrs:                         make(map[string]*store.OcpiCdrRecord),
 	}
 	for _, opt := range opts {
 		opt(s)

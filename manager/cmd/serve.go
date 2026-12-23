@@ -247,6 +247,8 @@ the gateway and send appropriate responses.`,
 				Locations:     settings.OcpiLocations,
 				Assets:        settings.Storage,
 				LocationIndex: settings.Storage,
+				Sessions:      settings.Storage,
+				Cdrs:          settings.Storage,
 				Clock:         clock.RealClock{},
 				Config:        settings.OcpiCpo,
 			})))

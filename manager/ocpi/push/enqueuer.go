@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/utils/clock"
@@ -26,6 +27,8 @@ type Enqueuer struct {
 	Index       store.OcpiLocationIndexStore
 	Assets      store.AssetStore
 	Clock       clock.PassiveClock
+	// Sessions gets the session events and the new CDRs; nil ignores them.
+	Sessions SessionProjector
 }
 
 // Handle enqueues the pushes of the event of the org; it ignores the types it does not
@@ -67,6 +70,28 @@ func (e *Enqueuer) Handle(ctx context.Context, eventType, orgId string, payload 
 			return fmt.Errorf("decode %s: %w", eventType, err)
 		}
 		return e.stationChanged(ctx, d.StationKey, d.DisconnectedAt)
+	case events.TypeSessionStarted, events.TypeSessionUpdated, events.TypeSessionCompleted:
+		if e.Sessions == nil {
+			return nil
+		}
+		// the three payloads name the transaction alike
+		var d struct {
+			StationKey    string `json:"station_key"`
+			TransactionId string `json:"transaction_id"`
+		}
+		if err := json.Unmarshal(payload, &d); err != nil {
+			return fmt.Errorf("decode %s: %w", eventType, err)
+		}
+		return e.Sessions.OnSessionEvent(ctx, orgId, d.StationKey, d.TransactionId, strings.TrimPrefix(eventType, "session."))
+	case events.TypeCdrCreated:
+		if e.Sessions == nil {
+			return nil
+		}
+		var d events.CdrCreatedData
+		if err := json.Unmarshal(payload, &d); err != nil {
+			return fmt.Errorf("decode %s: %w", eventType, err)
+		}
+		return e.Sessions.OnCdrCreated(ctx, orgId, d.CdrId)
 	}
 	return nil
 }

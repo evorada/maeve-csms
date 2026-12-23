@@ -41,14 +41,21 @@ func latest(a, b time.Time) time.Time {
 // validate checks a rendered object against a definition of the location schema.
 func validate(t *testing.T, definition string, v any) {
 	t.Helper()
+	validateIn(t, "location.schema.json", definition, v)
+}
+
+// validateIn checks a rendered object against a definition of a schema of
+// ../v221/testdata/schemas.
+func validateIn(t *testing.T, file, definition string, v any) {
+	t.Helper()
 	doc, err := json.Marshal(v)
 	require.NoError(t, err)
-	raw, err := os.ReadFile(filepath.Join("..", "v221", "testdata", "schemas", "location.schema.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "v221", "testdata", "schemas", file))
 	require.NoError(t, err)
 	compiler := jsonschema.NewCompiler()
 	compiler.Draft = jsonschema.Draft7
-	require.NoError(t, compiler.AddResource("location.schema.json", bytes.NewReader(raw)))
-	schema, err := compiler.Compile("location.schema.json#/definitions/" + definition)
+	require.NoError(t, compiler.AddResource(file, bytes.NewReader(raw)))
+	schema, err := compiler.Compile(file + "#/definitions/" + definition)
 	require.NoError(t, err)
 	value, err := jsonschema.DecodeJSON(bytes.NewReader(doc))
 	require.NoError(t, err)

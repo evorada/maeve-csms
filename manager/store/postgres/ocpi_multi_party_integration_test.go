@@ -24,6 +24,10 @@ func TestOcpiMultiPartyStore(t *testing.T) {
 	storetest.TestOcpiMultiPartyStore(t, emptyTestStore)
 }
 
+func TestOcpiSessionStore(t *testing.T) {
+	storetest.TestOcpiSessionStore(t, emptyTestStore)
+}
+
 // Two workers that claim from the push queue at the same time never get the same item:
 // the claim skips the rows that the other one has locked.
 func TestOcpiPushClaimsOfConcurrentWorkersAreDisjoint(t *testing.T) {
