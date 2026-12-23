@@ -61,6 +61,8 @@ func integrationStore(t *testing.T) *postgres.Store {
 			Image:        integrationPostgresImage,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_DB": "maeve_test", "POSTGRES_USER": "test", "POSTGRES_PASSWORD": "test"},
+			// no disk sync: only a crash of the server loses data, and the container ends with the test
+			Cmd: []string{"postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"},
 			WaitingFor: wait.ForAll(
 				wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 				wait.ForListeningPort("5432/tcp"),

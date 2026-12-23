@@ -33,6 +33,8 @@ func setupTestDB(t *testing.T) *testDB {
 			"POSTGRES_USER":     "test",
 			"POSTGRES_DB":       "maeve_test",
 		},
+		// no disk sync: only a crash of the server loses data, and the container ends with the test
+		Cmd: []string{"postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"},
 		WaitingFor: wait.ForLog("database system is ready to accept connections").
 			WithOccurrence(2).
 			WithStartupTimeout(30 * time.Second),
