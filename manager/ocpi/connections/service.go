@@ -398,8 +398,9 @@ func (s *Service) Update(ctx context.Context, orgId, id string, in UpdateInput) 
 // not. When the peer may have taken B' (no answer, a timeout, HTTP 5xx, or an answer that
 // cannot be used), both keep working until the next rotation, new credentials of the
 // peer or a close, and the old token C stays ours. A rotation that starts while an older
-// token still works drops that one. A failure sets the last error and returns a 502
-// Error.
+// token still works drops that one. When the peer answers with the codes of another peer
+// (checkRoles), the tokens are rotated and it keeps the roles that it had. A failure sets
+// the last error and returns a 502 Error.
 func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.OcpiConnection, error) {
 	conn, err := s.connection(ctx, orgId, id)
 	if err != nil {
@@ -432,13 +433,6 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	hctx, cancel := context.WithTimeout(ctx, s.handshakeTimeout())
 	defer cancel()
 	found, answer, peerErr, mayHold := s.rotateWithPeer(hctx, conn, s.OwnCredentials(tenant, p, tokenB))
-	if peerErr == nil {
-		if err := s.checkRoles(store.WithPrimaryReads(ctx), conn, found.roles); errors.Is(err, errRoleTaken) {
-			peerErr = peerFailed(v221.StatusUnableToUseClient, "the credentials of the peer: "+err.Error())
-		} else if err != nil {
-			return nil, err
-		}
-	}
 	if peerErr != nil {
 		msg := "the rotation of the token failed: " + peerErr.Message
 		if mayHold {
@@ -461,13 +455,27 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	if err != nil {
 		return nil, err
 	}
-	return s.updateRoles(ctx, conn, found.roles, func(c *store.OcpiConnection) error {
+	var refused *string
+	change := func(c *store.OcpiConnection) error {
 		found.apply(c)
-		c.OutboundToken, c.PreviousInboundTokenHash, c.LastError = &sealedC, nil, nil
+		c.OutboundToken, c.PreviousInboundTokenHash, c.LastError = &sealedC, nil, refused
 		return nil
-	}, func(c *store.OcpiConnection) []events.Event {
+	}
+	eventsOf := func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.established(c, p, events.OcpiConnectionUpdated)}
-	})
+	}
+	rotated, err := s.updateRoles(ctx, conn, found.roles, change, eventsOf)
+	if !errors.Is(err, errRoleTaken) {
+		return rotated, err
+	}
+	// the peer takes its new token only by now
+	msg := "the token was rotated, but the new roles of the peer were refused: " + err.Error()
+	slog.Warn("ocpi: the new roles of a peer were refused", "connection_id", conn.Id, "err", err)
+	found.roles, refused = nil, &msg
+	if _, err := s.update(ctx, conn, change, eventsOf); err != nil {
+		return nil, err
+	}
+	return nil, &Error{OcpiCode: v221.StatusUnableToUseClient, HTTPStatus: http.StatusBadGateway, Message: msg}
 }
 
 // rotateWithPeer puts our new credentials to the peer. With an error, mayHold reports

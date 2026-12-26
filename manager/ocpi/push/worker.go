@@ -88,6 +88,7 @@ type Worker struct {
 	Clock          clock.Clock
 	Config         Config
 
+	idle  sync.Mutex // held by the idle worker that looks for the next due push
 	mu    sync.Mutex
 	conns map[string]cachedConnection
 }
@@ -117,18 +118,32 @@ func (w *Worker) Run(ctx context.Context) error {
 // push starts when it is sent and a slow peer holds up nobody else.
 func (w *Worker) sendDue(ctx context.Context) {
 	for ctx.Err() == nil {
-		n, err := w.claimAndSend(ctx, 1)
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("ocpi push: claim the due pushes", "err", err)
+		item := w.Claim(ctx)
+		if item == nil {
+			item = w.awaitDue(ctx)
 		}
-		if n > 0 {
-			continue
+		if item != nil {
+			w.Process(ctx, item)
+		}
+	}
+}
+
+// awaitDue claims a push every PollInterval until there is one; nil when ctx is done. One
+// idle worker does so at a time. The next one starts as soon as this one has a push, so
+// that many pushes that get due at once do not wait for a PollInterval each.
+func (w *Worker) awaitDue(ctx context.Context) *store.OcpiPushItem {
+	w.idle.Lock()
+	defer w.idle.Unlock()
+	for ctx.Err() == nil {
+		if item := w.Claim(ctx); item != nil {
+			return item
 		}
 		select {
 		case <-ctx.Done():
 		case <-w.Clock.After(w.Config.PollInterval):
 		}
 	}
+	return nil
 }
 
 // sendAnswers claims the pushes that a driver waits for (RetryPolicy.Answer) every
@@ -152,7 +167,7 @@ func (w *Worker) sendAnswers(ctx context.Context) {
 			slog.Warn("ocpi push: claim the due answers", "err", err)
 		}
 		for _, item := range items {
-			sends.Go(func() { w.process(ctx, item) })
+			sends.Go(func() { w.Process(ctx, item) })
 		}
 		select {
 		case <-ctx.Done():
@@ -221,35 +236,17 @@ func (w *Worker) countDue(ctx context.Context) {
 	pushesDue.Set(float64(n))
 }
 
-// ProcessOnce claims up to Workers due pushes, sends them and returns how many they were.
-func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
-	return w.claimAndSend(ctx, max(1, w.Config.Workers))
-}
-
-// claimAndSend claims up to limit due pushes, at most PerConnectionInFlight in flight to
-// one connection, and sends them at once; those of one object one after the other in
-// their order.
-func (w *Worker) claimAndSend(ctx context.Context, limit int) (int, error) {
-	items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, limit, max(1, w.Config.PerConnectionInFlight))
-	if err != nil {
-		return 0, err
+// Claim claims the next due push of a connection with less than PerConnectionInFlight in
+// flight; nil when there is none.
+func (w *Worker) Claim(ctx context.Context) *store.OcpiPushItem {
+	items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, 1, max(1, w.Config.PerConnectionInFlight))
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("ocpi push: claim the due pushes", "err", err)
 	}
-	type key struct{ connection, module, object string }
-	byKey := map[key][]*store.OcpiPushItem{}
-	for _, item := range items {
-		k := key{item.ConnectionId, item.Module, item.ObjectKey}
-		byKey[k] = append(byKey[k], item)
+	if len(items) == 0 {
+		return nil
 	}
-	var sends sync.WaitGroup
-	for _, group := range byKey {
-		sends.Go(func() {
-			for _, item := range group {
-				w.process(ctx, item)
-			}
-		})
-	}
-	sends.Wait()
-	return len(items), nil
+	return items[0]
 }
 
 // policy is the policy of the module; the zero one when nothing renders it.
@@ -260,8 +257,8 @@ func (w *Worker) policy(module string) RetryPolicy {
 	return RetryPolicy{}
 }
 
-// process sends one push and records how it went.
-func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
+// Process sends a claimed push and records how it went.
+func (w *Worker) Process(ctx context.Context, item *store.OcpiPushItem) {
 	// the push can be claimed before a read replica has its object
 	ctx = store.WithPrimaryReads(ctx)
 	// what the store is told stays told when ctx ends during the call

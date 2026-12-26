@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	clocktest "k8s.io/utils/clock/testing"
 
@@ -68,6 +69,23 @@ type fixture struct {
 	evses    int // EVSEs so far
 }
 
+// primaryReads is the store, with a check that the reads that follow an event or a claimed
+// push are of the primary: a read replica may not have the object yet.
+type primaryReads struct {
+	*inmemory.Store
+	t *testing.T
+}
+
+func (s primaryReads) GetOcpiTenantParty(ctx context.Context, id string) (*store.OcpiTenantParty, error) {
+	assert.True(s.t, store.PrimaryReads(ctx), "the party is read from the primary")
+	return s.Store.GetOcpiTenantParty(ctx, id)
+}
+
+func (s primaryReads) GetAssetLocation(ctx context.Context, id string) (*store.AssetLocation, error) {
+	assert.True(s.t, store.PrimaryReads(ctx), "the location is read from the primary")
+	return s.Store.GetAssetLocation(ctx, id)
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -90,7 +108,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{store: s, clock: clk, emsp: emsp, sealer: sealer, events: &recorder{}}
 	selector := &tariffs.Selector{Tariffs: s, Tenants: render.TenantConfigs{Tenants: s}}
 	f.worker = &push.Worker{
-		Pushes: s, Connections: s, Parties: s, Tenants: s, Client: client,
+		Pushes: s, Connections: s, Parties: primaryReads{s, t}, Tenants: s, Client: client,
 		Renderers: map[v221.ModuleID]push.Renderer{
 			v221.ModuleLocations: &push.LocationsRenderer{
 				Assets:    s,
@@ -107,7 +125,7 @@ func newFixture(t *testing.T) *fixture {
 		Config: push.Config{Workers: 50, BatchSize: 50, PerConnectionInFlight: 50, PollInterval: time.Second, Lease: 2 * time.Minute,
 			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour, DeferWhileHeld: 5 * time.Minute},
 	}
-	f.enqueuer = &push.Enqueuer{Pushes: s, Connections: s, Index: s, Assets: s, Clock: clk, Tariffs: selector, Events: f.events}
+	f.enqueuer = &push.Enqueuer{Pushes: s, Connections: s, Index: s, Assets: primaryReads{s, t}, Clock: clk, Tariffs: selector, Events: f.events}
 	return f
 }
 
@@ -175,11 +193,20 @@ func (f *fixture) enqueue(t *testing.T, conn *store.OcpiConnection, objectKey st
 		ConnectionId: conn.Id, Module: "locations", ObjectKey: objectKey, Operation: op}))
 }
 
+// process claims the pushes that are due, sends them at once and returns how many they were.
 func (f *fixture) process(t *testing.T) int {
 	t.Helper()
-	n, err := f.worker.ProcessOnce(context.Background())
-	require.NoError(t, err)
-	return n
+	ctx := context.Background()
+	var items []*store.OcpiPushItem
+	for item := f.worker.Claim(ctx); item != nil; item = f.worker.Claim(ctx) {
+		items = append(items, item)
+	}
+	var sends sync.WaitGroup
+	for _, item := range items {
+		sends.Go(func() { f.worker.Process(ctx, item) })
+	}
+	sends.Wait()
+	return len(items)
 }
 
 func (f *fixture) pushes(t *testing.T, conn *store.OcpiConnection, status store.OcpiPushStatus) []*store.OcpiPushItem {

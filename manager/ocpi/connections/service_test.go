@@ -961,9 +961,18 @@ func TestAPeerCannotTakeTheCodesOfAnother(t *testing.T) {
 	assert.False(t, e.get(t, attacker.Id).HasPeerParty("NL", "EMS"))
 
 	e.roles("BAD", "EMS")
+	oldToken := e.emsp.OurToken()
 	_, err = e.svc.RotateToken(ctx, testOrg, attacker.Id)
 	assert.ErrorContains(t, err, "NL*EMS", "the answer to a rotation of ours")
-	assert.False(t, e.get(t, attacker.Id).HasPeerParty("NL", "EMS"))
+	assert.Equal(t, http.StatusBadGateway, asError(t, err).HTTPStatus)
+	after := e.get(t, attacker.Id)
+	assert.False(t, after.HasPeerParty("NL", "EMS"))
+	assert.True(t, after.HasPeerParty("NL", "BAD"), "it keeps the roles that it had")
+	require.NotNil(t, after.LastError)
+	assert.Contains(t, *after.LastError, "NL*EMS")
+	assert.True(t, e.emsp.Accepts(e.outbound(t, after)), "we call it with its new token")
+	assert.True(t, e.works(t, e.emsp.OurToken()))
+	assert.False(t, e.works(t, oldToken), "the rotation is done")
 
 	// what the victim did over its connection stays its own after it closed
 	_, err = e.svc.Unregister(ctx, testOrg, victim.Id)
