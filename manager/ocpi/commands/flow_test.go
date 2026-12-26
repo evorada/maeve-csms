@@ -238,8 +238,9 @@ func (m *manager) push(t *testing.T) {
 		return len(evs), nil
 	})
 	require.NoError(t, err)
-	_, err = m.OcpiPushWorker.ProcessOnce(ctx)
-	require.NoError(t, err)
+	for item := m.OcpiPushWorker.Claim(ctx); item != nil; item = m.OcpiPushWorker.Claim(ctx) {
+		m.OcpiPushWorker.Process(ctx, item)
+	}
 }
 
 // toEmsp are the requests with the method ("" is any) under the path.

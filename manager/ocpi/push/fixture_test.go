@@ -193,11 +193,20 @@ func (f *fixture) enqueue(t *testing.T, conn *store.OcpiConnection, objectKey st
 		ConnectionId: conn.Id, Module: "locations", ObjectKey: objectKey, Operation: op}))
 }
 
+// process claims the pushes that are due, sends them at once and returns how many they were.
 func (f *fixture) process(t *testing.T) int {
 	t.Helper()
-	n, err := f.worker.ProcessOnce(context.Background())
-	require.NoError(t, err)
-	return n
+	ctx := context.Background()
+	var items []*store.OcpiPushItem
+	for item := f.worker.Claim(ctx); item != nil; item = f.worker.Claim(ctx) {
+		items = append(items, item)
+	}
+	var sends sync.WaitGroup
+	for _, item := range items {
+		sends.Go(func() { f.worker.Process(ctx, item) })
+	}
+	sends.Wait()
+	return len(items)
 }
 
 func (f *fixture) pushes(t *testing.T, conn *store.OcpiConnection, status store.OcpiPushStatus) []*store.OcpiPushItem {

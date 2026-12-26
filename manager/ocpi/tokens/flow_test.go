@@ -163,8 +163,9 @@ func (m *manager) push(t *testing.T) {
 		return len(evs), nil
 	})
 	require.NoError(t, err)
-	_, err = m.OcpiPushWorker.ProcessOnce(ctx)
-	require.NoError(t, err)
+	for item := m.OcpiPushWorker.Claim(ctx); item != nil; item = m.OcpiPushWorker.Claim(ctx) {
+		m.OcpiPushWorker.Process(ctx, item)
+	}
 }
 
 // A driver of an eMSP charges: the eMSP sends the token, the station presents it, and the

@@ -22,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/internal/ocpitest"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 )
 
 func TestPushOfALocation(t *testing.T) {
@@ -261,7 +262,8 @@ func TestPushesOfOneObjectGoInTheirOrder(t *testing.T) {
 	f.enqueue(t, conn, loc.Id+"/"+evse.Id, store.OcpiPushPut)
 	f.clock.Step(2 * time.Second)
 
-	assert.Equal(t, 2, f.process(t))
+	assert.Equal(t, 1, f.process(t), "the second waits for the first")
+	assert.Equal(t, 1, f.process(t))
 	var methods []string
 	for _, r := range f.emsp.Requests() {
 		methods = append(methods, r.Method)
@@ -346,6 +348,54 @@ func TestAPeerThatHangsDoesNotHoldUpTheOthers(t *testing.T) {
 	}()
 	assert.Eventually(t, func() bool { return len(f.emsp.RequestsTo(http.MethodPut, locationsPath+"LOC9")) == 1 }, 3*time.Second, 10*time.Millisecond)
 	assert.Len(t, f.pushes(t, slow, store.OcpiPushInFlight), 2, "the others are not claimed before they can be sent")
+	cancel()
+	<-stopped
+}
+
+// claims counts the claims of the workers, without those of the answers.
+type claims struct {
+	*inmemory.Store
+	n atomic.Int32
+}
+
+func (c *claims) ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit, maxPerConnection int, modules ...string) ([]*store.OcpiPushItem, error) {
+	if len(modules) == 0 {
+		c.n.Add(1)
+	}
+	return c.Store.ClaimOcpiPushes(ctx, now, lease, limit, maxPerConnection, modules...)
+}
+
+func TestOneIdleWorkerLooksForPushes(t *testing.T) {
+	const workers = 16
+	f := newFixture(t)
+	counted := &claims{Store: f.store}
+	f.worker.Pushes, f.worker.Clock = counted, clock.RealClock{}
+	f.worker.Config.Workers, f.worker.Config.PollInterval = workers, 200*time.Millisecond
+	hanging := make(chan struct{})
+	peerServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hanging }))
+	t.Cleanup(peerServer.Close)
+	t.Cleanup(func() { close(hanging) })
+	conn := f.connection(t, store.OcpiConnectionKindDirect)
+	f.update(t, conn, func(c *store.OcpiConnection) {
+		c.PeerEndpoints = []store.OcpiPeerEndpoint{{Identifier: "locations", Role: "RECEIVER", Url: peerServer.URL + "/locations"}}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = f.worker.Run(ctx)
+	}()
+	time.Sleep(time.Second)
+	// one of each worker at the start, then one in a PollInterval
+	assert.LessOrEqual(t, counted.n.Load(), int32(workers+6))
+
+	for i := range workers {
+		loc, _ := f.location(t, fmt.Sprintf("LOC%d", i), true)
+		f.enqueue(t, conn, loc.Id, store.OcpiPushPut)
+	}
+	assert.Eventually(t, func() bool { return len(f.pushes(t, conn, store.OcpiPushInFlight)) == workers },
+		1500*time.Millisecond, 10*time.Millisecond, "every worker sends, not one more in each PollInterval")
 	cancel()
 	<-stopped
 }
