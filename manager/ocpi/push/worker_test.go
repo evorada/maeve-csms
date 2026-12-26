@@ -367,6 +367,10 @@ func TestTheErrorOfAPeerCanBeStored(t *testing.T) {
 		assert.NotContains(t, *items[0].LastError, "\x00")
 		assert.Contains(t, *items[0].LastError, "üü")
 		assert.LessOrEqual(t, len(*items[0].LastError), 500)
+		syncs, err := f.store.ListOcpiModuleSyncs(context.Background(), conn.Id)
+		require.NoError(t, err)
+		require.Len(t, syncs, 1)
+		assert.Equal(t, items[0].LastError, syncs[0].LastError, "and with the sync of the module")
 		f.clock.Step(time.Hour)
 	}
 }

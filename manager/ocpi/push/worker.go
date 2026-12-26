@@ -351,7 +351,7 @@ func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
 	case tooOld(now):
 		w.fail(sctx, conn, item, "given up after "+policy.MaxAge.String()+": "+peer.Failure(resp, err), policy)
 	default:
-		msg := peer.Failure(resp, err)
+		msg := truncate(peer.Failure(resp, err))
 		w.retry(sctx, item, item.Operation, now.Add(w.backoff(item.Attempts)), msg)
 		w.record(sctx, conn, item, &msg, policy, false)
 	}

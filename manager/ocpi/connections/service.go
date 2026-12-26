@@ -671,7 +671,8 @@ func (s *Service) StartConnectedHooks(ctx context.Context, connectionId string) 
 	if len(s.OnConnected) == 0 {
 		return
 	}
-	base := peer.WithCorrelationID(context.Background(), peer.CorrelationIDFrom(ctx))
+	// a read replica may not have the connection as it was just stored
+	base := store.WithPrimaryReads(peer.WithCorrelationID(context.Background(), peer.CorrelationIDFrom(ctx)))
 	s.hooks.Add(1)
 	go func() {
 		defer s.hooks.Done()

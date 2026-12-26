@@ -86,7 +86,8 @@ func newEnv(t *testing.T) *env {
 		Tenants: s, Parties: s, Connections: s, Pushes: s, Tokens: s, Tx: fx.Tx, Events: fx.Events.Emitter.(*events.OutboxEmitter),
 		Peer: client, Sealer: sealer, Clock: clk,
 		Config: connections.Config{PublicURLTemplate: testTemplate, InternalHostSuffix: testSuffix, HandshakeTimeout: 5 * time.Second},
-		OnConnected: []connections.ConnectedHook{{Module: "tokens", Direction: store.OcpiSyncPull, Run: func(_ context.Context, c *store.OcpiConnection) error {
+		OnConnected: []connections.ConnectedHook{{Module: "tokens", Direction: store.OcpiSyncPull, Run: func(ctx context.Context, c *store.OcpiConnection) error {
+			assert.True(t, store.PrimaryReads(ctx), "a replica may not have the new connection yet")
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.hooks = append(e.hooks, c.Id)
