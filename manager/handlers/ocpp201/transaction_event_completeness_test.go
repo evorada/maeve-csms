@@ -728,3 +728,31 @@ func TestSessionUpdatedHasThePowerAndTheStateOfCharge(t *testing.T) {
 	assert.Equal(t, makePtr(11_000.0), data.PowerW)
 	assert.Equal(t, makePtr(55.0), data.SocPercent)
 }
+
+// A station may leave the reading out of the Started event: the first reading that comes
+// is the meter start, else the transaction would escape the energy limits.
+func TestTheFirstReadingIsTheMeterStart(t *testing.T) {
+	f := newTariffFixture(t)
+	reading := func(minute, wh int, context types.ReadingContextEnumType) []types.MeterValueType {
+		return []types.MeterValueType{meterValueAt(sessionMinute(minute), registerValue(float64(wh), "Wh", 0, context))}
+	}
+	periodic := types.ReadingContextEnumTypeSamplePeriodic
+	f.send(t, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-1", "RFID0001", 1))
+	updated := transactionEvent(types.TransactionEventEnumTypeUpdated, "tx-1", "", 1, 1)
+	updated.MeterValue = reading(1, 100_000, periodic)
+	assert.Equal(t, makePtr(int64(100_000)), f.send(t, updated).MeterStartWh)
+	updated = transactionEvent(types.TransactionEventEnumTypeUpdated, "tx-1", "", 2, 1)
+	updated.MeterValue = reading(2, 140_000, periodic)
+	assert.Equal(t, makePtr(int64(100_000)), f.send(t, updated).MeterStartWh)
+	ended := transactionEvent(types.TransactionEventEnumTypeEnded, "tx-1", "", 3, 1)
+	ended.MeterValue = reading(3, 150_000, types.ReadingContextEnumTypeTransactionEnd)
+	assert.Equal(t, makePtr(int64(50_000)), f.send(t, ended).EnergyWh)
+
+	// only a meter stop: the energy is not known, it is not 0
+	f.send(t, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-2", "RFID0001", 1))
+	ended = transactionEvent(types.TransactionEventEnumTypeEnded, "tx-2", "", 1, 1)
+	ended.MeterValue = reading(3, 150_000, types.ReadingContextEnumTypeTransactionEnd)
+	transaction := f.send(t, ended)
+	assert.Nil(t, transaction.MeterStartWh)
+	assert.Nil(t, transaction.EnergyWh)
+}

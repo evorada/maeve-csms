@@ -483,7 +483,7 @@ func TestOnSessionEnergyStopsASessionThatCrossesTheLimit(t *testing.T) {
 	evt := recorded[0]
 	assert.Equal(t, rule.Id, evt.RuleId)
 	assert.Equal(t, store.SessionRuleStageStop, evt.Stage)
-	assert.Equal(t, "stop:0193b2c4-0000-7000-8000-0000000000a7:live", evt.DedupeKey)
+	assert.Equal(t, "stop:"+testStation+":0193b2c4-0000-7000-8000-0000000000a7:live", evt.DedupeKey)
 	assert.Equal(t, ptr("0193b2c4-0000-7000-8000-0000000000a7"), evt.TransactionId)
 	assert.Equal(t, ptr("TAG1"), evt.TokenUid)
 	assert.Equal(t, ptr(1), evt.ConnectorId)
@@ -594,7 +594,7 @@ func TestOnSessionEnergyInDryRun(t *testing.T) {
 	recorded := f.ruleEvents()
 	require.Len(t, recorded, 1)
 	assert.True(t, recorded[0].DryRun)
-	assert.Equal(t, "stop:0193b2c4-0000-7000-8000-0000000000a7:dry", recorded[0].DedupeKey)
+	assert.Equal(t, "stop:"+testStation+":0193b2c4-0000-7000-8000-0000000000a7:dry", recorded[0].DedupeKey)
 	assert.Nil(t, recorded[0].CommandId)
 	published := f.events.Take(t)
 	require.Len(t, published, 1)
@@ -659,6 +659,14 @@ func TestOnSessionEnergyStopsAnOcpp201Session(t *testing.T) {
 
 	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, s, 1_100))
 	assert.Len(t, f.commands(), 1, "stopped once")
+
+	// the ids of 2.0.1 transactions are unique per station only
+	other := s
+	other.StationKey = "k7f2.CP002"
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, other, 1_000))
+	found = f.commands()
+	require.Len(t, found, 2, "a session with the same id at another station is stopped too")
+	assert.ElementsMatch(t, []string{testStation, other.StationKey}, []string{found[0].StationKey, found[1].StationKey})
 }
 
 func TestOnSessionEnergyOfASessionThatCannotBeStopped(t *testing.T) {

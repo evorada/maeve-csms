@@ -317,7 +317,7 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 		rule:          rule,
 		stage:         store.SessionRuleStageStop,
 		dryRun:        params.DryRun,
-		dedupeKey:     "stop:" + s.TransactionId + ":" + mode(params.DryRun),
+		dedupeKey:     sessionDedupeKey(store.SessionRuleStageStop, s, params.DryRun),
 		stationKey:    s.StationKey,
 		connectorId:   s.ConnectorId,
 		transactionId: &transactionId,
@@ -533,6 +533,12 @@ func period(t time.Time, params *store.EnergyLimitParams) (start, end time.Time,
 // limitWh returns the limit of an energy limit in Wh.
 func limitWh(params *store.EnergyLimitParams) int64 {
 	return int64(math.Round(params.LimitKwh * 1000))
+}
+
+// sessionDedupeKey is the dedupe key of a stage of a rule for a session. The transaction
+// ids of OCPP 2.0.1 are unique per charge station only.
+func sessionDedupeKey(stage store.SessionRuleStage, s SessionRef, dryRun bool) string {
+	return string(stage) + ":" + s.StationKey + ":" + s.TransactionId + ":" + mode(dryRun)
 }
 
 // mode is the part of a dedupe key that tells a rule in dry run from one that acts, so
