@@ -12,14 +12,20 @@ EVEREST_DIR="$CSMS_DIR/e2e_tests"
 TEST_DIR="$CSMS_DIR/e2e_tests/test_driver"
 
 
+# docker compose for the CSMS, whose gateway trusts the CA of the tests
+csms_compose() {
+    docker compose -f "$CSMS_DIR/docker-compose.yml" -f "$CSMS_DIR/e2e_tests/docker-compose.maeve.yml" "$@"
+}
+
 # Function to start Docker Compose
 start_docker_compose_for_maeve_csms() {
     cd "$CSMS_DIR"
     (cd config/certificates && make)
     chmod 755 $CSMS_DIR/config/certificates/csms.key
+    "$SCRIPT_DIR/everest/scripts/generate-local-pki.sh" || exit 1
     export USER_ID=$(id -u)
     export GROUP_ID=$(id -g)
-    docker compose up -d
+    csms_compose up -d
     if [ $? -eq 0 ]; then
         echo "Docker Compose started successfully"
     else
@@ -51,7 +57,7 @@ stop_docker_compose_for_everest() {
 }
 
 stop_docker_compose_for_maeve_csms() {
-    cd "$CSMS_DIR" && docker compose down
+    cd "$CSMS_DIR" && csms_compose down
 }
 
 # Function to check health endpoint
@@ -83,9 +89,9 @@ run_tests() {
     cd "$CSMS_DIR"
 
     echo "=== CSMS Manager Logs ==="
-    docker compose logs --no-color manager 2>&1 | tail -200
+    csms_compose logs --no-color manager 2>&1 | tail -200
     echo "=== CSMS Gateway Logs ==="
-    docker compose logs --no-color gateway 2>&1 | tail -100
+    csms_compose logs --no-color gateway 2>&1 | tail -100
     echo "=== EVerest Manager Logs ==="
     cd "$EVEREST_DIR" && docker compose logs --no-color manager 2>&1 | tail -100
     echo "=== End of Logs ==="

@@ -17,7 +17,8 @@ Runs end-to-end tests against Everest (Charge station and EV simulator) along wi
 ./run-e2e-tests.sh
 ```
 
+The tests need no outside service but the Docker images: `everest/scripts/generate-local-pki.sh` makes a CA and the
+certificates of the charge station and the EV on every run, and `docker-compose.maeve.yml` has the gateway trust that CA.
 
-
-
-
+`TestISO15118Charge` (Plug and Charge) is skipped. It needs contract certificates of the
+[Hubject test PKI](https://hubject.stoplight.io/), which `everest/scripts/setup-everest.sh -b <token>` requests.
