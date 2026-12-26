@@ -12,30 +12,34 @@ import (
 )
 
 const ClaimOcpiPushes = `-- name: ClaimOcpiPushes :many
-WITH in_flight AS (
-    SELECT connection_id, COUNT(*) AS pushes FROM ocpi_push_queue
-    WHERE status = 'in_flight' AND claimed_until >= $2::timestamptz
-    GROUP BY connection_id),
-ranked AS (
-    SELECT q.id, COALESCE(f.pushes, 0)
-        + ROW_NUMBER() OVER (PARTITION BY q.connection_id ORDER BY q.next_attempt_at, q.id) AS place
-    FROM ocpi_push_queue q LEFT JOIN in_flight f ON f.connection_id = q.connection_id
-    WHERE ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
-        OR (q.status = 'in_flight' AND q.claimed_until < $2::timestamptz))
-      AND (COALESCE(cardinality($3::text[]), 0) = 0 OR q.module = ANY($3::text[]))
-      AND NOT EXISTS (
-          SELECT 1 FROM ocpi_push_queue o
-          WHERE o.connection_id = q.connection_id AND o.module = q.module AND o.object_key = q.object_key
-            AND o.id <> q.id AND o.status = 'in_flight' AND o.claimed_until >= $2::timestamptz)),
+WITH ranked AS (
+    SELECT first.id FROM ocpi_connections c
+    CROSS JOIN LATERAL (
+        SELECT q.id FROM ocpi_push_queue q
+        WHERE q.connection_id = c.id AND q.status IN ('pending', 'in_flight')
+          AND q.next_attempt_at <= $2::timestamptz
+          AND (q.status = 'pending' OR q.claimed_until < $2::timestamptz)
+          AND (COALESCE(cardinality($3::text[]), 0) = 0 OR q.module = ANY($3::text[]))
+          AND NOT EXISTS (
+              SELECT 1 FROM ocpi_push_queue o
+              WHERE o.connection_id = q.connection_id AND o.module = q.module AND o.object_key = q.object_key
+                AND o.id <> q.id AND o.status = 'in_flight' AND o.claimed_until >= $2::timestamptz)
+        ORDER BY q.next_attempt_at, q.id
+        -- NULL is no limit
+        LIMIT CASE WHEN $4::int > 0 THEN GREATEST(0, $4::int - (
+            SELECT COUNT(*) FROM ocpi_push_queue f
+            WHERE f.connection_id = c.id AND f.status = 'in_flight' AND f.claimed_until >= $2::timestamptz)) END
+    ) first),
 due AS (
-    SELECT q.id FROM ocpi_push_queue q JOIN ranked r ON r.id = q.id
-    -- the status again: another claim may have taken the push since ranked read it
-    WHERE ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
+    SELECT q.id FROM ocpi_push_queue q
+    -- an array, so that the plan starts from ranked and never walks the queue
+    WHERE q.id = ANY(ARRAY(SELECT id FROM ranked))
+      -- the status again: another claim may have taken the push since ranked read it
+      AND ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
         OR (q.status = 'in_flight' AND q.claimed_until < $2::timestamptz))
-      AND ($4::int = 0 OR r.place <= $4::int)
     ORDER BY q.next_attempt_at, q.id
     LIMIT $5
-    FOR UPDATE OF q SKIP LOCKED)
+    FOR UPDATE SKIP LOCKED)
 UPDATE ocpi_push_queue q
 SET status = 'in_flight', claimed_until = $1::timestamptz, updated_at = NOW()
 FROM due WHERE q.id = due.id
@@ -50,7 +54,8 @@ type ClaimOcpiPushesParams struct {
 	MaxItems         int32              `db:"max_items" json:"max_items"`
 }
 
-// place is the place of a due push in the queue of its connection, after those in flight.
+// ranked has the first due pushes of each connection, as many as it may still have in
+// flight: the rest of a long queue is not read (idx_ocpi_push_queue_next).
 func (q *Queries) ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error) {
 	rows, err := q.db.Query(ctx, ClaimOcpiPushes,
 		arg.ClaimedUntil,

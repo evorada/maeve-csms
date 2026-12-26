@@ -30,7 +30,8 @@ type Querier interface {
 	// transaction ends, so that two new versions of one tariff are made one after the other.
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
-	// place is the place of a due push in the queue of its connection, after those in flight.
+	// ranked has the first due pushes of each connection, as many as it may still have in
+	// flight: the rest of a long queue is not read (idx_ocpi_push_queue_next).
 	ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error)
 	// A runner takes the oldest job that is queued, or that is running with a heartbeat that
 	// is too old and attempts left. SKIP LOCKED makes two runners that claim at the same time
