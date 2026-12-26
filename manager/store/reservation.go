@@ -37,6 +37,9 @@ type Reservation struct {
 }
 
 type ReservationStore interface {
+	// CreateReservation stores the reservation. It replaces one with the same id of the same
+	// charge station, as the station does; an id of another station is ErrAlreadyExists
+	// (Firestore does not check it).
 	CreateReservation(ctx context.Context, reservation *Reservation) error
 	GetReservation(ctx context.Context, reservationId int) (*Reservation, error)
 	CancelReservation(ctx context.Context, reservationId int) error

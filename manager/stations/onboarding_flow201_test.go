@@ -92,7 +92,7 @@ func newFlow201(t *testing.T) *flow201 {
 		calls:    calls,
 		router: handlers201.NewRouter(calls, clk, engine, resolver, &tenancy.ConfigProvider{Resolver: resolver}, nil, nil, nil,
 			5*time.Minute, schemas.OcppSchemas, dispatcher, selector, nil, nil, nil, domainEvents, nil, nil, baseReports,
-			tariffDisplay, nil, nil, nil),
+			tariffDisplay, nil, nil, nil, nil),
 		internal: internalapi.NewHandler(resolver, engine),
 		api: server.NewApiHandler(server.ApiDeps{Engine: engine, Verifier: operatorOf(flowOrg), Scoper: scoper,
 			Events: domainEvents, Commands: queue, TariffSync: tariffDisplay,

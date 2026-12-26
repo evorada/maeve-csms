@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/money"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
@@ -22,7 +23,7 @@ import (
 )
 
 // ocpiTariffOf is a tariff of the tests with the version.
-func ocpiTariffOf(t *testing.T, v *store.TariffVersion) *ocpi.Tariff {
+func ocpiTariffOf(t *testing.T, v *store.TariffVersion) *v221.Tariff {
 	t.Helper()
 	tariff := &store.Tariff{Id: "0193b2c5-0000-7000-8000-000000000021", OcpiId: "TARIFF-1", Name: "Not rendered"}
 	rendered, err := tariffs.RenderOcpiTariff(tariff, v, "BE", "AAA")
@@ -30,7 +31,7 @@ func ocpiTariffOf(t *testing.T, v *store.TariffVersion) *ocpi.Tariff {
 	return rendered
 }
 
-func renderedJSON(t *testing.T, tariff *ocpi.Tariff) string {
+func renderedJSON(t *testing.T, tariff *v221.Tariff) string {
 	t.Helper()
 	document, err := json.Marshal(tariff)
 	require.NoError(t, err)
@@ -120,7 +121,7 @@ func TestRenderOcpiTariff(t *testing.T) {
 		require.NoError(t, err)
 		rendered := ocpiTariffOf(t, v)
 		*rendered.Elements[0].Restrictions.MinDuration = 1
-		(*rendered.Elements[0].Restrictions.DayOfWeek)[0] = "FRIDAY"
+		rendered.Elements[0].Restrictions.DayOfWeek[0] = "FRIDAY"
 		after, err := json.Marshal(v)
 		require.NoError(t, err)
 		assert.JSONEq(t, string(before), string(after))
@@ -132,10 +133,24 @@ func TestRenderOcpiTariff(t *testing.T) {
 		assert.Error(t, err)
 		_, err = tariffs.RenderOcpiTariff(tariff, nil, "BE", "AAA")
 		assert.Error(t, err)
+	})
+
+	t.Run("an energy mix that is not one of OCPI is left out", func(t *testing.T) {
 		broken := *v
 		broken.EnergyMix = json.RawMessage(`{"is_green_energy": "yes"}`)
-		_, err = tariffs.RenderOcpiTariff(tariff, &broken, "BE", "AAA")
-		assert.ErrorContains(t, err, "energy mix")
+		rendered := ocpiTariffOf(t, &broken)
+		assert.Nil(t, rendered.EnergyMix)
+		assert.Len(t, rendered.Elements, 2)
+	})
+
+	t.Run("every price keeps its value", func(t *testing.T) {
+		for _, price := range []string{"0.0001", "0.1", "0.2999", "0.3", "0.57", "1.005", "12.3456", "99999.9999"} {
+			document := renderedJSON(t, ocpiTariffOf(t, versionOf(t, `{"currency": "EUR",
+				"min_price": {"excl_vat": `+price+`, "incl_vat": `+price+`},
+				"elements": [{"price_components": [{"type": "ENERGY", "price": `+price+`, "step_size": 1}]}]}`)))
+			assert.Contains(t, document, `"price":`+price+`,`)
+			assert.Contains(t, document, `"min_price":{"excl_vat":`+price+`,"incl_vat":`+price+`}`)
+		}
 	})
 }
 
@@ -268,8 +283,7 @@ func TestRenderOcpiTariffParkingGrace(t *testing.T) {
 	}
 
 	rendered := ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": 1800`, ``)))
-	require.NotNil(t, rendered.TariffAltText)
-	assert.Equal(t, []ocpi.DisplayText{{Language: "en", Text: "The first 30 minutes of idle time after charging are free."}}, *rendered.TariffAltText)
+	assert.Equal(t, []v221.DisplayText{{Language: "en", Text: "The first 30 minutes of idle time after charging are free."}}, rendered.TariffAltText)
 	// the components are rendered without the grace period, and their elements keep their
 	// restrictions
 	document, err := json.Marshal(rendered.Elements)
@@ -289,8 +303,7 @@ func TestRenderOcpiTariffParkingGrace(t *testing.T) {
 			"1":    "The first second of idle time after charging is free.",
 		} {
 			rendered := ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": `+graceS, ``)))
-			require.NotNil(t, rendered.TariffAltText, graceS)
-			assert.Equal(t, []ocpi.DisplayText{{Language: "en", Text: want}}, *rendered.TariffAltText, graceS)
+			assert.Equal(t, []v221.DisplayText{{Language: "en", Text: want}}, rendered.TariffAltText, graceS)
 		}
 	})
 
@@ -303,18 +316,39 @@ func TestRenderOcpiTariffParkingGrace(t *testing.T) {
 	t.Run("next to the texts of the tariff", func(t *testing.T) {
 		rendered := ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": 900`,
 			`, "tariff_alt_text": [{"language": "nl", "text": "Parkeren kost geld."}]`)))
-		assert.Equal(t, []ocpi.DisplayText{
+		assert.Equal(t, []v221.DisplayText{
 			{Language: "nl", Text: "Parkeren kost geld."},
 			{Language: "en", Text: "The first 15 minutes of idle time after charging are free."},
-		}, *rendered.TariffAltText)
+		}, rendered.TariffAltText)
 
 		// a tariff has one text per language: the sentence joins its English text
 		rendered = ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": 900`,
 			`, "tariff_alt_text": [{"language": "en", "text": "Parking is charged."}, {"language": "nl", "text": "Parkeren kost geld."}]`)))
-		assert.Equal(t, []ocpi.DisplayText{
+		assert.Equal(t, []v221.DisplayText{
 			{Language: "en", Text: "Parking is charged. The first 15 minutes of idle time after charging are free."},
 			{Language: "nl", Text: "Parkeren kost geld."},
-		}, *rendered.TariffAltText)
+		}, rendered.TariffAltText)
+	})
+
+	t.Run("a text that has no room for the note", func(t *testing.T) {
+		long := strings.Repeat("é", 500)
+		rendered := ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": 900`, `, "tariff_alt_text": [{"language": "en", "text": "`+long+`"}]`)))
+		assert.Equal(t, []v221.DisplayText{
+			{Language: "en", Text: long},
+			{Language: "en", Text: "The first 15 minutes of idle time after charging are free."},
+		}, rendered.TariffAltText)
+	})
+
+	t.Run("the settings of the idle detection", func(t *testing.T) {
+		detection := `, "idle_detection": {"min_charging_power_w": 150}`
+		rendered := ocpiTariffOf(t, versionOf(t, version(`, "grace_period_s": 900`, detection)))
+		assert.Equal(t, []v221.DisplayText{{Language: "en",
+			Text: "The first 15 minutes of idle time after charging are free. Idle time starts when the vehicle draws almost no power."}}, rendered.TariffAltText)
+		rendered = ocpiTariffOf(t, versionOf(t, version(``, detection)))
+		assert.Equal(t, []v221.DisplayText{{Language: "en", Text: "Idle time starts when the vehicle draws almost no power."}}, rendered.TariffAltText)
+		// idle time costs nothing with a tariff without a price for it
+		rendered = ocpiTariffOf(t, versionOf(t, `{"currency": "EUR"`+detection+`, "elements": [{"price_components": [{"type": "TIME", "price": 1, "step_size": 60}]}]}`))
+		assert.Empty(t, rendered.TariffAltText)
 	})
 
 	t.Run("the text of the version is not changed", func(t *testing.T) {
@@ -366,7 +400,7 @@ func TestRenderOcpiTariffOfTheSimpleFixtures(t *testing.T) {
 			assert.Equal(t, prices(v), prices(asVersion))
 
 			// the grace periods are where OCPI can say them
-			var timeGrace, parkingGrace int32
+			var timeGrace, parkingGrace int
 			for _, element := range v.Elements {
 				for _, component := range element.PriceComponents {
 					if component.GracePeriodS == nil {
@@ -374,9 +408,9 @@ func TestRenderOcpiTariffOfTheSimpleFixtures(t *testing.T) {
 					}
 					switch component.Type {
 					case store.PriceComponentTime:
-						timeGrace = *component.GracePeriodS
+						timeGrace = int(*component.GracePeriodS)
 					case store.PriceComponentParkingTime:
-						parkingGrace = *component.GracePeriodS
+						parkingGrace = int(*component.GracePeriodS)
 					}
 				}
 			}

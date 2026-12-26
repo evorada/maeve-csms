@@ -491,7 +491,20 @@ func (s *Server) DeleteTariff(w http.ResponseWriter, r *http.Request, tariffId o
 			}
 			return fmt.Errorf("delete tariff %s: %w", tariff.Id, err)
 		}
-		return s.emitTariffUpdated(ctx, tariff, events.TariffChangeDeleted)
+		if err := s.emitTariffUpdated(ctx, tariff, events.TariffChangeDeleted); err != nil {
+			return err
+		}
+		err = s.events.Emit(ctx, events.Event{
+			Type:         events.TypeTariffDeleted,
+			OrgId:        tariff.OrgId,
+			ResourceType: events.ResourceTariff,
+			ResourceId:   tariff.Id,
+			Data:         events.TariffDeletedData{TariffId: tariff.Id, OcpiId: tariff.OcpiId, PartyRef: tariff.PartyRef},
+		})
+		if err != nil {
+			return fmt.Errorf("emit %s: %w", events.TypeTariffDeleted, err)
+		}
+		return nil
 	})
 	if err != nil {
 		renderTariffError(w, r, err)

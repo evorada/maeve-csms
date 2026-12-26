@@ -30,6 +30,13 @@ func (l *logEntry) Write(status, bytes int, header http.Header, elapsed time.Dur
 	if l.clientIdentity != "" {
 		attrs = append(attrs, slog.String("client_identity", l.clientIdentity))
 	}
+	// the ids of a request of an OCPI peer, which the OCPI server echoes on the answer
+	if id := header.Get("X-Request-ID"); id != "" {
+		attrs = append(attrs, slog.String("request_id", id))
+	}
+	if id := header.Get("X-Correlation-ID"); id != "" {
+		attrs = append(attrs, slog.String("correlation_id", id))
+	}
 	slog.Info(fmt.Sprintf("%s %s", l.method, l.path), attrs...)
 }
 

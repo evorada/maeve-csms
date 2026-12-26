@@ -10,6 +10,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -27,7 +28,7 @@ func (h ReserveNowResultHandler) HandleCallResult(ctx context.Context, chargeSta
 	span.SetAttributes(
 		attribute.Int("reserve_now.id", req.Id),
 		attribute.String("reserve_now.expiry_date_time", req.ExpiryDateTime),
-		attribute.String("reserve_now.id_token", req.IdToken.IdToken),
+		attribute.String("reserve_now.id_token", privacy.MaskTokenValue(req.IdToken.IdToken)),
 		attribute.String("reserve_now.id_token_type", string(req.IdToken.Type)),
 		attribute.String("reserve_now.status", string(resp.Status)),
 	)
@@ -35,7 +36,7 @@ func (h ReserveNowResultHandler) HandleCallResult(ctx context.Context, chargeSta
 		span.SetAttributes(attribute.Int("reserve_now.evse_id", *req.EvseId))
 	}
 	if req.GroupIdToken != nil {
-		span.SetAttributes(attribute.String("reserve_now.group_id_token", req.GroupIdToken.IdToken))
+		span.SetAttributes(attribute.String("reserve_now.group_id_token", privacy.MaskTokenValue(req.GroupIdToken.IdToken)))
 	}
 	if req.ConnectorType != nil {
 		span.SetAttributes(attribute.String("reserve_now.connector_type", string(*req.ConnectorType)))

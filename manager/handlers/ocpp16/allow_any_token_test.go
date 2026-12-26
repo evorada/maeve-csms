@@ -3,9 +3,11 @@
 package ocpp16_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -101,14 +103,14 @@ func TestAuthorizeRecordsAllowAnyTokenInTheSpan(t *testing.T) {
 	spans := exporter.GetSpans()
 	require.Len(t, spans, 2)
 	testutil.AssertSpan(t, &spans[0], allowAnyStation, map[string]any{
-		"authorize.token":           "UNKNOWNCARD",
+		"authorize.token":           "*******CARD",
 		"authorize.allow_any_token": true,
 		"authorize.status":          "Accepted",
 		"request.status":            "Accepted",
 	})
 	// the span of a station without it is as before there was allow_any_token
 	testutil.AssertSpan(t, &spans[1], tokenOnlyStation, map[string]any{
-		"authorize.token":  "UNKNOWNCARD",
+		"authorize.token":  "*******CARD",
 		"authorize.status": "Invalid",
 		"request.status":   "Invalid",
 	})
@@ -150,8 +152,14 @@ func TestStartTransactionWithAllowAnyToken(t *testing.T) {
 	handler, engine := newStartTransactionHandler(t)
 	allowAnyToken(t, engine)
 	ctx := context.Background()
+	logs := new(bytes.Buffer)
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	accepted := startTransaction(t, handler, allowAnyStation, startTransactionRequest("UNKNOWNCARD"))
+	assert.Contains(t, logs.String(), "IdTag:*******CARD")
+	assert.NotContains(t, logs.String(), "UNKNOWNCARD", "the log must not have the uid of a card")
 	invalid := startTransaction(t, handler, tokenOnlyStation, startTransactionRequest("UNKNOWNCARD"))
 
 	assert.Equal(t, types.StartTransactionResponseJsonIdTagInfo{Status: types.StartTransactionResponseJsonIdTagInfoStatusAccepted}, accepted.IdTagInfo)

@@ -75,6 +75,9 @@ type Server struct {
 	// TariffSync configures the OCPP 2.0.1 charge stations of a tenant whose default
 	// tariff changed. Nil configures none.
 	TariffSync TariffSyncer
+	// OcpiParties gets the CPO parties of a tenant that is put, whether OCPI is on or
+	// not. Nil syncs none.
+	OcpiParties store.OcpiPartyStore
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has

@@ -4,8 +4,14 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
+
+// ErrOcpiIdPublished is returned by UpdateAssetLocation when the update changes the OCPI
+// id or the party of a location that peers may have: one that the OCPI location index
+// holds. Together they are the OCPI identity of the location at the peers.
+var ErrOcpiIdPublished = fmt.Errorf("the OCPI id and the party of a location that is published to OCPI peers cannot change: %w", ErrInvalidState)
 
 // AssetEvseStatus is the lifecycle status of an EVSE in the asset model. The live status
 // of an active EVSE comes from the StatusStore.
@@ -66,6 +72,7 @@ type AssetLocation struct {
 	Version            int64    // optimistic concurrency, starts at 1
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	DeletedAt          *time.Time // set by DeleteAssetLocation; only the Get and the party list return such a location
 }
 
 // AssetEvse is an EVSE of a charge station at a location. For OCPP 1.6 every connector
@@ -86,6 +93,7 @@ type AssetEvse struct {
 	Version    int64
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	DeletedAt  *time.Time // set by DeleteAssetEvse; only ListAssetEvsesIncludingDeleted returns such an EVSE
 }
 
 // AssetConnector is a connector of an EVSE.
@@ -133,23 +141,44 @@ type AssetLocationFilter struct {
 //
 // Lookups return nil, nil when there is no such record; an id that is not a UUID names
 // no record. Deletes of a record that does not exist do nothing.
+//
+// A delete of a location or an EVSE keeps the record with DeletedAt set (OCPI has no
+// delete: a peer still sees a deleted EVSE as REMOVED). A deleted record is not there for
+// the lookups, the lists, the updates and the counts of the store; only GetAssetLocation,
+// GetAssetLocationByOcpiId, ListAssetLocationsByParty and ListAssetEvsesIncludingDeleted
+// return it. A create with the key of a deleted record (the party and OCPI id of a
+// location, the station and OCPP EVSE id of an EVSE) brings that record back, with its
+// id, the fields of the create and a new Version; an EVSE that comes back gets the
+// connectors of the create in place of its old ones. A record that refers to a deleted
+// location, or a connector of a deleted EVSE, is ErrNotFound. A tenant purge deletes
+// everything.
 type AssetStore interface {
 	// CreateAssetLocation returns ErrAlreadyExists when the party already has a location
-	// with the OCPI id.
+	// with the OCPI id that is not deleted.
 	CreateAssetLocation(ctx context.Context, loc *AssetLocation) error
-	// UpdateAssetLocation writes every field but Id, OrgId and CreatedAt.
+	// UpdateAssetLocation writes every field but Id, OrgId and CreatedAt. It returns
+	// ErrOcpiIdPublished when it would change the OCPI id or the party of a location that
+	// the OCPI location index holds (OcpiLocationIndexStore): a peer may have it under them.
 	UpdateAssetLocation(ctx context.Context, loc *AssetLocation) error
 	LookupAssetLocation(ctx context.Context, locationId string) (*AssetLocation, error)
 	LookupAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*AssetLocation, error)
+	// GetAssetLocation and GetAssetLocationByOcpiId are the lookups that also find a
+	// deleted location.
+	GetAssetLocation(ctx context.Context, locationId string) (*AssetLocation, error)
+	GetAssetLocationByOcpiId(ctx context.Context, partyRef, ocpiId string) (*AssetLocation, error)
+	// ListAssetLocationsByParty returns every location of the party of the org, the
+	// deleted ones too, ordered by id.
+	ListAssetLocationsByParty(ctx context.Context, orgId, partyRef string) ([]*AssetLocation, error)
 	// ListAssetLocations returns a page ordered by id and the cursor of the next page
 	// ("" after the last page).
 	ListAssetLocations(ctx context.Context, filter AssetLocationFilter) ([]*AssetLocation, string, error)
-	// DeleteAssetLocation returns ErrInUse while EVSEs are at the location.
+	// DeleteAssetLocation returns ErrInUse while EVSEs that are not deleted are at the
+	// location. The charge stations at the location have no location any more.
 	DeleteAssetLocation(ctx context.Context, locationId string) error
 
 	// CreateAssetEvse creates the EVSE and its connectors in one transaction; it returns
 	// ErrAlreadyExists when the station already has an EVSE with the OCPP EVSE id, or
-	// another EVSE has the eMI3 id.
+	// another EVSE that is not deleted has the eMI3 id.
 	CreateAssetEvse(ctx context.Context, evse *AssetEvse) error
 	// UpdateAssetEvse writes the EVSE fields but Id, OrgId and CreatedAt; it does not
 	// touch the connectors.
@@ -158,9 +187,12 @@ type AssetStore interface {
 	LookupAssetEvseByOcpp(ctx context.Context, stationKey string, ocppEvseId int) (*AssetEvse, error)
 	// ListAssetEvsesForLocation orders the EVSEs by OCPP EVSE id, then station key.
 	ListAssetEvsesForLocation(ctx context.Context, locationId string) ([]*AssetEvse, error)
+	// ListAssetEvsesIncludingDeleted is ListAssetEvsesForLocation with the deleted EVSEs
+	// of the location and their connectors.
+	ListAssetEvsesIncludingDeleted(ctx context.Context, locationId string) ([]*AssetEvse, error)
 	// ListAssetEvsesForStation orders the EVSEs by OCPP EVSE id.
 	ListAssetEvsesForStation(ctx context.Context, stationKey string) ([]*AssetEvse, error)
-	// DeleteAssetEvse deletes the EVSE and its connectors.
+	// DeleteAssetEvse deletes the EVSE; its connectors stay with it.
 	DeleteAssetEvse(ctx context.Context, evseUid string) error
 
 	CreateAssetConnector(ctx context.Context, c *AssetConnector) error
@@ -168,6 +200,8 @@ type AssetStore interface {
 	UpdateAssetConnector(ctx context.Context, c *AssetConnector) error
 	LookupAssetConnector(ctx context.Context, connectorUid string) (*AssetConnector, error)
 	LookupAssetConnectorByOcpp(ctx context.Context, stationKey string, ocppEvseId, ocppConnectorId int) (*AssetConnector, error)
+	// DeleteAssetConnector deletes the connector for good: an OCPI EVSE lists the
+	// connectors it has, so a peer sees one that is gone through the next push.
 	DeleteAssetConnector(ctx context.Context, connectorUid string) error
 
 	// MoveChargeStationToLocation sets the location of the charge station and moves every
@@ -182,7 +216,9 @@ type AssetStore interface {
 	DecommissionChargeStation(ctx context.Context, stationKey string, reason *string) error
 	// TransferChargeStation moves a charge station to another org, all together: the
 	// station, every EVSE of the station and their connectors (a new Version each), its
-	// charging profiles and, with MoveLocation, its location. The connectors lose their
+	// charging profiles and, with MoveLocation, its location. The deleted EVSEs of the
+	// station, and with MoveLocation those at the location, are deleted for good: they
+	// stay with the old org. The connectors lose their
 	// tariffs, and a location that moves loses its default tariff: they belong to the old
 	// org. Transactions, meter values and the other history of the station keep their
 	// org, and the station key does not change.

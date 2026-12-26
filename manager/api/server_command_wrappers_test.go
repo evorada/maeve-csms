@@ -74,14 +74,14 @@ func (f *commandsFixture) sentCalls() []*transport.Message {
 // its observer; it answers the charge stations through the emitter of the fixture.
 func (f *commandsFixture) router16() transport.MessageHandler {
 	return ocpp16.NewRouter(f.calls, f.clock, f.engine, events.NopEmitter{}, f.scoper.Resolver,
-		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service)
+		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, f.service, nil)
 }
 
 // router201 is the OCPP 2.0.1 router of the manager with the dispatcher of the fixture as
 // its observer; it answers the charge stations through the emitter of the fixture.
 func (f *commandsFixture) router201() transport.MessageHandler {
 	return ocpp201.NewRouter(f.calls, f.clock, f.engine, f.scoper.Resolver, nil, nil, nil, nil, time.Minute,
-		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		schemas.OcppSchemas, f.dispatcher, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 // answer is the CallResult of the charge station to the command.

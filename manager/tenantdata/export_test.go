@@ -121,6 +121,24 @@ func TestMaskRow(t *testing.T) {
 			`"payload":{"data":"[masked]","seqNo":0,"generatedAt":"2026-02-16T18:20:00Z","requestId":55}}]}`, string(row["progress"]))
 	})
 
+	t.Run("the token of an OCPI authorization, session and CDR", func(t *testing.T) {
+		row := maskRow(t, "ocpi_authorizations", `{"token_uid":"04A1B2C3D4E5F6",
+			"token":{"uid":"04A1B2C3D4E5F6","type":"RFID","contract_id":"NLEMSC12345678","visual_number":"1234 5678","group_id":"GROUP0001","issuer":"An eMSP"}}`)
+		assert.JSONEq(t, `"**********E5F6"`, string(row["token_uid"]))
+		assert.JSONEq(t, `{"uid":"**********E5F6","type":"RFID","contract_id":"**********5678","visual_number":"*****5678",`+
+			`"group_id":"*****0001","issuer":"An eMSP"}`, string(row["token"]))
+
+		for _, name := range []store.TenantDataset{"ocpi_sessions", "ocpi_cdrs"} {
+			row = maskRow(t, name, `{"data":{"id":"S1","kwh":1.5,"cdr_token":{"uid":"04A1B2C3D4E5F6","type":"RFID","contract_id":"NLEMSC12345678"}}}`)
+			assert.JSONEq(t, `{"id":"S1","kwh":1.5,"cdr_token":{"uid":"**********E5F6","type":"RFID","contract_id":"**********5678"}}`,
+				string(row["data"]), string(name))
+			row = maskRow(t, name, `{"data":{"id":"S1"}}`)
+			assert.JSONEq(t, `{"id":"S1"}`, string(row["data"]), string(name))
+			row = maskRow(t, name, `{"data":"04A1B2C3D4E5F6"}`)
+			assert.JSONEq(t, `"****"`, string(row["data"]), "what is not an object is masked whole")
+		}
+	})
+
 	t.Run("a column that is an identifier in some rows only", func(t *testing.T) {
 		row := maskRow(t, "session_rules", `{"scope":"token","scope_ref":"04A1B2C3D4E5F6"}`)
 		assert.JSONEq(t, `"**********E5F6"`, string(row["scope_ref"]))
@@ -168,6 +186,8 @@ func TestMaskRowKnowsEveryMaskOfTheRegistry(t *testing.T) {
 				row[c.Name] = json.RawMessage(`{"idTag":"04A1B2C3D4E5F6"}`)
 			case store.TenantDataMaskCdrToken:
 				row[c.Name] = json.RawMessage(`{"uid":"04A1B2C3D4E5F6","contract_id":"04A1B2C3D4E5F6"}`)
+			case store.TenantDataMaskOcpiObject:
+				row[c.Name] = json.RawMessage(`{"cdr_token":{"uid":"04A1B2C3D4E5F6","contract_id":"04A1B2C3D4E5F6"}}`)
 			default:
 				row[c.Name] = json.RawMessage(`"04A1B2C3D4E5F6"`)
 			}

@@ -359,6 +359,9 @@ func (c *BaseConfig) LoadFromFile(configFile string) error {
 // that has been replaced by configuration loaded from the file: this happens
 // when the configured `type` is different from the default
 func (c *BaseConfig) replaceDefaults() {
+	if c.Ocpi != nil {
+		c.Ocpi.applyDefaults()
+	}
 	switch c.ContractCertValidator.Type {
 	case "ocsp":
 		if c.ContractCertValidator.Ocsp != nil {
@@ -373,6 +376,11 @@ func (c *BaseConfig) replaceDefaults() {
 func (c *BaseConfig) Validate() error {
 	if c.TariffService.Type == legacyTariffServiceType {
 		return errLegacyTariffService
+	}
+
+	// also for a configuration that was built in code, not loaded
+	if c.Ocpi != nil {
+		c.Ocpi.applyDefaults()
 	}
 
 	validate := validator.New()

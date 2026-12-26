@@ -1,0 +1,10 @@
+{
+  "result": "REJECTED",
+  "timeout": 60,
+  "message": [
+    {
+      "language": "en",
+      "text": "the charge station is offline"
+    }
+  ]
+}

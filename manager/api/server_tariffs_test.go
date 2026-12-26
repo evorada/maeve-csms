@@ -272,7 +272,12 @@ func TestTariffLifecycle(t *testing.T) {
 
 	t.Run("the events", func(t *testing.T) {
 		evs := fixture.Take(t)
-		require.Equal(t, []string{"tariff.updated", "tariff.updated", "tariff.updated", "tariff.updated"}, eventstest.Types(evs))
+		require.Equal(t, []string{"tariff.updated", "tariff.updated", "tariff.updated", "tariff.updated", "tariff.deleted"}, eventstest.Types(evs))
+		deleted := evs[4]
+		assert.Equal(t, "urn:cpms:"+orgA+":tariff/"+created.Id, deleted.Subject)
+		assert.Equal(t, "user:alice", deleted.Actor)
+		assert.JSONEq(t, `{"tariff_id":"`+created.Id+`","ocpi_id":"`+created.Id+`","party_ref":"cpo-a"}`, string(deleted.Data))
+		evs = evs[:4]
 		var changes []events.TariffUpdatedData
 		for _, ev := range evs {
 			assert.Equal(t, orgA, ev.OrgId)
@@ -680,7 +685,7 @@ func TestDeleteTariffInUse(t *testing.T) {
 			rr = inSpec(t, r, as(callerOfA, http.MethodDelete, "/tariffs/"+tariff.Id, ""))
 			require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
 			assert.NotNil(t, m.storedTariff(t, tariff.Id).DeletedAt)
-			assert.Equal(t, []string{"tariff.updated"}, eventstest.Types(fixture.Take(t)))
+			assert.Equal(t, []string{"tariff.updated", "tariff.deleted"}, eventstest.Types(fixture.Take(t)))
 		})
 	}
 }

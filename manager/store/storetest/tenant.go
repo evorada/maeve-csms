@@ -51,7 +51,11 @@ func minimalTenant(orgId, slug, orgKey string) *store.Tenant {
 func partnerTenant() *store.Tenant {
 	tenant := minimalTenant(tenantOrgPartner, "chargeco", "chrg01")
 	tenant.Hostnames = []string{"ChargeCo.OCPP.example.com:443", "api.chargeco.example"}
-	tenant.Parties = []store.TenantParty{{Id: "party-1", Role: "CPO", CountryCode: "NL", PartyId: "CHC"}}
+	tenant.Parties = []store.TenantParty{
+		{Id: "party-1", Role: "CPO", CountryCode: "NL", PartyId: "CHC"},
+		{Id: "party-2", Role: "CPO", CountryCode: "NL", PartyId: "CHD", Name: "ChargeCo D", Website: "https://chargeco.example.com",
+			LogoUrl: "https://chargeco.example.com/logo.png", Status: "draft"},
+	}
 	tenant.EntitlementsVersion = 3
 	tenant.Entitlements = json.RawMessage(`{"version":3,"limits":{"cpms.connectors.max":10}}`)
 	tenant.ConfigVersion = 2
@@ -98,7 +102,7 @@ func TestTenantStore(t *testing.T, newStore func(t *testing.T) store.TenantStore
 		assert.Equal(t, "chargeco", got.Slug)
 		assert.Equal(t, "chrg01", got.OrgKey)
 		assert.Equal(t, []string{"api.chargeco.example", "chargeco.ocpp.example.com"}, got.Hostnames)
-		assert.Equal(t, []store.TenantParty{{Id: "party-1", Role: "CPO", CountryCode: "NL", PartyId: "CHC"}}, got.Parties)
+		assert.Equal(t, partnerTenant().Parties, got.Parties, "the optional fields of a party are kept")
 		assert.Equal(t, int64(3), got.EntitlementsVersion)
 		assert.JSONEq(t, `{"version":3,"limits":{"cpms.connectors.max":10}}`, string(got.Entitlements))
 		assert.Equal(t, int64(2), got.ConfigVersion)

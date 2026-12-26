@@ -51,6 +51,15 @@ const (
 	maxOnboardingBootInterval = 86400
 )
 
+// The default and the limit of TenantConfig.EmspMaxReservationS, as in the schema.
+const (
+	DefaultEmspMaxReservation = 24 * time.Hour
+
+	// as long as an OCPI authorization is kept (push.AuthorizationRetention): the driver
+	// needs the one of the reservation until it ends
+	maxEmspMaxReservationS = 604800
+)
+
 // TenantConfig is the config document of a tenant. The zero value, and a nil pointer,
 // stand for a tenant that has not set anything: the methods give the defaults.
 type TenantConfig struct {
@@ -80,6 +89,8 @@ type TenantConfig struct {
 	OnboardingMaxPending *int `json:"onboarding_max_pending,omitempty"`
 	// OnboardingBootIntervalS is 10 to 86400; see OnboardingBootInterval.
 	OnboardingBootIntervalS *int `json:"onboarding_boot_interval_s,omitempty"`
+	// EmspMaxReservationS is 0 to 604800; see EmspMaxReservation.
+	EmspMaxReservationS *int `json:"emsp_max_reservation_s,omitempty"`
 }
 
 // SecurityProfile returns the security profile of a charge station that is registered
@@ -146,6 +157,20 @@ func (c *TenantConfig) OnboardingBootInterval() time.Duration {
 	seconds := *c.OnboardingBootIntervalS
 	if seconds < minOnboardingBootInterval || seconds > maxOnboardingBootInterval {
 		return DefaultOnboardingBootInterval
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// EmspMaxReservation returns how far ahead a reservation of an eMSP may end, 0 when the
+// eMSPs cannot reserve: DefaultEmspMaxReservation unless the tenant set a time inside the
+// limits of the schema.
+func (c *TenantConfig) EmspMaxReservation() time.Duration {
+	if c == nil || c.EmspMaxReservationS == nil {
+		return DefaultEmspMaxReservation
+	}
+	seconds := *c.EmspMaxReservationS
+	if seconds < 0 || seconds > maxEmspMaxReservationS {
+		return DefaultEmspMaxReservation
 	}
 	return time.Duration(seconds) * time.Second
 }

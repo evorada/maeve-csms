@@ -67,6 +67,13 @@ paths:
         are only replaced by a document whose version is not lower than the stored one;
         an older document is ignored, without an error. The status of a tenant is not
         changed. Sending the same document again changes nothing but `updated_at`.
+
+        The CPO parties of the document (the real ones and the internal identities with
+        the country code `XX`) become the OCPI parties of the tenant, after the tenant is
+        stored: a party that is no longer listed is retired. A code (country code and
+        party id) stays with its org: a party may take the code of a retired party of the
+        same org, never one that a party of another org has or had. The request can be
+        sent again when the parties could not be synced.
       requestBody:
         required: true
         content:
@@ -99,7 +106,10 @@ paths:
             `immutable_field` when the slug or the org key differs from the stored one,
             `conflict` when the slug, the org key or a hostname belongs to another tenant,
             `tenant_purged` when the tenant is being purged or is purged: such a tenant is
-            not provisioned again, and nothing of the document is stored
+            not provisioned again, and nothing of the document is stored;
+            `party_code_taken` when the code of a party belongs to a party of another org
+            (`field` is `parties`, the message names the code): the tenant is stored, its
+            OCPI parties are not changed
           content:
             application/json:
               schema:
@@ -1041,6 +1051,27 @@ components:
         party_id:
           type: string
           pattern: '^[A-Z0-9]{3}$'
+        name:
+          type: string
+          maxLength: 100
+          description: The name of the party in OCPI; the country code and party id when missing.
+        website:
+          type: string
+          maxLength: 255
+          description: An absolute http or https URL.
+        logo_url:
+          type: string
+          maxLength: 255
+          description: An absolute http or https URL of the logo.
+        status:
+          type: string
+          enum:
+            - active
+            - draft
+            - retired
+          description: |
+            Only an active party is served over OCPI. Missing is active; a retired party
+            keeps its connections but is not served.
     EntitlementDocument:
       type: object
       description: The entitlements of a tenant, kept as the platform sent them.

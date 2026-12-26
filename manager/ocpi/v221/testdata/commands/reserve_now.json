@@ -1,0 +1,19 @@
+{
+  "response_url": "https://emsp.example.com/ocpi/2.2.1/commands/RESERVE_NOW/7d0c6a52",
+  "token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "04C1D2E3F4A580",
+    "type": "RFID",
+    "contract_id": "NL-EMS-C00042317-V",
+    "issuer": "Example Mobility",
+    "valid": true,
+    "whitelist": "NEVER",
+    "last_updated": "2026-12-01T10:16:00Z"
+  },
+  "expiry_date": "2026-12-01T12:00:00Z",
+  "reservation_id": "RES-0042",
+  "location_id": "LOC-1",
+  "evse_uid": "0193b2c4-0000-7000-8000-00000000e001",
+  "authorization_reference": "AUTH-2026-000419"
+}

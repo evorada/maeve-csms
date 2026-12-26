@@ -26,6 +26,16 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/jobs"
 	"github.com/thoughtworks/maeve-csms/manager/msglog"
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
+	ocpicommands "github.com/thoughtworks/maeve-csms/manager/ocpi/commands"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/connections"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/cpo"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/hubs"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/peer"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/push"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/render"
+	ocpisessions "github.com/thoughtworks/maeve-csms/manager/ocpi/sessions"
+	ocpitokens "github.com/thoughtworks/maeve-csms/manager/ocpi/tokens"
+	"github.com/thoughtworks/maeve-csms/manager/ocpi/v221"
 	"github.com/thoughtworks/maeve-csms/manager/presence"
 	"github.com/thoughtworks/maeve-csms/manager/rating"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
@@ -96,7 +106,44 @@ type Config struct {
 	// CdrSweeper makes the CDRs of the ended transactions that have none. It is nil when
 	// CdrGenerator is.
 	CdrSweeper *cdrs.Sweeper
-	OcpiApi    ocpi.Api
+	// OcpiApi is the legacy OCPI server (ocpi.mode "legacy"); nil in multi_party mode.
+	OcpiApi ocpi.Api
+	// OcpiMode is the mode of the OCPI server, "" when OCPI is off.
+	OcpiMode string
+	// OcpiCpo, OcpiTokenSealer and OcpiPeer are the settings of the multi-party OCPI
+	// server, the sealer of the tokens that we call the peers with and the client of the
+	// peers: set in multi_party mode only.
+	OcpiCpo         cpo.Config
+	OcpiTokenSealer *peer.TokenSealer
+	OcpiPeer        *peer.Client
+	// OcpiConnections runs the OCPI connections: the credentials module of the OCPI server
+	// and the connection operations of the API. Set in multi_party mode only.
+	OcpiConnections *connections.Service
+	// OcpiLocations renders the locations of the OCPI locations module. Set in multi_party
+	// mode only.
+	OcpiLocations *render.LocationRenderer
+	// OcpiPushWorker sends the pushes of the OCPI push queue to the peers and
+	// OcpiPushEnqueuer enqueues them from the domain events that OcpiPushConsumer (the
+	// durable name of the NATS consumer) reads. Set in multi_party mode with [ocpi.push]
+	// enabled only.
+	OcpiPushWorker   *push.Worker
+	OcpiPushEnqueuer *push.Enqueuer
+	OcpiPushConsumer string
+	// OcpiSyncers are what the sync operation of the API runs, one per module: they
+	// enqueue the objects of a module that is pushed (with [ocpi.push] enabled only), or
+	// pull the tokens or the parties of a hub. Set in multi_party mode only.
+	OcpiSyncers []push.Syncer
+	// OcpiTokenPuller pulls the tokens of the eMSPs: after a registration, by a sync and,
+	// when its interval is not 0, in a job. Set in multi_party mode only.
+	OcpiTokenPuller *ocpitokens.Puller
+	// OcpiHubs keeps the parties of the OCPI hubs: it pulls their lists after a
+	// registration, by a sync and in a job. Set in multi_party mode only.
+	OcpiHubs *hubs.Parties
+	// OcpiTokenAuthorizer authorizes the tokens of the eMSPs at the charge stations. Set in
+	// multi_party mode only.
+	OcpiTokenAuthorizer *ocpitokens.Authorizer
+	// OcpiCommands takes the commands of the eMSPs. Set in multi_party mode only.
+	OcpiCommands *ocpicommands.Service
 	// JobRunner runs the background jobs: on one replica at a time with leases in NATS KV
 	// (jobs runner "nats_kv"), or all of them in this process ("local").
 	JobRunner                 jobs.Runner
@@ -489,6 +536,18 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		return nil, err
 	}
 
+	// the token keys are read later, once the rest is known to be right
+	var multiParty *ocpiSettings
+	if cfg.Ocpi != nil {
+		if multiParty, err = parseOcpiConfig(cfg.Ocpi, cfg.Storage.Type, c.PKI.Vault); err != nil {
+			return nil, err
+		}
+		if multiParty != nil && multiParty.commands.ResultTimeout > commandSettings.MaxTTL {
+			return nil, fmt.Errorf("ocpi.commands.result_timeout (%s) must not be longer than commands.max_ttl (%s)",
+				cfg.Ocpi.Commands.ResultTimeout, cfg.Commands.MaxTTL)
+		}
+	}
+
 	idleSettings, err := parseIdleDetectionConfig(&cfg.TariffService.IdleDetection)
 	if err != nil {
 		return nil, err
@@ -683,6 +742,20 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// the tokens of the eMSPs of multi-party OCPI: the routers have them authorized, and what
+	// looks at the token of a session must know them
+	var roaming services.RoamingAuthorizer
+	if multiParty != nil {
+		c.OcpiTokenSealer, c.OcpiPeer, err = getOcpiPeer(ctx, cfg.Ocpi, multiParty, c.PKI.Vault)
+		if err != nil {
+			return nil, err
+		}
+		c.OcpiTokenAuthorizer = &ocpitokens.Authorizer{Client: c.OcpiPeer, Store: c.Storage, Clock: clock.RealClock{},
+			TTL: multiParty.authorization.ttl, RealtimeTimeout: multiParty.authorization.realtimeTimeout,
+			HubFallback: multiParty.authorization.hubFallback}
+		roaming = c.OcpiTokenAuthorizer
+	}
+
 	// a transaction that ends is analysed: how long it charged and how long it was idle;
 	// while it runs, the time limits that do not count idle time ask how long it has been
 	// idle
@@ -698,6 +771,9 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// the session rules refuse the tokens over their energy limits and stop the sessions
 	// that cross them or that run longer than their time limits, through the command queue
 	c.SessionRules = getSessionRules(sessionRuleSettings, cfg.Storage.Type, c.Storage, c.Events, c.Commands, analyzer)
+	if c.SessionRules != nil {
+		c.SessionRules.Roaming = roaming
+	}
 
 	// a new transaction is charged with the tariff that applies where and for whom it
 	// starts. The fallback price of the tariff service, when there is one, is what a
@@ -710,8 +786,10 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 		Tokens:   c.Storage,
 		Tenants:  c.TenantConfig,
 		Fallback: tariffSettings.fallback != nil,
+		Roaming:  roaming,
 	}
 	c.TariffDisplay = getTariffDisplay(ocpp201Options, tariffSelector, c.Storage, c.TenantResolver, c.Commands)
+	c.TariffDisplay.Roaming = roaming
 	// a transaction is rated with its tariff: its cost so far while it runs, its final
 	// cost when it ends
 	c.Sessions = getSessionService(tariffSettings, c.Storage, analyzer)
@@ -719,6 +797,7 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 	// that are missing; the same generator corrects a CDR when the API asks for it
 	c.CdrGenerator, c.CdrSweeper = getCdrGenerator(cdrSettings, cfg.Storage.Type, c.Storage, c.Sessions, c.Events, c.TenantResolver, c.TenantConfig)
 	if c.CdrGenerator != nil {
+		c.CdrGenerator.Roaming = roaming
 		c.Sessions.Cdrs = c.CdrGenerator
 	}
 
@@ -741,7 +820,8 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.Sessions,
 			c.SessionRules,
 			c.StatusRecorder,
-			commandEnqueuer(c.Commands))
+			commandEnqueuer(c.Commands),
+			roaming)
 		c.Ocpp16Handler = tap.WrapHandler(c.Ocpp16Handler, transport.OcppVersion16, clock.RealClock{}, receivedObservers...)
 	}
 	if cfg.Ocpp.Ocpp201Enabled {
@@ -767,12 +847,37 @@ func Configure(ctx context.Context, cfg *BaseConfig) (c *Config, err error) {
 			c.TariffDisplay,
 			commandTracker201(c.CommandTracker),
 			nil, // no vendor routes of DataTransfer
-			nil)
+			nil,
+			roaming)
 		c.Ocpp201Handler = tap.WrapHandler(c.Ocpp201Handler, transport.OcppVersion201, clock.RealClock{}, receivedObservers...)
 	}
 
 	if cfg.Ocpi != nil {
-		c.OcpiApi, err = getOcpiApi(cfg.Ocpi, c.Storage, httpClient, c.DefaultOrgId)
+		c.OcpiMode = cfg.Ocpi.Mode
+		if multiParty == nil {
+			c.OcpiApi, err = getOcpiApi(cfg.Ocpi, c.Storage, httpClient, c.DefaultOrgId)
+		} else {
+			c.OcpiCpo = multiParty.cpo
+			c.OcpiConnections = getOcpiConnections(c, cfg.Ocpi)
+			c.OcpiLocations = &render.LocationRenderer{Assets: c.Storage, Index: c.Storage, Status: c.Storage, Stations: c.Storage,
+				Tariffs: &tariffs.Selector{Tariffs: c.Storage, Tenants: render.TenantConfigs{Tenants: c.Storage}}, Clock: clock.RealClock{}}
+			if multiParty.push != nil {
+				getOcpiPush(c, multiParty)
+			}
+			multiParty.commands.ResponseTimeout = commandSettings.ResponseTimeout
+			c.OcpiHubs = &hubs.Parties{Client: c.OcpiPeer, Connections: c.Storage, Tenants: c.Storage, Clock: clock.RealClock{}}
+			c.OcpiCommands = &ocpicommands.Service{Store: c.Storage, Queue: c.Commands, Client: c.OcpiPeer, Hubs: c.OcpiHubs,
+				Clock: clock.RealClock{}, Config: multiParty.commands}
+			c.CommandDispatcher.AfterCompletion = append(c.CommandDispatcher.AfterCompletion, c.OcpiCommands)
+			c.CommandDispatcher.AfterSweep = append(c.CommandDispatcher.AfterSweep, c.OcpiCommands)
+			c.OcpiTokenPuller = &ocpitokens.Puller{Client: c.OcpiPeer, Tokens: c.Storage, Connections: c.Storage, Parties: c.Storage,
+				Tenants: c.Storage, Clock: clock.RealClock{}, Interval: multiParty.authorization.tokenPullInterval}
+			c.OcpiSyncers = append(c.OcpiSyncers, c.OcpiTokenPuller, c.OcpiHubs)
+			// the short list of the parties of a hub does not wait for that of its tokens
+			c.OcpiConnections.OnConnected = append(c.OcpiConnections.OnConnected,
+				connections.ConnectedHook{Module: string(v221.ModuleHubClientInfo), Direction: store.OcpiSyncPull, Run: c.OcpiHubs.OnConnected},
+				connections.ConnectedHook{Module: string(v221.ModuleTokens), Direction: store.OcpiSyncPull, Run: c.OcpiTokenPuller.OnConnected})
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -808,6 +913,59 @@ func getEventEmitter(cfg *EventsConfig, storageType string, engine store.Engine,
 		Orgs:    orgs,
 		Clock:   clock.RealClock{},
 		Product: events.Product,
+	}
+}
+
+// getOcpiConnections makes the service of the OCPI connections of multi-party OCPI. Its
+// events go to the outbox with the change of the connection; none are written when the
+// domain events are disabled.
+func getOcpiConnections(c *Config, o *OcpiConfig) *connections.Service {
+	var builder connections.EventBuilder
+	if emitter, ok := c.Events.(*events.OutboxEmitter); ok {
+		builder = emitter
+	}
+	return &connections.Service{
+		Tenants: c.Storage, Parties: c.Storage, Connections: c.Storage, Pushes: c.Storage, Tokens: c.Storage, Tx: c.Storage,
+		Events: builder, Peer: c.OcpiPeer, Sealer: c.OcpiTokenSealer, Clock: clock.RealClock{},
+		Config: connections.Config{PublicURLTemplate: c.OcpiCpo.PublicURLTemplate, InternalHostSuffix: o.Peer.InternalHostSuffix},
+	}
+}
+
+// getOcpiPush makes the push worker of multi-party OCPI, the enqueuer of its pushes with
+// the projector of the sessions and the CDRs, and the syncers of the modules that are
+// pushed.
+func getOcpiPush(c *Config, settings *ocpiSettings) {
+	p := settings.push
+	renderers := map[v221.ModuleID]push.Renderer{
+		v221.ModuleLocations: &push.LocationsRenderer{Assets: c.Storage, Locations: c.OcpiLocations, Pushes: c.Storage, Retry: p.retry},
+		v221.ModuleSessions:  &push.SessionsRenderer{Sessions: c.Storage, Clock: clock.RealClock{}, Retry: p.retry},
+		// a CDR is never given up on while the peer can be reached
+		v221.ModuleCdrs:    &push.CdrsRenderer{Cdrs: c.Storage, Clock: clock.RealClock{}, Retry: push.RetryPolicy{SyncFailedAfter: p.retry.SyncFailedAfter}},
+		v221.ModuleTariffs: &push.TariffsRenderer{Tariffs: c.Storage, Retry: p.retry},
+		v221.ModuleCommands: &push.CommandsRenderer{Commands: c.Storage, Tx: c.Storage, Client: c.OcpiPeer, Clock: clock.RealClock{},
+			Retry: push.RetryPolicy{MaxAge: settings.callbackMaxAge, SyncFailedAfter: p.retry.SyncFailedAfter, Answer: true}},
+	}
+	c.OcpiPushWorker = &push.Worker{
+		Pushes: c.Storage, Connections: c.Storage, Parties: c.Storage, Tenants: c.Storage,
+		Client: c.OcpiPeer, Renderers: renderers, Authorizations: c.Storage, Commands: c.Storage,
+		Events: c.Events, Clock: clock.RealClock{}, Config: p.worker,
+	}
+	projector := &ocpisessions.Projector{
+		Tx: c.Storage, Tenants: c.Storage, Transactions: c.Storage, Assets: c.Storage, Parties: c.Storage, Cdrs: c.Storage,
+		Sessions: c.Storage, OcpiCdrs: c.Storage, Pushes: c.Storage, Tariffs: c.Storage,
+		Attributor: &ocpisessions.Attributor{Sessions: c.Storage, Connections: c.Storage, Tokens: c.OcpiTokenAuthorizer},
+		Clock:      clock.RealClock{}, Config: settings.sessions,
+	}
+	if c.Sessions != nil {
+		projector.Rater = c.Sessions
+	}
+	c.OcpiPushEnqueuer = &push.Enqueuer{Pushes: c.Storage, Connections: c.Storage, Index: c.Storage, Assets: c.Storage,
+		Clock: clock.RealClock{}, Sessions: projector, Tariffs: c.OcpiLocations.Tariffs, Events: c.Events}
+	c.OcpiPushConsumer = p.consumer
+	c.OcpiSyncers = []push.Syncer{
+		&push.LocationSyncer{Assets: c.Storage, Index: c.Storage, Pushes: c.Storage},
+		&push.CdrSyncer{Cdrs: c.Storage, Pushes: c.Storage},
+		&push.TariffSyncer{Tariffs: c.Storage, Pushes: c.Storage},
 	}
 }
 

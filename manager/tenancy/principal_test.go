@@ -55,7 +55,7 @@ func TestAllPermissionsAreDistinct(t *testing.T) {
 		assert.Falsef(t, seen[perm], "%s is listed twice", perm)
 		seen[perm] = true
 	}
-	assert.Len(t, tenancy.AllPermissions, 13)
+	assert.Len(t, tenancy.AllPermissions, 15)
 }
 
 func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testing.T) {
@@ -76,4 +76,10 @@ func TestManifestPermissionsAreAllPermissionsButTheOneOfTheControlPlane(t *testi
 	assert.Equal(t, "cpms.pki.manage", tenancy.PermPkiManage)
 	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermPkiManage)
 	assert.False(t, tenancy.WritePermissions[tenancy.PermPkiManage], "a suspended tenant keeps managing its CA certificates")
+	// and the permissions of the OCPI connections, which a suspension never stops
+	assert.Equal(t, "cpms.roaming.read", tenancy.PermRoamingRead)
+	assert.Equal(t, "cpms.roaming.write", tenancy.PermRoamingWrite)
+	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermRoamingRead)
+	assert.Contains(t, tenancy.ManifestPermissions, tenancy.PermRoamingWrite)
+	assert.False(t, tenancy.WritePermissions[tenancy.PermRoamingWrite], "the connections of a suspended tenant keep working")
 }

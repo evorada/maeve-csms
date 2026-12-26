@@ -76,7 +76,7 @@ func securityExtensionRouter(t *testing.T) (transport.MessageHandler, *inmemory.
 	}))
 	emitter := &FakeEmitter{}
 	router := handlers16.NewRouter(emitter, clock.RealClock{}, engine, events.NopEmitter{}, &tenancy.Resolver{Stations: engine},
-		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	return router, engine, emitter
 }
 
@@ -299,7 +299,7 @@ func TestSignCertificateIsRoutedOnlyWithACommandQueue(t *testing.T) {
 		}))
 		emitter := &FakeEmitter{}
 		return handlers16.NewRouter(emitter, clock.RealClock{}, engine, events.NopEmitter{}, &tenancy.Resolver{Stations: engine},
-			nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, queue), engine, emitter
+			nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, queue, nil), engine, emitter
 	}
 
 	t.Run("with a command queue the call is answered and the certificate queued", func(t *testing.T) {

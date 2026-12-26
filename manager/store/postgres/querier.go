@@ -21,6 +21,7 @@ type Querier interface {
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
 	ApplicableSessionRules(ctx context.Context, arg ApplicableSessionRulesParams) ([]SessionRule, error)
+	AssetLocationLive(ctx context.Context, id pgtype.UUID) (bool, error)
 	// The purge of a tenant changes its status with the three statements below. Each looks
 	// at the status and writes it in one step.
 	BeginTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
@@ -29,6 +30,7 @@ type Querier interface {
 	// transaction ends, so that two new versions of one tariff are made one after the other.
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
+	ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error)
 	// A runner takes the oldest job that is queued, or that is running with a heartbeat that
 	// is too old and attempts left. SKIP LOCKED makes two runners that claim at the same time
 	// take different jobs: the row that one of them has locked is passed over by the other.
@@ -39,6 +41,7 @@ type Querier interface {
 	// The approved station becomes active with the auth details of its approval; its pending
 	// password and its onboarding are cleared.
 	CompleteChargeStationApproval(ctx context.Context, arg CompleteChargeStationApprovalParams) error
+	ConsumeOcpiAuthorization(ctx context.Context, arg ConsumeOcpiAuthorizationParams) (pgtype.UUID, error)
 	CountAssetEvsesForLocation(ctx context.Context, locationID pgtype.UUID) (int64, error)
 	CountChargeStationEvents(ctx context.Context, arg CountChargeStationEventsParams) (int64, error)
 	CountChargeStationRecords(ctx context.Context, arg CountChargeStationRecordsParams) (int64, error)
@@ -48,13 +51,20 @@ type Querier interface {
 	CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error)
 	CountDeviceModelVariables(ctx context.Context, arg CountDeviceModelVariablesParams) (int64, error)
 	CountDeviceReports(ctx context.Context, chargeStationID string) (int64, error)
+	CountDueOcpiPushes(ctx context.Context, nextAttemptAt pgtype.Timestamptz) (int64, error)
 	CountInventoryConnectors(ctx context.Context, arg CountInventoryConnectorsParams) (int64, error)
 	CountInventoryLocations(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	CountInventoryStations(ctx context.Context, arg CountInventoryStationsParams) (int64, error)
 	CountInventoryTokens(ctx context.Context, arg CountInventoryTokensParams) (int64, error)
 	CountMeterValues(ctx context.Context, arg CountMeterValuesParams) (int64, error)
+	CountOcpiCdrs(ctx context.Context, arg CountOcpiCdrsParams) (int64, error)
+	CountOcpiHubParties(ctx context.Context, connectionID pgtype.UUID) (int64, error)
+	CountOcpiLocationIndex(ctx context.Context, arg CountOcpiLocationIndexParams) (int64, error)
+	CountOcpiSessions(ctx context.Context, arg CountOcpiSessionsParams) (int64, error)
+	CountOcpiTokens(ctx context.Context, connectionID pgtype.UUID) (int64, error)
 	// The records that refer to a tariff: the connectors that use it as their tariff or as
-	// their ad hoc tariff, the locations that have it as their default tariff, the token
+	// their ad hoc tariff, the locations that have it as their default tariff (deleted
+	// locations and the connectors of deleted EVSEs do not count), the token
 	// groups that have it as their override tariff, and the tenant of the org of the tariff
 	// when its config names the tariff as its default tariff (default_tariff_ref, the id of
 	// the tariff in any case).
@@ -62,7 +72,11 @@ type Querier interface {
 	CountTransactionsFiltered(ctx context.Context, arg CountTransactionsFilteredParams) (int64, error)
 	// A connector belongs to the org of its EVSE. Returns no row when there is no such EVSE.
 	CreateAssetConnector(ctx context.Context, arg CreateAssetConnectorParams) (AssetConnector, error)
+	// A deleted EVSE with the OCPP EVSE id of the station comes back with its id; an EVSE
+	// that is not deleted keeps the key, and no row is returned.
 	CreateAssetEvse(ctx context.Context, arg CreateAssetEvseParams) (AssetEvse, error)
+	// A deleted location with the OCPI id of the party comes back with its id; a location
+	// that is not deleted keeps the key, and no row is returned.
 	CreateAssetLocation(ctx context.Context, arg CreateAssetLocationParams) (AssetLocation, error)
 	// A CDR is inserted and never changed (a trigger refuses every update). An insert that
 	// would repeat a unique key (the id, the OCPI id, the revision and financial type of the
@@ -76,7 +90,9 @@ type Querier interface {
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
 	// The reservation belongs to the org of its charge station, or to the legacy org when
 	// the charge station is not registered.
-	CreateReservation(ctx context.Context, arg CreateReservationParams) error
+	// A reservation with the id of one of the same charge station replaces it, as the station
+	// does. One of another station is never replaced: no row.
+	CreateReservation(ctx context.Context, arg CreateReservationParams) (int64, error)
 	// The insert stores nothing, and returns no row, when the org has a rule of the kind for
 	// the scope already, or when the id is taken: no statement fails, so a transaction of the
 	// caller stays usable.
@@ -92,8 +108,12 @@ type Querier interface {
 	DeleteAllDisplayMessages(ctx context.Context, chargeStationID string) error
 	DeleteAllLocalAuthListEntries(ctx context.Context, chargeStationID string) error
 	DeleteAssetConnector(ctx context.Context, id pgtype.UUID) error
+	// The connectors of an EVSE that comes back are replaced by those of the create.
+	DeleteAssetConnectorsOfEvse(ctx context.Context, evseUid pgtype.UUID) error
+	// An EVSE is deleted at most once; its connectors stay with it.
 	DeleteAssetEvse(ctx context.Context, id pgtype.UUID) error
-	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) error
+	// A location is deleted at most once; the stations at it have no location any more.
+	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error)
 	DeleteCertificate(ctx context.Context, certificateHash string) error
 	DeleteChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error
@@ -129,7 +149,10 @@ type Querier interface {
 	DeleteLocation(ctx context.Context, id string) error
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
 	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	DeleteOcpiPush(ctx context.Context, id int64) (int64, error)
+	DeleteOcpiPushesForConnection(ctx context.Context, arg DeleteOcpiPushesForConnectionParams) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	DeleteOcpiTokens(ctx context.Context, connectionID pgtype.UUID) (int64, error)
 	DeletePendingVariableMonitoring(ctx context.Context, arg DeletePendingVariableMonitoringParams) error
 	// The hostnames of a purged tenant go, unless a charge station that has the org key of
 	// the tenant in its station key is in another org now: it was transferred, and still
@@ -156,7 +179,12 @@ type Querier interface {
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
 	// GREATEST ignores NULLs; a row where all three are NULL is not touched.
 	DisconnectStaleStations(ctx context.Context, arg DisconnectStaleStationsParams) ([]string, error)
+	EndOcpiAuthorization(ctx context.Context, arg EndOcpiAuthorizationParams) error
+	// Push queue
+	EnqueueOcpiPush(ctx context.Context, arg EnqueueOcpiPushParams) error
 	ExpireReservations(ctx context.Context) (int64, error)
+	FailOcpiPush(ctx context.Context, arg FailOcpiPushParams) (int64, error)
+	FailOcpiPushesForConnection(ctx context.Context, arg FailOcpiPushesForConnectionParams) (int64, error)
 	// The running jobs that no runner works on any more and that have no attempt left end
 	// failed.
 	FailStaleTenantDataJobs(ctx context.Context, arg FailStaleTenantDataJobsParams) ([]TenantDataJob, error)
@@ -168,6 +196,10 @@ type Querier interface {
 	FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (DeviceModelReportRequest, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
+	FindOcpiAuthorization(ctx context.Context, arg FindOcpiAuthorizationParams) (OcpiAuthorization, error)
+	FindOcpiConnectionsByPeerRole(ctx context.Context, arg FindOcpiConnectionsByPeerRoleParams) ([]OcpiConnection, error)
+	FindOcpiHubConnectionsForParty(ctx context.Context, arg FindOcpiHubConnectionsForPartyParams) ([]OcpiConnection, error)
+	FindOcpiTokensByUid(ctx context.Context, arg FindOcpiTokensByUidParams) ([]OcpiToken, error)
 	FindOpenDeviceModelReportRequest(ctx context.Context, arg FindOpenDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
 	// The group with prefix_match that has the token with the longest UID that the presented
 	// UID starts with, ignoring case. The UID of the token is matched as plain text: %, _ and
@@ -184,10 +216,12 @@ type Querier interface {
 	GetActiveReservations(ctx context.Context, chargeStationID string) ([]Reservation, error)
 	GetActiveTenantDataJob(ctx context.Context, arg GetActiveTenantDataJobParams) (TenantDataJob, error)
 	GetAllMeterValuesByStation(ctx context.Context, arg GetAllMeterValuesByStationParams) ([]MeterValue, error)
+	// A connector of a deleted EVSE is deleted with it.
 	GetAssetConnector(ctx context.Context, id pgtype.UUID) (AssetConnector, error)
 	GetAssetConnectorByOcpp(ctx context.Context, arg GetAssetConnectorByOcppParams) (AssetConnector, error)
 	GetAssetEvse(ctx context.Context, id pgtype.UUID) (AssetEvse, error)
 	GetAssetEvseByOcpp(ctx context.Context, arg GetAssetEvseByOcppParams) (AssetEvse, error)
+	// The gets find deleted records too.
 	GetAssetLocation(ctx context.Context, id pgtype.UUID) (AssetLocation, error)
 	GetAssetLocationByOcpiId(ctx context.Context, arg GetAssetLocationByOcpiIdParams) (AssetLocation, error)
 	GetCdr(ctx context.Context, id pgtype.UUID) (Cdr, error)
@@ -239,10 +273,24 @@ type Querier interface {
 	GetMessageExchange(ctx context.Context, arg GetMessageExchangeParams) ([]OcppMessageLog, error)
 	GetMeterValues(ctx context.Context, arg GetMeterValuesParams) ([]TransactionMeterValue, error)
 	GetMeterValuesByStationAndEvse(ctx context.Context, arg GetMeterValuesByStationAndEvseParams) ([]MeterValue, error)
+	GetOcpiAuthorization(ctx context.Context, id pgtype.UUID) (OcpiAuthorization, error)
+	GetOcpiCdr(ctx context.Context, id string) (OcpiCdr, error)
+	GetOcpiCommand(ctx context.Context, id pgtype.UUID) (OcpiCommand, error)
+	GetOcpiConnection(ctx context.Context, id pgtype.UUID) (OcpiConnection, error)
+	// The current or, during a rotation, the previous token of a connection.
+	GetOcpiConnectionByInboundToken(ctx context.Context, inboundTokenHash []byte) (OcpiConnection, error)
+	GetOcpiHubParty(ctx context.Context, arg GetOcpiHubPartyParams) (OcpiHubParty, error)
+	GetOcpiLocationIndex(ctx context.Context, locationID string) (OcpiLocationIndex, error)
 	// Party Details (by role + country_code + party_id)
 	GetOcpiParty(ctx context.Context, arg GetOcpiPartyParams) (OcpiParty, error)
+	GetOcpiPushForUpdate(ctx context.Context, id int64) (OcpiPushQueue, error)
 	// Registrations (by token)
 	GetOcpiRegistration(ctx context.Context, token string) (OcpiRegistration, error)
+	GetOcpiReservation(ctx context.Context, arg GetOcpiReservationParams) (OcpiReservation, error)
+	GetOcpiSession(ctx context.Context, id pgtype.UUID) (OcpiSession, error)
+	GetOcpiTenantParty(ctx context.Context, id string) (OcpiTenantParty, error)
+	GetOcpiToken(ctx context.Context, arg GetOcpiTokenParams) (OcpiToken, error)
+	GetOtherPendingOcpiPushForUpdate(ctx context.Context, arg GetOtherPendingOcpiPushForUpdateParams) (OcpiPushQueue, error)
 	GetPlatformIssuingCA(ctx context.Context, id pgtype.UUID) (PlatformIssuingCa, error)
 	// The issuing CA of a new intermediate is read with a lock that a revocation of the CA
 	// waits for: either the revocation is seen here, or it sees the intermediate when it has
@@ -298,6 +346,12 @@ type Querier interface {
 	InsertFileCredential(ctx context.Context, arg InsertFileCredentialParams) (FileCredential, error)
 	InsertIssuedCertificate(ctx context.Context, arg InsertIssuedCertificateParams) (IssuedStationCertificate, error)
 	InsertMessageLogEntries(ctx context.Context, arg []InsertMessageLogEntriesParams) (int64, error)
+	InsertOcpiAuthorization(ctx context.Context, arg InsertOcpiAuthorizationParams) (OcpiAuthorization, error)
+	InsertOcpiCdr(ctx context.Context, arg InsertOcpiCdrParams) error
+	InsertOcpiCommand(ctx context.Context, arg InsertOcpiCommandParams) (InsertOcpiCommandRow, error)
+	// Connections
+	InsertOcpiConnection(ctx context.Context, arg InsertOcpiConnectionParams) (InsertOcpiConnectionRow, error)
+	InsertOcpiReservation(ctx context.Context, arg InsertOcpiReservationParams) (InsertOcpiReservationRow, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (InsertOutboxEventRow, error)
 	// The station PKI: the platform issuing CAs, the trust anchors of the tenants and the
 	// register of the issued charge station certificates. Every query of the anchors and of
@@ -325,9 +379,11 @@ type Querier interface {
 	ListAllLocations(ctx context.Context, arg ListAllLocationsParams) ([]Location, error)
 	ListAssetConnectorsByEvses(ctx context.Context, evseUids []pgtype.UUID) ([]AssetConnector, error)
 	ListAssetEvsesByLocation(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
+	ListAssetEvsesByLocationWithDeleted(ctx context.Context, locationID pgtype.UUID) ([]AssetEvse, error)
 	ListAssetEvsesByStation(ctx context.Context, stationKey string) ([]AssetEvse, error)
 	// The query is a LIKE pattern: the store escapes %, _ and \ in it.
 	ListAssetLocations(ctx context.Context, arg ListAssetLocationsParams) ([]AssetLocation, error)
+	ListAssetLocationsByParty(ctx context.Context, arg ListAssetLocationsByPartyParams) ([]AssetLocation, error)
 	// A page of the CDRs of the orgs, by the start of the session and the id: the page after
 	// the CDR with after_start and after_id. The issuer is given in capital letters, as it is
 	// stored, and no_emsp selects the CDRs without one; the contract id prefix is a LIKE
@@ -394,7 +450,8 @@ type Querier interface {
 	// own. A page holds the items whose id sorts after after_id, byte by byte (COLLATE "C",
 	// as the other backends compare), and row_limit items at most. Without include_inactive
 	// the decommissioned stations, the connectors of a REMOVED EVSE or of a station that is
-	// not active, and the tokens that are not valid are left out.
+	// not active, and the tokens that are not valid are left out. Deleted locations and EVSEs
+	// (with their connectors) are never listed.
 	ListInventoryStations(ctx context.Context, arg ListInventoryStationsParams) ([]ListInventoryStationsRow, error)
 	// The id of a token is {country_code}*{party_id}*{uid} (store.TokenInventoryId).
 	ListInventoryTokens(ctx context.Context, arg ListInventoryTokensParams) ([]ListInventoryTokensRow, error)
@@ -403,7 +460,17 @@ type Querier interface {
 	ListIssuedCertificates(ctx context.Context, arg ListIssuedCertificatesParams) ([]IssuedStationCertificate, error)
 	ListLocations(ctx context.Context, arg ListLocationsParams) ([]Location, error)
 	ListLogRequests(ctx context.Context, arg ListLogRequestsParams) ([]LogRequest, error)
+	ListOcpiCdrs(ctx context.Context, arg ListOcpiCdrsParams) ([]OcpiCdr, error)
+	ListOcpiConnections(ctx context.Context, arg ListOcpiConnectionsParams) ([]OcpiConnection, error)
+	ListOcpiHubParties(ctx context.Context, arg ListOcpiHubPartiesParams) ([]OcpiHubParty, error)
+	ListOcpiLocationIndex(ctx context.Context, arg ListOcpiLocationIndexParams) ([]OcpiLocationIndex, error)
+	ListOcpiModuleSyncs(ctx context.Context, connectionID pgtype.UUID) ([]OcpiConnectionModule, error)
 	ListOcpiPartiesForRole(ctx context.Context, role string) ([]OcpiParty, error)
+	ListOcpiPushes(ctx context.Context, arg ListOcpiPushesParams) ([]OcpiPushQueue, error)
+	ListOcpiReserveCommands(ctx context.Context, arg ListOcpiReserveCommandsParams) ([]OcpiCommand, error)
+	ListOcpiSessions(ctx context.Context, arg ListOcpiSessionsParams) ([]OcpiSession, error)
+	ListOcpiTenantParties(ctx context.Context, orgID pgtype.UUID) ([]OcpiTenantParty, error)
+	ListOcpiTokens(ctx context.Context, arg ListOcpiTokensParams) ([]OcpiToken, error)
 	// A page of the transactions that have not ended, of every org and charge station, by
 	// charge station and id (by their bytes, which is the same on every server): the page
 	// after the transaction with after_station and after_id. A station key is never empty, so
@@ -413,6 +480,7 @@ type Querier interface {
 	// revoked and has not been replaced. The first page is told apart because the nil UUID is
 	// the id of an org.
 	ListOrgsWithoutSigningIntermediate(ctx context.Context, arg ListOrgsWithoutSigningIntermediateParams) ([]pgtype.UUID, error)
+	ListOverdueOcpiCommands(ctx context.Context, arg ListOverdueOcpiCommandsParams) ([]OcpiCommand, error)
 	ListOverdueSentCommands(ctx context.Context, arg ListOverdueSentCommandsParams) ([]Command, error)
 	ListPlatformIssuingCAs(ctx context.Context) ([]PlatformIssuingCa, error)
 	ListPublishedOutboxEvents(ctx context.Context, arg ListPublishedOutboxEventsParams) ([]OutboxEvent, error)
@@ -452,6 +520,7 @@ type Querier interface {
 	ListTrustAnchors(ctx context.Context, orgID pgtype.UUID) ([]TenantTrustAnchor, error)
 	// The intermediates of every org that an issuing CA signed, by id.
 	ListTrustAnchorsByIssuingCA(ctx context.Context, arg ListTrustAnchorsByIssuingCAParams) ([]TenantTrustAnchor, error)
+	ListUndeliveredOcpiCdrs(ctx context.Context, arg ListUndeliveredOcpiCdrsParams) ([]OcpiCdr, error)
 	ListVariableMonitoring(ctx context.Context, arg ListVariableMonitoringParams) ([]VariableMonitoring, error)
 	ListVariableMonitoringByCommand(ctx context.Context, arg ListVariableMonitoringByCommandParams) ([]VariableMonitoring, error)
 	// The default tariff of a location, with the row locked until the transaction ends.
@@ -460,6 +529,13 @@ type Querier interface {
 	// charging profiles and maybe its location. The station row is locked first, so that
 	// transfers of one station happen one after the other.
 	LockChargeStation(ctx context.Context, chargeStationID string) (LockChargeStationRow, error)
+	// Serialises the syncs that write a party code until the transaction ends, so that the
+	// check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
+	// of the store that names this lock (see LockStationCommands).
+	LockOcpiTenantPartyCode(ctx context.Context, arg LockOcpiTenantPartyCodeParams) error
+	// The connection is locked before the token, as UpsertOcpiToken and a close do: the other
+	// order could end in a deadlock with a close.
+	LockOcpiToken(ctx context.Context, arg LockOcpiTokenParams) (OcpiToken, error)
 	// Serialises the onboarding connections of one org until the transaction ends, so that
 	// its pending stations are counted and created one connection at a time. lock_class is
 	// a constant of the store that names this lock (see LockStationCommands).
@@ -480,6 +556,10 @@ type Querier interface {
 	LockStationConnectors(ctx context.Context, stationKey string) ([]LockStationConnectorsRow, error)
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
+	LookupOcpiHubSender(ctx context.Context, arg LookupOcpiHubSenderParams) (string, error)
+	LookupOcpiSessionByTransaction(ctx context.Context, arg LookupOcpiSessionByTransactionParams) (OcpiSession, error)
+	// The org may have retired parties with the code besides the one that has it now.
+	LookupOcpiTenantParty(ctx context.Context, arg LookupOcpiTenantPartyParams) (OcpiTenantParty, error)
 	MarkCommandSent(ctx context.Context, arg MarkCommandSentParams) (Command, error)
 	// A message of the CSMS that a report of the charge station names keeps what the CSMS set.
 	MarkCsmsDisplayMessageReported(ctx context.Context, arg MarkCsmsDisplayMessageReportedParams) error
@@ -487,8 +567,12 @@ type Querier interface {
 	// its hash, was not used and has not expired at used_at: of two callers the second one
 	// waits for the first and updates nothing.
 	MarkFileCredentialUsed(ctx context.Context, arg MarkFileCredentialUsedParams) (int64, error)
+	MarkOcpiCdrDelivered(ctx context.Context, arg MarkOcpiCdrDeliveredParams) (int64, error)
+	MarkOcpiCommandDelivered(ctx context.Context, arg MarkOcpiCommandDeliveredParams) (int64, error)
+	MarkOcpiSessionPushed(ctx context.Context, arg MarkOcpiSessionPushedParams) (int64, error)
 	MarkOutboxEventPublished(ctx context.Context, arg MarkOutboxEventPublishedParams) error
 	MarkUnreportedCsmsDisplayMessagesMissing(ctx context.Context, arg MarkUnreportedCsmsDisplayMessagesMissingParams) error
+	MergeRetriedOcpiPush(ctx context.Context, arg MergeRetriedOcpiPushParams) error
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
 	MoveStationEvses(ctx context.Context, arg MoveStationEvsesParams) error
@@ -497,9 +581,23 @@ type Querier interface {
 	// that the store can give each entry its id (COPY returns none).
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
 	NextOcpp16TransactionId(ctx context.Context) (int32, error)
+	NextOcppReservationId(ctx context.Context) (NextOcppReservationIdRow, error)
 	NextQueuedCommandForUpdate(ctx context.Context, arg NextQueuedCommandForUpdateParams) (Command, error)
+	OcpiConnectionExists(ctx context.Context, id pgtype.UUID) (bool, error)
+	// Whether another connection has one of the hashes as its current or previous token.
+	OcpiInboundTokenHashTaken(ctx context.Context, arg OcpiInboundTokenHashTakenParams) (bool, error)
+	// Whether a party of another org has or had the code: retired parties count.
+	OcpiTenantPartyCodeOfOtherOrg(ctx context.Context, arg OcpiTenantPartyCodeOfOtherOrgParams) (bool, error)
 	PruneConnectorPresence(ctx context.Context, before pgtype.Date) (int64, error)
 	PruneStatusHistory(ctx context.Context, beforeAt pgtype.Timestamptz) (int64, error)
+	PurgeDeletedLocationEvses(ctx context.Context, locationID pgtype.UUID) error
+	// The deleted EVSEs of a station that moves to another org, or at a location that does,
+	// go for good: they belong to the old org (their connectors go with them).
+	PurgeDeletedStationEvses(ctx context.Context, stationKey string) error
+	PurgeFailedOcpiPushes(ctx context.Context, updatedAt pgtype.Timestamptz) (int64, error)
+	PurgeOcpiAuthorizations(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error)
+	PurgeOcpiCommands(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error)
+	PurgeOcpiReservations(ctx context.Context, expiryDate pgtype.Timestamptz) (int64, error)
 	// Deletes at most 10000 of the events published before $1, so that one statement does
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
@@ -523,6 +621,9 @@ type Querier interface {
 	// is its connector id). cdr_id is the debit CDR of the transaction that stands: its
 	// newest debit CDR, unless a credit CDR takes that one back.
 	QueryTransactions(ctx context.Context, arg QueryTransactionsParams) ([]QueryTransactionsRow, error)
+	RecordOcpiModuleSyncFailure(ctx context.Context, arg RecordOcpiModuleSyncFailureParams) (OcpiConnectionModule, error)
+	// Module syncs
+	RecordOcpiModuleSyncSuccess(ctx context.Context, arg RecordOcpiModuleSyncSuccessParams) (OcpiConnectionModule, error)
 	// Like the other connectivity statements, it decides in its WHERE clause whether the
 	// event still applies, so that the events of one station that several manager replicas
 	// handle at the same time cannot interleave between a read and a write.
@@ -533,6 +634,8 @@ type Querier interface {
 	RemoveStationEvses(ctx context.Context, stationKey string) error
 	// A deleted tariff takes no new name: no row is changed.
 	RenameTariff(ctx context.Context, arg RenameTariffParams) (int64, error)
+	RetireOcpiTenantPartiesNotIn(ctx context.Context, arg RetireOcpiTenantPartiesNotInParams) error
+	RetryOcpiPush(ctx context.Context, arg RetryOcpiPushParams) error
 	// Back to cancelled, as long as no purge job of the org has recorded that it deleted
 	// the CDRs: after that the purge does not go back.
 	RevertTenantPurge(ctx context.Context, orgID pgtype.UUID) (int64, error)
@@ -562,6 +665,7 @@ type Querier interface {
 	// Location ids are global. SetLocation returns no row, and changes nothing, when the
 	// id is already used by a location of another org.
 	SetLocation(ctx context.Context, arg SetLocationParams) (Location, error)
+	SetOcpiCommandResult(ctx context.Context, arg SetOcpiCommandResultParams) (int64, error)
 	SetOcpiParty(ctx context.Context, arg SetOcpiPartyParams) (OcpiParty, error)
 	SetOcpiRegistration(ctx context.Context, arg SetOcpiRegistrationParams) (OcpiRegistration, error)
 	// SetOcpp16SecurityExtension never creates a charge station: no row is changed for one
@@ -620,6 +724,8 @@ type Querier interface {
 	// key of the latest. Touching again with the same values changes nothing, so several
 	// instances can write the same row in any order.
 	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
+	// Location index
+	TouchOcpiLocation(ctx context.Context, arg TouchOcpiLocationParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
 	TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error)
 	TransferChargeStationEvents(ctx context.Context, arg TransferChargeStationEventsParams) error
@@ -640,6 +746,7 @@ type Querier interface {
 	// The key of the lock is a constant of the store (outboxRelayLockKey): a transaction
 	// that holds it is the only relay batch of every manager that shares the database.
 	TryLockOutboxRelay(ctx context.Context, lockKey int64) (bool, error)
+	UnsetStationsLocation(ctx context.Context, locationID pgtype.UUID) error
 	// An update that names a version that is not stored returns no row.
 	UpdateAssetConnector(ctx context.Context, arg UpdateAssetConnectorParams) (AssetConnector, error)
 	// An update that names a version that is not stored returns no row.
@@ -655,6 +762,11 @@ type Querier interface {
 	// the command and the creator of a file are never written.
 	UpdateFile(ctx context.Context, arg UpdateFileParams) (File, error)
 	UpdateHeartbeat(ctx context.Context, arg UpdateHeartbeatParams) error
+	// The new updated_at is always later than the one it replaces, so that two updates never
+	// leave the same value.
+	UpdateOcpiConnection(ctx context.Context, arg UpdateOcpiConnectionParams) (pgtype.Timestamptz, error)
+	// The new updated_at is always later than the one it replaces, as in UpdateOcpiConnection.
+	UpdateOcpiReservation(ctx context.Context, arg UpdateOcpiReservationParams) (UpdateOcpiReservationRow, error)
 	UpdateReservationStatus(ctx context.Context, arg UpdateReservationStatusParams) error
 	// An update that names a version that is not stored returns no row: the rule does not
 	// exist, or it was changed since the caller read it. Neither does one that names another
@@ -687,6 +799,15 @@ type Querier interface {
 	UpsertLocalListVersion(ctx context.Context, arg UpsertLocalListVersionParams) error
 	UpsertLogRequest(ctx context.Context, arg UpsertLogRequestParams) error
 	UpsertLogStatus(ctx context.Context, arg UpsertLogStatusParams) error
+	// Hub parties
+	UpsertOcpiHubParty(ctx context.Context, arg UpsertOcpiHubPartyParams) (int64, error)
+	UpsertOcpiSession(ctx context.Context, arg UpsertOcpiSessionParams) (OcpiSession, error)
+	// Parties
+	// A party of another org with the id is not changed: no row comes back.
+	UpsertOcpiTenantParty(ctx context.Context, arg UpsertOcpiTenantPartyParams) (OcpiTenantParty, error)
+	// The share lock on the connection makes a close wait for this statement, and this one for
+	// a close: no token is left on a closed connection.
+	UpsertOcpiToken(ctx context.Context, arg UpsertOcpiTokenParams) (UpsertOcpiTokenRow, error)
 	UpsertPublishFirmwareStatus(ctx context.Context, arg UpsertPublishFirmwareStatusParams) error
 	UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error)
 	// Any other message that a report names is stored as the charge station has it; a

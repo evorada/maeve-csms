@@ -1,0 +1,11 @@
+{
+  "country_code": "BE",
+  "party_id": "APP",
+  "uid": "0193b2c4-7000-8000-9000-00000000f001",
+  "type": "APP_USER",
+  "contract_id": "BE-APP-C1",
+  "issuer": "Example App",
+  "valid": false,
+  "whitelist": "NEVER",
+  "last_updated": "2026-12-01T10:16:00Z"
+}

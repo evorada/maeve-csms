@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"golang.org/x/exp/slog"
@@ -183,7 +184,7 @@ func NewServer(host string, wsPort, wssPort int, orgNameFor func(ctx context.Con
 
 		err = registerToken(r.Context(), engine, defaultOrgId, uid)
 		if err != nil {
-			slog.Error("unable to register token", "token", uid, "err", err)
+			slog.Error("unable to register token", "token", privacy.MaskTokenValue(uid), "err", err)
 			_ = templates.ExecuteTemplate(w, "error.gohtml", nil)
 			return
 		}

@@ -528,6 +528,24 @@ func TestAssetLocationConflicts(t *testing.T) {
 		assert.Contains(t, rr.Body.String(), "already_exists")
 	})
 
+	t.Run("the ocpi_id and the party of a location that is published to OCPI peers", func(t *testing.T) {
+		ctx := context.Background()
+		require.NoError(t, m.engine.SyncOcpiTenantParties(ctx, orgA, []*store.OcpiTenantParty{{Id: partyOfA, CountryCode: "ES",
+			PartyId: "AAA", BusinessDetails: store.OcpiBusinessDetails{Name: "A"}, Status: store.OcpiTenantPartyStatusActive}}))
+		require.NoError(t, m.engine.TouchOcpiLocation(ctx, &store.OcpiLocationIndexEntry{LocationId: existing.location.Id,
+			OrgId: orgA, PartyRef: partyOfA, Publish: true, LastUpdated: existing.location.UpdatedAt}))
+		in := locationInput(partyOfA, "Renamed")
+		in.OcpiId = ptr("RENAMED")
+		rr := serve(r, as(callerOfA, http.MethodPut, existing.locationPath(), jsonBody(t, in)))
+		require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"status":"Conflict","error":"ocpi_id_published: the location is published to OCPI peers, its ocpi_id and party_ref cannot change"}`, rr.Body.String())
+
+		m.addParties(t)
+		rr = serve(r, as(callerOfA, http.MethodPut, existing.locationPath(), jsonBody(t, locationInput(secondPartyOfA, "Moved"))))
+		require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "ocpi_id_published", "nor its party")
+	})
+
 	t.Run("a location with EVSEs", func(t *testing.T) {
 		rr := serve(r, as(callerOfA, http.MethodDelete, existing.locationPath(), ""))
 		require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())

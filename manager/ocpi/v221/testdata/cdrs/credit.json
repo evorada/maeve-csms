@@ -1,0 +1,43 @@
+{
+  "country_code": "ES",
+  "party_id": "CPO",
+  "id": "0193b2c4300070008000000000000002",
+  "start_date_time": "2026-12-01T09:00:00Z",
+  "end_date_time": "2026-12-01T10:15:00Z",
+  "cdr_token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "012345678",
+    "type": "RFID",
+    "contract_id": "NLEMSC000000001"
+  },
+  "auth_method": "WHITELIST",
+  "cdr_location": {
+    "id": "LOC-1",
+    "address": "Plaza Mayor 1",
+    "city": "Madrid",
+    "country": "ESP",
+    "coordinates": {"latitude": "40.415363", "longitude": "-3.707398"},
+    "evse_uid": "EVSE-1",
+    "evse_id": "ES*CPO*E1",
+    "connector_id": "1",
+    "connector_standard": "IEC_62196_T2",
+    "connector_format": "SOCKET",
+    "connector_power_type": "AC_3_PHASE"
+  },
+  "currency": "EUR",
+  "charging_periods": [
+    {
+      "start_date_time": "2026-12-01T09:00:00Z",
+      "dimensions": [
+        {"type": "ENERGY", "volume": 15.342}
+      ]
+    }
+  ],
+  "total_cost": {"excl_vat": -6.5, "incl_vat": -7.865},
+  "total_energy": 15.342,
+  "total_time": 1.25,
+  "credit": true,
+  "credit_reference_id": "0193b2c4300070008000000000000001",
+  "last_updated": "2026-12-02T08:00:00Z"
+}

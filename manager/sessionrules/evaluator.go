@@ -18,6 +18,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/events"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
@@ -116,6 +117,16 @@ type Evaluator struct {
 	Connectors     ConnectorStatusSource
 	Idle           IdleSource
 	RuntimeDetails RuntimeDetailsFinder
+
+	// Roaming knows the sessions of the eMSPs: no rule stops them. Nil: there are none.
+	Roaming store.RoamingTokenFinder
+}
+
+// roaming reports whether the session is one of an eMSP. It is asked only about a session
+// that a rule would do something about.
+func (e *Evaluator) roaming(ctx context.Context, s SessionRef) bool {
+	return e.Roaming != nil && s.TokenUid != "" && e.Roaming.FindRoamingToken(ctx, store.RoamingTokenQuery{
+		OrgId: s.OrgId, StationKey: s.StationKey, Uid: s.TokenUid, TransactionId: s.TransactionId, At: s.StartedAt}) != nil
 }
 
 // TokenFinder finds the token of an org with a UID (store.TokenStore).
@@ -150,7 +161,7 @@ func (e *Evaluator) CheckAuthorization(ctx context.Context, orgId, stationKey st
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "session rules")
 		slog.Error("the session rules could not be evaluated", "err", err, "org_id", orgId,
-			"station_key", stationKey, "token", tok.Uid, "stage", stage, "allowed", decision.Allowed)
+			"station_key", stationKey, "token", privacy.MaskTokenValue(tok.Uid), "stage", stage, "allowed", decision.Allowed)
 		return decision, err
 	}
 	if decision.Rule != nil {
@@ -174,11 +185,11 @@ func (e *Evaluator) CheckRemoteStart(ctx context.Context, orgId, stationKey, tok
 	}
 	tok, err := e.Tokens.LookupTokenForOrg(ctx, orgId, tokenUid)
 	if err != nil {
-		err = fmt.Errorf("token %s of org %s: %w", tokenUid, orgId, err)
+		err = fmt.Errorf("token %s of org %s: %w", privacy.MaskTokenValue(tokenUid), orgId, err)
 		decision := e.failed()
 		trace.SpanFromContext(ctx).RecordError(err)
 		slog.Error("the session rules could not be evaluated", "err", err, "org_id", orgId,
-			"station_key", stationKey, "token", tokenUid, "stage", StageRemoteStart, "allowed", decision.Allowed)
+			"station_key", stationKey, "token", privacy.MaskTokenValue(tokenUid), "stage", StageRemoteStart, "allowed", decision.Allowed)
 		return decision, err
 	}
 	return e.CheckAuthorization(ctx, orgId, stationKey, tok, StageRemoteStart, connectorId)
@@ -234,7 +245,7 @@ func (e *Evaluator) checkAuthorization(ctx context.Context, orgId, stationKey st
 	} else {
 		decision.DryRun = true
 	}
-	slog.Info("a token reached its energy limit", "org_id", orgId, "station_key", stationKey, "token", tok.Uid,
+	slog.Info("a token reached its energy limit", "org_id", orgId, "station_key", stationKey, "token", privacy.MaskTokenValue(tok.Uid),
 		"stage", stage, "rule_id", rule.Id, "consumed_wh", consumed, "limit_wh", decision.LimitWh,
 		"dry_run", params.DryRun)
 
@@ -256,7 +267,7 @@ func (e *Evaluator) checkAuthorization(ctx context.Context, orgId, stationKey st
 	if _, err := e.record(ctx, trigger); err != nil {
 		trace.SpanFromContext(ctx).RecordError(err)
 		slog.Error("the refusal of a token by a session rule was not recorded", "err", err,
-			"org_id", orgId, "rule_id", rule.Id, "token", uid)
+			"org_id", orgId, "rule_id", rule.Id, "token", privacy.MaskTokenValue(uid))
 	}
 	return decision, nil
 }
@@ -294,7 +305,7 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 	if err != nil {
 		return err
 	}
-	if !budget.Reached(sessionEnergyWh) {
+	if !budget.Reached(sessionEnergyWh) || e.roaming(ctx, s) {
 		return nil
 	}
 	total := budget.UsedWh() + max(sessionEnergyWh, 0)
@@ -320,7 +331,7 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 		return err
 	}
 	slog.Info("a session crossed its energy limit, stopping it", "org_id", s.OrgId, "station_key", s.StationKey,
-		"transaction_id", s.TransactionId, "token", s.TokenUid, "rule_id", rule.Id, "consumed_wh", total,
+		"transaction_id", s.TransactionId, "token", privacy.MaskTokenValue(s.TokenUid), "rule_id", rule.Id, "consumed_wh", total,
 		"limit_wh", budget.LimitWh())
 
 	cmd, err := e.requestStop(ctx, s, rule)

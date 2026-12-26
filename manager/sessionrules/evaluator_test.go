@@ -869,3 +869,46 @@ func TestCheckRemoteStartWhenTheTokenCannotBeRead(t *testing.T) {
 	assert.Equal(t, "the session rules could not be evaluated", decision.Refusal())
 	assert.Empty(t, f.ruleEvents())
 }
+
+// roamingTokens are the uids of the tokens of the eMSPs.
+type roamingTokens map[string]bool
+
+func (r roamingTokens) FindRoamingToken(_ context.Context, q store.RoamingTokenQuery) *store.RoamingToken {
+	if !r[q.Uid] {
+		return nil
+	}
+	return &store.RoamingToken{Uid: q.Uid}
+}
+
+func TestNoEnergyLimitStopsTheSessionOfAnEmsp(t *testing.T) {
+	f := newFixture(t)
+	f.token(testOrg, "04A1")
+	group := &store.TokenGroup{OrgId: testOrg, Name: "prefixes", PrefixMatch: true}
+	require.NoError(t, f.store.CreateTokenGroup(f.ctx, group))
+	f.join("04A1", group.Id)
+	f.rule(store.SessionRuleScopeTokenGroup, group.Id, `{"limit_kwh": 10}`)
+	f.evaluator.Roaming = roamingTokens{"04A1B2C3": true}
+
+	// a session that was recorded in the group before its eMSP sent the token
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, session("04A1B2C3", group.Id), 20_000))
+	assert.Empty(t, f.commands())
+	assert.Empty(t, f.ruleEvents())
+
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, session("04A1FFFF", group.Id), 20_000))
+	assert.Len(t, f.commands(), 1, "a session of the org is stopped as before")
+}
+
+func TestATokenOfAnEmspIsInNoTokenGroup(t *testing.T) {
+	f := newFixture(t)
+	f.token(testOrg, "04A1")
+	group := &store.TokenGroup{OrgId: testOrg, Name: "prefixes", PrefixMatch: true}
+	require.NoError(t, f.store.CreateTokenGroup(f.ctx, group))
+	f.join("04A1", group.Id)
+	groups := sessionrules.LocalTokenGroups(f.store, roamingTokens{"04A1B2C3": true}, testStation, "a")
+
+	for uid, want := range map[string]string{"04A1B2C3": "", "04A1FFFF": group.Id} {
+		got, err := sessionrules.TokenGroupOf(f.ctx, groups, testOrg, uid)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, uid)
+	}
+}

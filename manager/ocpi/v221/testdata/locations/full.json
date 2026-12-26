@@ -1,0 +1,103 @@
+{
+  "country_code": "ES",
+  "party_id": "XMP",
+  "id": "LOC-0001",
+  "publish": false,
+  "publish_allowed_to": [
+    {"uid": "04A1B2C3D4E5F6", "type": "RFID", "issuer": "An eMSP"},
+    {"visual_number": "XMP-123456-7", "group_id": "FLEET-7"}
+  ],
+  "name": "Depot North",
+  "address": "Example Street 12",
+  "city": "Exampletown",
+  "postal_code": "12345",
+  "state": "Example State",
+  "country": "ESP",
+  "coordinates": {"latitude": "40.416775", "longitude": "-3.703790"},
+  "related_locations": [
+    {"latitude": "40.416900", "longitude": "-3.703500", "name": {"language": "en", "text": "Gate B"}}
+  ],
+  "parking_type": "PARKING_LOT",
+  "evses": [
+    {
+      "uid": "0193b2c5-0000-7000-8000-000000000011",
+      "evse_id": "ES*XMP*E0001*1",
+      "status": "CHARGING",
+      "status_schedule": [
+        {"period_begin": "2026-07-01T08:00:00Z", "period_end": "2026-07-01T12:00:00Z", "status": "INOPERATIVE"}
+      ],
+      "capabilities": ["REMOTE_START_STOP_CAPABLE", "UNLOCK_CAPABLE", "RFID_READER"],
+      "connectors": [
+        {
+          "id": "1",
+          "standard": "IEC_62196_T2",
+          "format": "SOCKET",
+          "power_type": "AC_3_PHASE",
+          "max_voltage": 400,
+          "max_amperage": 32,
+          "max_electric_power": 22000,
+          "tariff_ids": ["TARIFF-AC"],
+          "terms_and_conditions": "https://cpo.example.com/terms",
+          "last_updated": "2026-06-01T10:00:00Z"
+        },
+        {
+          "id": "2",
+          "standard": "IEC_62196_T2_COMBO",
+          "format": "CABLE",
+          "power_type": "DC",
+          "max_voltage": 920,
+          "max_amperage": 200,
+          "last_updated": "2026-06-01T10:00:00Z"
+        }
+      ],
+      "floor_level": "-1",
+      "coordinates": {"latitude": "40.416780", "longitude": "-3.703800"},
+      "physical_reference": "P1",
+      "directions": [{"language": "en", "text": "Second bay on the left"}],
+      "parking_restrictions": ["EV_ONLY", "CUSTOMERS"],
+      "images": [{"url": "https://cpo.example.com/img/evse.jpg", "category": "CHARGER", "type": "jpeg", "width": 640, "height": 480}],
+      "last_updated": "2026-06-02T09:30:00Z"
+    },
+    {
+      "uid": "0193b2c5-0000-7000-8000-000000000012",
+      "status": "REMOVED",
+      "connectors": [
+        {
+          "id": "1",
+          "standard": "CHADEMO",
+          "format": "CABLE",
+          "power_type": "DC",
+          "max_voltage": 500,
+          "max_amperage": 125,
+          "last_updated": "2026-05-01T00:00:00Z"
+        }
+      ],
+      "last_updated": "2026-05-20T16:45:00Z"
+    }
+  ],
+  "directions": [{"language": "en", "text": "Enter from the side street"}],
+  "operator": {"name": "Example Charging", "website": "https://cpo.example.com", "logo": {"url": "https://cpo.example.com/logo.png", "thumbnail": "https://cpo.example.com/logo-small.png", "category": "OPERATOR", "type": "png"}},
+  "suboperator": {"name": "Example Sites"},
+  "owner": {"name": "Example Property"},
+  "facilities": ["CAFE", "WIFI"],
+  "time_zone": "Europe/Madrid",
+  "opening_times": {
+    "twentyfourseven": false,
+    "regular_hours": [
+      {"weekday": 1, "period_begin": "07:00", "period_end": "22:00"},
+      {"weekday": 6, "period_begin": "09:00", "period_end": "14:00"}
+    ],
+    "exceptional_openings": [{"period_begin": "2026-12-27T09:00:00Z", "period_end": "2026-12-27T13:00:00Z"}],
+    "exceptional_closings": [{"period_begin": "2026-12-25T00:00:00Z", "period_end": "2026-12-26T00:00:00Z"}]
+  },
+  "charging_when_closed": true,
+  "images": [{"url": "https://cpo.example.com/img/site.jpg", "category": "LOCATION", "type": "jpeg"}],
+  "energy_mix": {
+    "is_green_energy": true,
+    "energy_sources": [{"source": "SOLAR", "percentage": 60}, {"source": "WIND", "percentage": 40}],
+    "environ_impact": [{"category": "CARBON_DIOXIDE", "amount": 0}],
+    "supplier_name": "Example Energy",
+    "energy_product_name": "Example Green"
+  },
+  "last_updated": "2026-06-02T09:30:00Z"
+}

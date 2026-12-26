@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OCPI 2.2.1 version details (versions module, section 6.2.2)",
+  "type": "object",
+  "required": ["version", "endpoints"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"enum": ["2.0", "2.1", "2.1.1", "2.2", "2.2.1"]},
+    "endpoints": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/Endpoint"}}
+  },
+  "definitions": {
+    "Endpoint": {
+      "type": "object",
+      "required": ["identifier", "role", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "identifier": {"enum": ["cdrs", "chargingprofiles", "commands", "credentials", "hubclientinfo", "locations", "sessions", "tariffs", "tokens"]},
+        "role": {"enum": ["SENDER", "RECEIVER"]},
+        "url": {"type": "string", "maxLength": 255, "pattern": "^https?://[^\\s/?#]+"}
+      }
+    }
+  }
+}

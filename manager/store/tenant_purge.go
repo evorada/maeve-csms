@@ -54,7 +54,13 @@ type TenantPurgeTable struct {
 var TenantPurgeOnly = map[string]string{
 	"cdrs":             "deleted by DeleteTenantCdrs only: all of them in one transaction that compares their number with the legal archive",
 	"tenant_hostnames": "cleared by FinishTenantPurge, unless a charge station that was transferred to another org still connects through them",
+
+	"ocpi_connection_modules": ocpiDeletedWithConnection,
+	"ocpi_hub_parties":        ocpiDeletedWithConnection,
+	"ocpi_push_queue":         ocpiDeletedWithConnection,
 }
+
+const ocpiDeletedWithConnection = "deleted with their OCPI connection through ON DELETE CASCADE"
 
 // TenantPurgeKept are the tables that a purge deletes nothing from, with the reason.
 var TenantPurgeKept = map[string]string{
@@ -75,6 +81,18 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	{Table: "file_credentials", Owner: TenantDataOwnerOrg},
 	{Table: "files", Owner: TenantDataOwnerOrg},
 
+	// the multi-party OCPI data: the CDRs refer to their session, which refers to its
+	// authorization; all of them, the tokens, the commands and reservations of the eMSPs,
+	// the index and the connections refer to their party
+	{Table: "ocpi_cdrs", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_sessions", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_authorizations", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_tokens", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_commands", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_reservations", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_location_index", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_connections", Owner: TenantDataOwnerOrg},
+	{Table: "ocpi_tenant_parties", Owner: TenantDataOwnerOrg},
 	{Table: "ocpi_registrations", Owner: TenantDataOwnerOrg},
 	{Table: "ocpi_parties", Owner: TenantDataOwnerOrg},
 	{Table: "locations", Owner: TenantDataOwnerOrg},

@@ -747,3 +747,18 @@ func TestTimeLimitJobs(t *testing.T) {
 	e.Config.TimeLimitInterval = 5 * time.Minute
 	assert.Equal(t, 5*time.Minute, e.TimeLimitsJob().Interval)
 }
+
+func TestNoTimeLimitStopsTheSessionOfAnEmsp(t *testing.T) {
+	f, _ := newTimeFixture(t)
+	f.timeRule(testOrg, store.SessionRuleScopeOrg, "", `{"max_duration_s": 3600, "warn_before_s": 600, "dry_run": false}`)
+	f.charging(testStation, 1, 1)
+	f.evaluator.Roaming = roamingTokens{"TAG1": true}
+
+	f.enforce(sessionStart.Add(2 * time.Hour))
+	assert.Empty(t, f.commands())
+	assert.Empty(t, f.ruleEvents(), "no warning either")
+
+	f.evaluator.Roaming = roamingTokens{"another": true}
+	f.enforce(sessionStart.Add(2 * time.Hour))
+	assert.Len(t, f.commands(), 1, "the same session of a token of the org is stopped")
+}

@@ -96,7 +96,7 @@ func TestRoutingCalls(t *testing.T) {
 		nil, nil,
 		nil,
 		nil,
-		nil,
+		nil, nil,
 	)
 
 	inputMessages := map[string]ocpp.Request{
@@ -307,7 +307,7 @@ func TestRoutedCallsOfAStationOfASuspendedTenantArePersisted(t *testing.T) {
 	router := ocpp201.NewRouter(&fakeEmitter{}, clock, engine,
 		&tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine}, nil,
 		&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{},
-		5*time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		5*time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	call := func(action string, req ocpp.Request) {
 		t.Helper()
 		payload, err := json.Marshal(req)
@@ -410,7 +410,7 @@ func TestRoutingCallResults(t *testing.T) {
 		nil, nil,
 		nil,
 		nil,
-		nil,
+		nil, nil,
 	)
 
 	pemBlock := &pem.Block{
@@ -992,7 +992,7 @@ func TestAllRouteSchemasExist(t *testing.T) {
 		nil, nil,
 		nil,
 		nil,
-		nil,
+		nil, nil,
 	).(*handlers.Router)
 	require.True(t, ok, "expected NewRouter to return a *handlers.Router")
 

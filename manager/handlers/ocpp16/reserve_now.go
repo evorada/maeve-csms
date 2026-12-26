@@ -10,6 +10,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -27,13 +28,13 @@ func (h ReserveNowHandler) HandleCallResult(ctx context.Context, chargeStationId
 	span.SetAttributes(
 		attribute.Int("reserve_now.reservation_id", req.ReservationId),
 		attribute.Int("reserve_now.connector_id", req.ConnectorId),
-		attribute.String("reserve_now.id_tag", req.IdTag),
+		attribute.String("reserve_now.id_tag", privacy.MaskTokenValue(req.IdTag)),
 		attribute.String("reserve_now.expiry_date", req.ExpiryDate),
 		attribute.String("reserve_now.status", string(resp.Status)),
 	)
 
 	if req.ParentIdTag != nil {
-		span.SetAttributes(attribute.String("reserve_now.parent_id_tag", *req.ParentIdTag))
+		span.SetAttributes(attribute.String("reserve_now.parent_id_tag", privacy.MaskTokenValue(*req.ParentIdTag)))
 	}
 
 	if resp.Status == ocpp16.ReserveNowResponseJsonStatusAccepted {
@@ -61,14 +62,14 @@ func (h ReserveNowHandler) HandleCallResult(ctx context.Context, chargeStationId
 			"chargeStationId", chargeStationId,
 			"reservationId", req.ReservationId,
 			"connectorId", req.ConnectorId,
-			"idTag", req.IdTag,
+			"idTag", privacy.MaskTokenValue(req.IdTag),
 			"expiryDate", req.ExpiryDate)
 	} else {
 		slog.Warn("reservation not accepted",
 			"chargeStationId", chargeStationId,
 			"reservationId", req.ReservationId,
 			"connectorId", req.ConnectorId,
-			"idTag", req.IdTag,
+			"idTag", privacy.MaskTokenValue(req.IdTag),
 			"status", resp.Status)
 	}
 

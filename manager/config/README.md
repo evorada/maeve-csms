@@ -5,6 +5,7 @@ Configuration is defined in TOML.
 ## Table of Contents
 
 * [General settings](#general-settings)
+  * [OCPI](#ocpi)
 * [Service settings](#service-settings)
 * [Transport](#transport-settings)
   * [NATS connection](#nats-connection)
@@ -183,6 +184,45 @@ Configuration is defined in TOML.
 | legal_archive.s3 | access_key_id            | string | A [secret reference](#the-file-store) to the id of the access key that writes the archive. Default `"file:/vault/secrets/maeve-legal-archive-s3-access-key-id"` |
 | legal_archive.s3 | secret_access_key        | string | A [secret reference](#the-file-store) to the secret of that access key. Default `"file:/vault/secrets/maeve-legal-archive-s3-secret-access-key"` |
 | commands.ttl  | `<Action>`                  | string | How long a command of the OCPP action may wait in the queue, e.g. `Reset = "10m"`. Overrides the default of the action and `default_ttl` |
+| ocpi          | mode                        | string | `"legacy"` (the default, also when the key is missing: the single-party OCPI 2.2 server of before) or `"multi_party"` (the OCPI 2.2.1 server of the CPO parties of every tenant). See [OCPI](#ocpi) |
+| ocpi          | addr                        | string | Address that the OCPI server listens on, e.g. `":9411"`. Required in the section |
+| ocpi          | external_url                | string | `legacy` only, and required there: the URL at which peers reach the server |
+| ocpi          | country_code                | string | `legacy` only, and required there: the country code of the one party |
+| ocpi          | party_id                    | string | `legacy` only, and required there: the party id of the one party |
+| ocpi          | public_url_template         | string | `multi_party` only, and required there: the public URL of the parties of a tenant, with `{slug}` once in its host for the slug of the tenant, e.g. `"https://{slug}.ocpi.example.com"`. No path, query or credentials. The URLs of a party are below `<url>/{country code}{party id}/cpo` |
+| ocpi          | max_request_bytes           | int    | The largest body of a request of a peer. Default `1048576` (1 MiB); a larger one is answered `413` |
+| ocpi.peer     | egress_proxy_url            | string | The HTTP proxy through which every call to a peer goes, e.g. `"http://egress-proxy.example.com:3128"`. Required in `multi_party` mode unless `allow_direct = true` |
+| ocpi.peer     | allow_direct                | bool   | Development only: call the peers without a proxy when `egress_proxy_url` is empty. Default `false` |
+| ocpi.peer     | allow_http                  | bool   | Development only: call peers at `http://` URLs. Default `false`: only `https://` |
+| ocpi.peer     | timeout                     | string | How long a call to a peer may take, e.g. `"30s"` (the default) |
+| ocpi.peer     | max_response_bytes          | int    | The largest answer of a peer that is read. Default `16777216` (16 MiB) |
+| ocpi.peer     | internal_host_suffix        | string | The suffix of the hosts of the parties of this deployment, e.g. `".ocpi.example.com"`: a peer URL with it is a party of another tenant (internal connections). Empty or starting with a dot |
+| ocpi.tokens   | keys                        | string | A [secret reference](#the-file-store) (`file:`, `env:` or `vault-kv://`) to the keys that seal the tokens that the manager calls the peers with: `"k1:<base64 of 32 bytes>,k2:..."`. Default `"env:OCPI_TOKEN_KEYS"`. `multi_party` only |
+| ocpi.tokens   | active_key                  | string | The id of the key of `keys` that seals new tokens, e.g. `"k1"`. Required in `multi_party` mode |
+| ocpi.tokens   | token_a_lifetime            | string | How long a token A that the manager issued works, e.g. `"720h"` (the default) |
+| ocpi.pagination | default_limit             | int    | The number of objects in a page when a peer asks for no limit. Default `100` |
+| ocpi.pagination | max_limit                 | int    | The largest page a peer gets, whatever limit it asks for. Default `100`; not below `default_limit` |
+| ocpi.push     | enabled                     | bool   | `multi_party` only: push the changes of the objects of the parties to the peers. Default `true` |
+| ocpi.push     | workers                     | int    | How many pushes are sent at once. Default `4` |
+| ocpi.push     | batch_size                  | int    | How many due pushes are taken from the queue at once. Default `50` |
+| ocpi.push     | per_connection_in_flight    | int    | How many pushes are sent to one connection at once. Default `4` |
+| ocpi.push     | poll_interval               | string | The pause before the queue is read again when it had no full batch. Default `"1s"` |
+| ocpi.push     | lease                       | string | How long a push that was taken is held; one that is not done by then is taken again (by any replica). Default `"2m"` |
+| ocpi.push     | initial_backoff             | string | The wait before a failed push is sent again, doubled on every failure. Default `"10s"` |
+| ocpi.push     | max_backoff                 | string | The longest wait between two tries. Default `"1h"`; not below `initial_backoff` |
+| ocpi.push     | defer_while_held            | string | The wait of a push to a connection that is not connected (suspended, failed) or of a party that is not active. Default `"5m"` |
+| ocpi.push     | max_age                     | string | A push that still fails this long after it was queued, or was to be sent when it was queued for later, is failed for good. Default `"24h"`; `"0s"`: never |
+| ocpi.push     | sync_failed_after           | int    | The failures in a row of a module of a connection that write the event `ocpi.module.sync_failed`. Default `10` |
+| ocpi.push     | failed_retention            | string | How long failed pushes are kept. Default `"720h"`; `"0s"`: kept until the connection is closed |
+| ocpi.push     | consumer_durable            | string | The name of the durable JetStream consumer of the events that make pushes. Default `"maeve-ocpi-push"` |
+| ocpi.sessions | push_min_interval           | string | The least time between two pushes of a session that runs; the changes in between make one `PATCH`. Default `"60s"`; `"0s"`: every change |
+| ocpi.sessions | default_currency            | string | The currency of a session without a price (ISO 4217, 3 capital letters). Default `"EUR"` |
+| ocpi.authorization | ttl                    | string | `multi_party` only: how long the authorization of a token of an eMSP waits for the start of the session. Default `"10m"`; positive |
+| ocpi.authorization | realtime_timeout       | string | How long the question to an eMSP whether a driver may charge takes at most. Default `"5s"`; positive. A charge station waits for it, and with MQTT every station does |
+| ocpi.authorization | hub_fallback           | bool   | Ask the hub of the party about a token that no eMSP sent. Default `true` |
+| ocpi.authorization | token_pull_interval    | string | `multi_party` only: the time between two pulls of the tokens of a peer. Default `"24h"`; `"0s"`: the tokens are pulled after a registration and by a `:sync` only |
+| ocpi.commands | result_timeout              | string | `multi_party` only: how long after a command of an eMSP its result is known (the `timeout` of the answer). Default `"60s"`; at least `"1s"`, at most `commands.max_ttl` |
+| ocpi.commands | callback_max_age            | string | `multi_party` only: how long the result of a command is sent to the eMSP again while its platform does not answer. Default `"15m"`; positive |
 | observability | log_format                  | string | Either "json" or "text"                                              |
 | observability | otel_collector_addr         | string | Address of the OpenTelemetry collector, e.g. "localhost:4317"        |
 | observability | tls_keylog_file             | string | File where TLS session keys will be written for use with Wireshark   |
@@ -223,7 +263,9 @@ or `cpms.cdr.write` that do not only read) are answered with `403` and the error
 charge stations (`cpms.connector.command`) and the station PKI of the tenant (`cpms.pki.manage`: its CA
 certificates and the certificates of its charge stations) stay possible, and the charge stations of the tenant connect,
 authorize and charge as before. The instance of the manager that the platform called applies a suspension or a
-resumption at once, any other instance within `[tenancy] cache_ttl`.
+resumption at once, any other instance within `[tenancy] cache_ttl`. A suspended tenant cannot create or register
+an OCPI connection (`403 tenant_suspended`); it lists, changes, rotates and closes the connections it has, and they
+keep working (see [OCPI](#ocpi)).
 
 A tenant that has ended its contract is cancelled by the platform (`POST /_control/v1/tenants/{orgId}:cancel`,
 from active or from suspended). For the API a cancelled tenant is like a suspended one: the same operations are
@@ -269,6 +311,7 @@ the platform called, within `[tenancy] cache_ttl` on any other instance, and for
 | `onboarding_password_sha256` | With `pending_approval`: the base64 encoded SHA-256 hash of the onboarding password, with which such a station may connect (any username, with or without TLS) | none |
 | `onboarding_max_pending`   | The most pending charge stations of the tenant, 0 to 10000; a new one beyond it is refused (the gateway answers `429`) | `50` |
 | `onboarding_boot_interval_s` | The interval in the answer `Pending` to a BootNotification of a pending charge station, 10 to 86400 seconds | `60` |
+| `emsp_max_reservation_s`   | How far ahead a reservation of an eMSP (`RESERVE_NOW` of multi-party OCPI) may end, 0 to 604800 seconds (7 days). With `0` the eMSPs cannot reserve. Reservations that run already stay, and an eMSP can always cancel its own | `86400` (24 hours) |
 
 A tenant that was never sent a config has the defaults, and so has an org that is not a tenant and every org
 in `mode = "single"`. The onboarding of charge stations that are not registered only exists for a tenant: in
@@ -362,6 +405,277 @@ gateway_client_names = ["spiffe://example.org/maeve-gateway"]
   `--manager-ca-cert` (see [the gateway](../../docs/gateway.md#calls-to-the-manager)). How the certificates are issued
   and renewed in a deployment, and the local certificates (`make internal-certs` in `config/certificates`), are
   described in [the manager documentation](../../docs/manager.md#internal-tls-between-the-gateway-and-the-manager).
+
+### OCPI
+
+The `[ocpi]` section turns the OCPI server on, at `addr`. Without it the manager serves no OCPI. It runs in one of
+two modes:
+
+* `legacy` (the default, and what a section without `mode` is): the single-party OCPI 2.2 server of before, with
+  `external_url`, `country_code` and `party_id`.
+* `multi_party`: an OCPI 2.2.1 server for the CPO parties of every tenant. The legacy keys are not needed, and the
+  legacy routes of the API that register OCPI parties answer `404` as they do without OCPI.
+
+```toml
+[ocpi]
+mode = "multi_party"
+addr = ":9411"
+public_url_template = "https://{slug}.ocpi.example.com"
+
+[ocpi.peer]
+egress_proxy_url = "http://egress-proxy.example.com:3128"
+internal_host_suffix = ".ocpi.example.com"
+
+[ocpi.tokens]
+keys = "env:OCPI_TOKEN_KEYS"   # "k1:<base64 of 32 bytes>,k2:..."
+active_key = "k1"
+```
+
+In `multi_party` mode:
+
+* The host of a request names the tenant: it must be one of the hostnames that the platform sent with the tenant
+  (the public URL of the template for its slug, e.g. `acme.ocpi.example.com`). The first segment of the path names
+  the CPO party of the tenant: `/{country code}{party id}/cpo/versions`, e.g. `/DEACM/cpo/versions`, in any case.
+  An unknown host, an unknown party, a party that is not `active` and a tenant whose data is being purged or was
+  purged are answered with a plain `404`. A suspended or a cancelled tenant is served: roaming is charging.
+* The parties are those of the tenant document that the platform puts (`PUT /_control/v1/tenants/{orgId}`), with
+  the role `CPO`, including the internal identities with the country code `XX`.
+* A request needs the token of a connection of the party of its path (`Authorization: Token <base64 of the
+  token>`; a token that is not base64-encoded works too). A token of another party, also of the same tenant, a
+  connection that is suspended, closed or failed, and a token A that expired (`token_a_lifetime`) are answered
+  `401`. A token A works only for the registration: `GET /versions`, `GET /2.2.1` and the credentials module
+  (`POST /2.2.1/credentials` registers; `PUT` and `DELETE` answer `405` until then). The token of a suspended
+  connection works only for `GET`, `PUT` and `DELETE /2.2.1/credentials`: the peer can still read, change and end
+  its registration.
+* `GET /{party}/cpo/2.2.1` lists the modules of the party with their URLs, and the credentials module
+  (`/{party}/cpo/2.2.1/credentials`, both `SENDER` and `RECEIVER`) runs the registration of OCPI 2.2.1 in both
+  directions. The platform manages the connections through the API (`cpms.roaming.read` to read,
+  `cpms.roaming.write` for the rest):
+  * `GET /api/v0/ocpi/parties` lists the parties of an org with their `versions_url`;
+  * `POST /api/v0/ocpi/parties/{partyRef}/connections` creates a `pending` connection and returns token A (this
+    once) and the versions URL of the party, for the peer to register with;
+  * `POST /api/v0/ocpi/parties/{partyRef}/connections:register` registers with a peer from its versions URL and its
+    token A; a failure keeps the connection as `failed` and answers `502`;
+  * `GET /api/v0/ocpi/parties/{partyRef}/connections`, `GET`, `PATCH` (name, disabled modules, suspend and resume)
+    and `DELETE` (closes it, telling the peer) `/api/v0/ocpi/connections/{connectionId}`, and
+    `POST /api/v0/ocpi/connections/{connectionId}:rotate-token`.
+
+  No answer holds a token but token A of a create, and no token is logged, put into an event or into
+  `last_error`. A connection of the kind `internal` (a peer of the platform) needs `internal_host_suffix`: every
+  URL of such a peer must have a host that ends with it; without the setting the kind is refused. The changes of
+  the connections are the events `ocpi.connection.established`, `ocpi.connection.failed` and
+  `ocpi.connection.closed` (see [Domain events](#domain-events)). The calls to a peer of one registration,
+  rotation or closing take at most 30 s together; a registration goes on when the caller of the API goes away.
+  During a rotation the old and the new token of the peer both work. The old one stops when the peer takes the
+  new credentials; when the peer refuses them (HTTP 4xx or an OCPI error status) the new one stops instead; when
+  the peer does not answer in time or answers HTTP 5xx, both keep working until the next rotation, new
+  credentials of the peer or the close of the connection (`last_error` says so).
+* The locations module (`/{party}/cpo/2.2.1/locations`, `SENDER`) serves the locations of the party: the list
+  (`date_from`, `date_to`, `offset`, `limit` and the `Link` header of OCPI pagination), a location, an EVSE and a
+  connector. A peer sees the locations with `publish` on; a connection of the kind `internal` sees all of them. A
+  deleted location or EVSE stays in the tables (`deleted_at`) with its connectors: it is served with its EVSEs
+  `REMOVED`, and the API of the assets no longer shows it. A location created again with its OCPI id, or an EVSE
+  with its OCPP EVSE id, comes back with its id. A deleted connector is gone. An EVSE without connectors is left
+  out. Once a location is in the OCPI location index (the first change or status of the location that the
+  manager handled for an OCPI party, or a `:sync`), a peer may have it under its `ocpi_id` and party: the API of
+  the assets then refuses to change its `ocpi_id` or its `party_ref` (`409 ocpi_id_published`). The transfer of its
+  station to another org still moves it; the peers of the old party keep it as they last got it. A suspended or
+  cancelled tenant is served, like every other module; a connection with the module disabled gets `404`.
+  The `tariff_ids` of a connector have the OCPI id of the tariff that a session of the peer would start with
+  now (see [the tariff of a transaction](#the-tariff-of-a-transaction); no token group is looked at, and the ad
+  hoc tariff of the connector comes first only for the ad hoc connection of the next item). A tariff that the
+  connection cannot read is left out, and no other tariff is named in its place.
+* The tariffs module (`/{party}/cpo/2.2.1/tariffs`, `SENDER`) serves the tariffs of the party that are not
+  deleted, each as the OCPI Tariff of its current version (see [the tariffs](#tariffs-and-token-groups) for how the
+  extensions are said), with `date_from`, `date_to`, `offset`, `limit` and `Link`; `last_updated` is when the
+  version was stored. Every peer of the party sees the same tariffs. Only those of the type `AD_HOC_PAYMENT` are
+  for one connection alone: that of the kind `internal` with the purpose `adhoc`, which sells the ad hoc sessions
+  of the platform.
+* The changes are pushed to the peers (`[ocpi.push]`): a change of a location, an EVSE or a connector (the event
+  `location.updated`) queues a `PUT` of the location, and a change of the status of a connector or of the
+  connection of a station queues a `PATCH` of the status of its EVSEs, for every `connected` connection whose
+  peer takes the module (a `RECEIVER` endpoint, module not disabled) and that sees the location. A location
+  whose `publish` is turned off gets a last `PUT` (`publish: false`) to every peer. The `PUT` of a location with a
+  tariff that starts or ends later queues another one for that time. A new or changed tariff (`tariff.updated`) is
+  a `PUT` of the tariff, and a deleted one (`tariff.deleted`), or one that got the type `AD_HOC_PAYMENT`, a `DELETE`
+  at the peers that saw it before; a peer that does not know it has nothing to delete. A new version that is valid
+  at other times or has another type, and another default tariff of the tenant
+  (`tenant.default_tariff_changed`), write a `location.updated` event for every location whose `tariff_ids` can
+  change, in one transaction for each 200 locations. A suspended connection keeps
+  its pushes until it is connected again; a closed one drops them. Pushes of one object go in their order; the
+  queue keeps one pending push of an object, so twenty changes of a status in a row make one call. A peer that
+  does not know an EVSE of a `PATCH` gets the whole location. A push that fails is tried again with a growing
+  wait; one that the peer refuses (`4xx`, an OCPI error status) is `failed` at once, any other one when it still
+  fails `max_age` after it was queued. The pushes of a suspended or cancelled tenant are sent; those of a tenant whose
+  data is being purged are dropped. The changes come from the domain events through the durable consumer
+  `consumer_durable` of the stream of `[events]`: without NATS or with events disabled only the sync below
+  pushes (a warning says so at the start). The consumer starts at the events that come after it was created.
+  The API:
+  * `POST /api/v0/ocpi/connections/{connectionId}:sync` with `{"module": "locations"}` queues a `PUT` of every
+    location of the party that the connection sees (`202`, with how many), with `{"module": "tariffs"}` one of
+    every tariff that it sees, with `{"module": "cdrs"}` a `POST` of
+    every CDR of the party for the eMSPs of the connection that was never delivered (through a hub, of the
+    sessions that came through it), and with `{"module": "tokens"}` or `{"module": "hubclientinfo"}` pulls the
+    tokens of the peer or the parties of the hub (see below); `409` when the connection is not `connected` or its
+    peer does not take (or offer) the module, or when the pushes are off (not for the two that are pulled);
+  * `GET /api/v0/ocpi/connections/{connectionId}/pushes?status=pending|failed&limit=` lists the queued pushes
+    with their tries and last error, and `POST /api/v0/ocpi/connections/{connectionId}/pushes/{pushId}:retry`
+    queues a failed one again (`409` when it is not failed).
+* The sessions and cdrs modules (`/{party}/cpo/2.2.1/sessions` and `/cdrs`, `SENDER`) serve the sessions and
+  the CDRs of the roaming tokens at the locations of the party, as they were last pushed (`date_from`, `date_to`,
+  `offset`, `limit`, `Link`). A peer sees those of its EMSP roles, also when they came through another
+  connection of it. Through a hub, a party sees its own that came through this hub, and the hub itself (its code
+  in the `OCPI-from` headers) all that did. `PUT /sessions/{session_id}/charging_preferences` answers `NOT_POSSIBLE`;
+  a session that the peer does not see is `404` with `2003`. The sessions come from the domain events
+  `session.started`, `session.updated` and `session.completed`, and the CDRs from `cdr.created`, through the
+  consumer of `[ocpi.push]`: a transaction at a location of an OCPI party of its org whose token an eMSP
+  authorized there (an authorization that has not expired and that no other session took, the newest first) or
+  sent for the party is an OCPI session with the id of its own; the session of a local token is not one. A new
+  session and its end are a `PUT` to the eMSP of the token (`OCPI-to-*`, also through a hub); the changes while
+  it runs are one `PATCH` (without the charging periods) at most every `push_min_interval`, and a session whose
+  rendering did not change is not written or sent. Every CDR of such a session (also the credit CDR and the new
+  CDR of a correction) is a `POST` of the CDR with its OCPI id, as it was rendered when it was made; it is never
+  given up while it fails (not even after `max_age`), and the `Location` header of the answer is kept. The
+  `tariffs` of a CDR have the version of the tariff that it was priced with, also when the tariff was changed or
+  deleted since; a CDR with the fallback price, or stored before the manager sent tariffs, has none. The charging
+  periods name the tariff by its OCPI id, those of a session only when the peer can read it. The transactions,
+  the CDRs and the charge stations are never changed by this, and an error only makes the event come again later.
+  Without NATS nothing is projected and the GETs serve what was stored. The sessions and CDRs of a suspended or cancelled tenant are projected, served and pushed; nothing
+  new is projected for a tenant whose data is being purged. The authorizations, and the commands that
+  eMSPs sent, are deleted a week after they were made, once a day; the reservations of eMSPs a week after they
+  expired.
+* The tokens module (`/{party}/cpo/2.2.1/tokens/{country_code}/{party_id}/{token_uid}?type=`, `RECEIVER`) takes the
+  tokens of the drivers of the eMSPs: `PUT` stores one, `PATCH` changes fields of one (`404` with `2004` when it is
+  not there) and `GET` answers one. An eMSP reaches the tokens of its own parties only; through a hub, those of
+  the party of the `OCPI-from` headers. The hub itself, which sends on the tokens of its eMSPs with its own code in
+  these headers (a broadcast), reaches those of every party that may send through it. The tokens belong to the
+  party that the connection is one of, and the uid is compared without case. A token with an older `last_updated`
+  than the stored one changes nothing. The manager also pulls the list of the tokens of a peer with a `SENDER` endpoint for them: all of it after a
+  registration, and what changed since the start of the last pull that ended without an error every
+  `token_pull_interval` (the job `ocpi-token-pull`) and on a `:sync` with `{"module": "tokens"}`, which works
+  with `[ocpi.push] enabled = false` too and goes on in the background after a minute. A pull that fails keeps
+  what it stored, is in the `modules` of the connection and is tried again within 15 minutes. A link to the next
+  page is followed only on the scheme and host of the tokens module of the peer. The tokens of a connection are
+  deleted when it is closed. `GET /api/v0/ocpi/connections/{connectionId}/tokens?offset=&limit=` lists them, with
+  their number in `X-Total-Count`. The uid of a token is not in the request log of
+  the OCPI server, and the log and the traces of the manager have only the last 4 characters of the uid of a card.
+* A token that the token store of the org does not have may be one of an eMSP (OCPP 1.6 `Authorize`,
+  `StartTransaction` and `StopTransaction`; OCPP 2.0.1 `Authorize` and `TransactionEvent`), also when the tenant is
+  suspended or cancelled. The party is the one of the location of the EVSE; a charge station without a location in
+  the asset model works as before. In this order:
+  * An authorization of the token at the station that no session took yet: accepted. So an `Authorize` and the
+    start after it ask once.
+  * A token that an eMSP sent on a `connected` connection of the party, the newest first. One that is not `valid`
+    is refused, and so is one at a location that the connection does not see (`publish = false`): its eMSP could
+    not know the place of the session. `ALWAYS` and `ALLOWED` are accepted at once. For `ALLOWED_OFFLINE` and
+    `NEVER` the eMSP is asked (`POST` on its tokens module, with the location and the EVSE); when it does not
+    answer, `ALLOWED_OFFLINE` is accepted and `NEVER` refused.
+  * A token that no eMSP sent: the hub of the party is asked, unless `hub_fallback = false` or the charge station
+    accepts any token. Without a hub the token is unknown, as before.
+
+  A peer that does not answer (a timeout, no connection, HTTP 5xx) is not asked for 30 seconds by this replica: the
+  answer is then the one of a peer that does not answer. A token that an eMSP allows is accepted only once its
+  authorization is stored, which gives the session and the CDR to that eMSP, with its `authorization_reference`.
+  Nobody is asked about a token that stops a transaction, or that a station presents again during one. The
+  statuses `BLOCKED`, `EXPIRED`, `NO_CREDIT` and `NOT_ALLOWED` are `Blocked`, `Expired`, `NoCredit` and
+  `NotAtThisLocation` in OCPP 2.0.1 (`Invalid` for the last two in 1.6), with the text of the eMSP for the driver
+  in 2.0.1. The charge station may keep only a token with the whitelist `ALWAYS`: every other answer expires at
+  once. With `allow_any_token` a token that its eMSP refuses is accepted as an unknown one is.
+  A session of an eMSP has the tariff that the `tariff_ids` of the connector name for the peer (the override tariff
+  of a token group with a matching prefix is not used), no session rule refuses or stops it, and its CDR has the
+  token of the eMSP. The tokens are authorized with `[ocpi.push] enabled = false` too, but then no session or CDR
+  is made for the eMSP: turn the pushes off only on replicas next to others that have them.
+* The commands module (`POST /{party}/cpo/2.2.1/commands/{command}`, `RECEIVER`) takes `START_SESSION`,
+  `STOP_SESSION`, `UNLOCK_CONNECTOR`, `RESERVE_NOW` and `CANCEL_RESERVATION` of the eMSPs for OCPP 1.6 and 2.0.1
+  charge stations, also when the tenant is suspended or cancelled. An `ACCEPTED` command is a command
+  of the command queue (`[commands]`) with the actor `ocpi:{connectionId}`.
+  * The `response_url` must have the scheme, the host and the port of the versions URL or of an endpoint of the
+    connection (`2001` otherwise): the call to it carries the token of the connection. It is never logged.
+  * The token must be one of the eMSP that sends the command. Whether it is `valid` is up to that eMSP, and the token
+    is not stored. It is authorized at the station until `ocpi.authorization.ttl` after the `result_timeout`, and
+    for a reservation until its `expiry_date`, in both cases for at least 15 minutes. The session has the
+    `auth_method` `COMMAND` and the `authorization_reference` of the command (one of ours when it has none).
+  * A `START_SESSION` or `RESERVE_NOW` of a hub itself is one of the eMSP of its token, when that may send through
+    the hub: the session, the CDR and the result go to this eMSP. A hub does not own the sessions and reservations
+    of its eMSPs, so it cannot stop or cancel them.
+  * A location that the connection does not see is unknown (`2003`). The answer is `REJECTED`, with a
+    `message`, for a station that is offline, has not started yet or may not charge, for an EVSE that is planned or
+    deleted, and without an `evse_uid` at a location with more than one EVSE (a reservation takes any EVSE when all
+    are of one station).
+  * A uid that a token of the org has too is `REJECTED`: the station would charge the token of the org.
+  * An eMSP stops, unlocks and cancels only what is its own: a session of another eMSP is `UNKNOWN_SESSION`, a
+    reservation of another eMSP is unknown, and no connector is unlocked while a session of somebody else runs at
+    the EVSE.
+  * A `RESERVE_NOW` with the id of a reservation that runs replaces it at the same station and is `REJECTED` at
+    another one. A reservation costs nothing. It is `REJECTED` when it ends further ahead than
+    `emsp_max_reservation_s` of the tenant config (24 hours by default), and `NOT_SUPPORTED` when that is `0`.
+  * An OCPP 1.6 `idTag` has at most 20 characters: a longer uid is sent as an alias (`O` and 19 characters). The
+    sessions and the CDRs have the uid of the token.
+  * The result is a `POST` of a `CommandResult` to the `response_url`: `ACCEPTED`, `REJECTED`, `EVSE_OCCUPIED`,
+    `EVSE_INOPERATIVE`, `UNKNOWN_RESERVATION`, `NOT_SUPPORTED`, or `FAILED` for any other answer of the charge
+    station, whose text is not passed on. `TIMEOUT` is a station that did not answer within
+    `commands.response_timeout`, and any command without an answer after `result_timeout` (the job `commands-sweep`).
+    An eMSP gets one result: an answer that comes later changes nothing for it. This needs neither NATS nor the
+    domain events.
+  * A start or a reservation that the station refuses, and a reservation that is cancelled, do not authorize the
+    token any more. After a `TIMEOUT` they still do: the station may start all the same.
+  * A driver waits for the result, so it does not wait for the other pushes: it leaves within `poll_interval` of the
+    answer of the station. It is sent again after no answer and HTTP 5xx, until `callback_max_age`; any other answer
+    of the peer is final. The result for a connection that is suspended waits as long, for one that is closed it is
+    dropped. It goes only to a `response_url` that is still one of the connection.
+  * With `[ocpi.push] enabled = false` a replica leaves the results to the others. When no replica sends, the eMSPs
+    get none and take their commands for timed out; the results stay in the push queue, and the first replica that
+    sends drops those older than `callback_max_age`.
+* The hubclientinfo module (`/{party}/cpo/2.2.1/hubclientinfo/{country_code}/{party_id}`, `RECEIVER`) takes the
+  parties that are connected to a hub: `PUT` stores one, for its role, and `GET` answers one (`404` with `2003` when
+  it is not there; one with several roles as `EMSP` first). Only a connection of the kind `hub` has the module, any
+  other is answered `2000`. A party with an older `last_updated` than the stored one changes nothing;
+  without `last_updated` it is the time of the request. The manager also pulls the whole list of a hub with a
+  `SENDER` endpoint for it: after a registration, once a day (the job `ocpi-hub-client-info-pull`) and on a `:sync`
+  with `{"module": "hubclientinfo"}`. An entry that is not valid is skipped, and a party that the list no longer
+  names stays: a hub suspends a party, it does not delete it. A pull that fails is in the `modules` of the
+  connection and is tried again within 15 minutes.
+  `GET /api/v0/ocpi/connections/{connectionId}/hub-parties?offset=&limit=` lists the parties, with their number in
+  `X-Total-Count`.
+* `X-Request-ID` and `X-Correlation-ID` are taken from the request (new ones when it has none) and sent back with
+  the answer and logged. The functional modules check and set the routing headers (`OCPI-from-*`, `OCPI-to-*`);
+  the configuration modules (versions, credentials and hubclientinfo) have none. `OCPI-to-*` is the party of the
+  path or left out, and `OCPI-from-*` a party of the connection or left out (`2001` otherwise).
+* A request through a hub must have `OCPI-from-*`. The hub itself may send, and every party of its list in any
+  role, unless it is `SUSPENDED` in all of them. A party that is `OFFLINE` in the list may send: its request shows
+  that it is online. Any other sender is refused (`2001`, "unknown sender party"), and the list of the
+  hub is pulled in the background then, at most once in 5 minutes, so that a party that is new at the hub gets in
+  soon. Until the whole list of the hub was pulled once, a party that is missing in it may send too, because single
+  parties that the hub pushed say nothing of the others. That is always so for a hub that offers no list to pull. The
+  log has one warning for each such party.
+* What the manager sends has the party that it is for in `OCPI-to-*`: sessions, CDRs, the results of commands and
+  the question about a known token go to the eMSP, also through a hub. Locations and tariffs go to the hub itself,
+  which sends them to its parties, and so does the pull of the tokens. The question about a token that nobody sent
+  has no `OCPI-to-*`: the hub finds the eMSP. The status of a party at the hub holds nothing back: when the hub
+  answers that it does not reach the party (`4001` to `4003`), a session or a CDR is tried again. The result of a
+  command is not, as for any other answer below HTTP 5xx.
+* The guide [Connecting OCPI peers](../../docs/ocpi-roaming-onboarding.md) says how to connect an eMSP or a hub and
+  how to test every module with it.
+* Every call to a peer goes through `egress_proxy_url`, never follows a redirect, goes to `https://` URLs only
+  (unless `allow_http`) and reads at most `max_response_bytes` of the answer. The tokens that the manager calls
+  the peers with are stored sealed (AES-256-GCM) with the key `active_key` of `keys`; tokens that peers call the
+  manager with are stored as hashes only. To change the key, add a new one to `keys` and make it `active_key`:
+  the tokens sealed with the old key are still read while it is in `keys`.
+* The manager does not start when `public_url_template` is missing or has no `{slug}` in its host, when there is
+  no egress proxy and `allow_direct` is not set, when `active_key` is missing, or when the keys cannot be read or
+  are not right (a key that does not have 32 bytes, an `active_key` that is not among them). The message names the
+  key of the setting and never shows a key. The Firestore storage has no OCPI parties: `multi_party` does not start
+  with it.
+* A request that is refused by its content is answered with HTTP 200 and the OCPI status code (`2000` to `2004`), as
+  OCPI 2.2.1 asks for: look at the `status_code` of the answer, not at the HTTP status. An HTTP error says that the
+  request did not get that far: `400` for a body that is not JSON, `401` for a token, `404` for an object, a module or
+  a URL that does not exist, `405`, `413`, and `500` for a failure of the manager. The log has a line "ocpi: a request
+  was refused" with the `ocpi_status`, the `connection_id` and the `request_id` for each answer that is not a success.
+* `maeve_ocpi_requests_total{module,method,status_code}` counts the requests of the peers by module, method and
+  the OCPI status code of the answer (`none` for a plain `404`).
+* `maeve_ocpi_push_total{module,outcome}` counts the pushes by outcome (`delivered`, `retried`, `failed`,
+  `skipped`), `maeve_ocpi_push_due` is the number of due pushes (counted every minute) and
+  `maeve_ocpi_push_latency_seconds{module}` is the time from the queueing of a push to its delivery.
 
 ## Transport settings
 
@@ -507,6 +821,18 @@ previous page (`0` for the oldest event that is kept). With Firestore storage it
 `501`. The actor of an event caused through `/api/v0` (or `/_control/v1`) is the subject
 of the token of the caller.
 
+The OCPI connections of `[ocpi] mode = "multi_party"` write `ocpi.connection.established` (a
+registration or an update of the credentials, in either direction: `reason` is
+`registered` or `updated`), `ocpi.connection.failed` (a registration with a peer that
+failed, with the reason) and `ocpi.connection.closed` (`by` is `peer` or `us`), with the
+party and the roles of the peer and never a token. `ocpi.module.sync_failed` is written when the
+pushes of a module of a connection failed `sync_failed_after` times in a row, and when a push
+is failed for good, with the connection, the module, the object and the error.
+
+A `PUT` of a tenant through the control plane whose config names another `default_tariff_ref`
+than before writes `tenant.default_tariff_changed` with `tariff_id` and `previous_tariff_id`
+(`null`: none).
+
 ```toml
 [events]
 ensure_stream = true  # local development only
@@ -526,7 +852,10 @@ work to do once a UTC day) and `presence-prune` (every hour), both not with Fire
 storage, see [the presence ledger](#the-presence-ledger), `pki-rotate` (every hour,
 only with a `[pki] key_backend` that creates keys, see
 [the CAs of the tenants](#the-cas-of-the-tenants)), `files-retention` (every hour,
-only with `[files] enabled`, see [the file store](#the-file-store)), and
+only with `[files] enabled`, see [the file store](#the-file-store)),
+`ocpi-token-pull` (every 15 minutes, or every `token_pull_interval` when that is shorter)
+and `ocpi-hub-client-info-pull` (every 15 minutes), both only with
+`[ocpi] mode = "multi_party"`, see [OCPI](#ocpi), and
 `tenant-data-jobs` (every 30 seconds, only with `[files] enabled` or
 `[legal_archive] enabled` and not with Firestore storage, see
 [the export of the data of a tenant](#the-export-of-the-data-of-a-tenant) and
@@ -1720,7 +2049,11 @@ The datasets, in the order of the file (what other rows refer to comes first):
 | `status_history`, `presence` | The status history and the presence ledger of the connectors |
 | `trust_anchors`, `station_certificates` | The CA certificates of the org and the certificates that were issued to its charge stations (certificates only, never a key) |
 | `files` | What is known about the files of the org (not their content) |
-| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org |
+| `ocpi_tenant_parties`, `ocpi_connections` | The CPO parties of the org in the multi-party OCPI role and their connections to OCPI peers, without their tokens |
+| `ocpi_authorizations`, `ocpi_sessions`, `ocpi_cdrs` | The authorizations of roaming tokens by eMSPs (with the OCPI token that the eMSP sent), and the OCPI sessions and CDRs as they were sent |
+| `ocpi_tokens` | The tokens that eMSPs sent to the CPO parties of the org |
+| `ocpi_commands`, `ocpi_reservations` | The commands that eMSPs sent for the charge stations of the org, with their results (not the URL that a result went to), and the reservations that they made |
+| `ocpi_locations`, `ocpi_parties`, `ocpi_registrations` | The OCPI data of the org (single-party mode) |
 
 The rows are those of the org itself, never those of the orgs below or above it. A
 session, with its meter values and its CDR, stays with the org that owned it when it
@@ -1744,14 +2077,18 @@ exported with the org that the charge station belongs to now.
   location can hold the user and the password of a file server, a signature or a token
   of a download, so the whole location is `"***"`, also in a command that an operator
   made and that marked nothing as secret;
-* the OCPI credentials tokens, and the reference to the private key of a CA;
+* the OCPI credentials tokens (those of the connections of the multi-party OCPI role are
+  stored only sealed or as a hash, and neither is exported), and the reference to the
+  private key of a CA;
 * where the content of a file is in the object store, and the identifier of the access
   token of the request that made a command or a file.
 
 Not part of an export at all: the message log (it is large and is read through the
 API), the requests to charge stations that wait to be sent, the requests for file
 transfers (their locations can hold the credentials of a file server), the events that
-wait for the message bus, and what belongs to the platform and not to one org (the
+wait for the message bus, the OCPI pushes that wait to be sent, the sync state of the
+OCPI modules of a connection, the parties that an OCPI hub lists, the OCPI location index
+(derived from the locations), and what belongs to the platform and not to one org (the
 contract certificates, the issuing CAs of the platform). The content of the files of the
 org (firmware, diagnostics, logs) is not copied into the export either; the dataset
 `files` lists them, including the export itself as the file that it was while it was
@@ -1764,8 +2101,8 @@ table or a column of the schema is neither exported nor left out with a reason.
 **Masking.** The identifiers of tokens are masked like in the message log: of an
 identifier only its last 4 characters are shown, and one of 4 characters or less not at
 all. That holds for the uid, the contract id, the visual number and the group id of a
-token, wherever they are: in the tokens, the sessions, the CDRs, the reservations, the
-local authorization lists, the session rules for a token and their events, and in the
+token, wherever they are: in the tokens, the sessions, the CDRs, the OCPI authorizations,
+sessions and CDRs, the reservations, the local authorization lists, the session rules for a token and their events, and in the
 payloads, results and progress of the commands. A request with the body
 `{"unmasked": true}` asks for an export with the identifiers as they are. It needs the
 permission `cpms.message_log.read_sensitive` on top; without it the request is answered
@@ -2072,8 +2409,11 @@ its key starts with), its sessions with their meter values (also on a charge sta
 that is in another org now), its CDRs, tokens and token groups, tariffs with their
 versions, locations, EVSEs and connectors, reservations, charging profiles, commands,
 session rules, the status history, the presence ledger, the message log, the trust
-anchors and the certificates issued for its stations, its OCPI parties and
-registrations, its files with their credentials, its export jobs, and its domain events
+anchors and the certificates issued for its stations, its OCPI parties, connections
+(with their push queues, sync state and hub parties), authorizations, sessions, CDRs,
+the tokens, commands and reservations of eMSPs,
+location index and registrations,
+its files with their credentials, its export jobs, and its domain events
 that were published. Nothing
 of another org: a session of another org on a charge station that is in the purged org
 now stays, complete, and the tenants below the purged one are not touched.
@@ -2236,6 +2576,9 @@ of the transaction, is not deleted and is valid at the start of the transaction 
 | 4 | The default tariff of the location of the EVSE, or of the location of the charge station when the EVSE is not in the asset model | `location` |
 | 5 | The `default_tariff_ref` of the [tenant config](#tenant-config) | `tenant_default` |
 
+A session of an eMSP that connected with [OCPI](#ocpi) has the steps 2 to 5 only, and is ad hoc when it
+came through the connection for the ad hoc payments of the platform.
+
 A transaction for which none of them applies has no tariff: only its `tariff_source` is stored, `fallback`
 when the tariff service has a price for such a session and `none` otherwise.
 
@@ -2298,7 +2641,9 @@ grace period of the charging time is the restriction `min_duration` of the eleme
 (which becomes an element of its own when its element has other components, because a restriction holds for
 every component of its element); the grace period of the parking time, which starts when the session stops
 charging, is a sentence in the English `tariff_alt_text`; the price of a component with a price per step is its
-price per hour; the idle detection settings are left out.
+price per hour; the idle detection settings are left out, with a sentence in the same text about when idle time
+starts when the tariff charges parking time. The peers of [multi-party OCPI](#ocpi) get the same document. An
+energy mix that is not one of OCPI is left out of it.
 
 Every change of a tariff stores a `tariff.updated` event in the same database transaction (subject
 `cpms.tariff.updated.<org_id>`, resource `urn:cpms:<org_id>:tariff/<tariff_id>`):
@@ -2308,6 +2653,9 @@ Every change of a tariff stores a `tariff.updated` event in the same database tr
 | `tariff_id`, `ocpi_id`, `party_ref` | The tariff, its OCPI id and the party that publishes it |
 | `version`   | The current version of the tariff after the change |
 | `change`    | `created`, `versioned` (a new version), `renamed` or `deleted` |
+
+A deletion also stores a `tariff.deleted` event with `tariff_id`, `ocpi_id` and `party_ref`, after the
+`tariff.updated` event with the change `deleted`.
 
 A change of a token group stores no event. These operations are refused (`403`, `tenant_suspended`) while the
 tenant is suspended; reading is not, and neither is the charging of the sessions that the tariffs apply to. With
@@ -2687,6 +3035,8 @@ A time limit (`time_limit`) gives the sessions at a location, or at every locati
 rule with `exempt` lifts the org limit. A new time limit is in dry run (`dry_run` defaults to `true`): it only
 records what it would do until it is updated with `dry_run = false`.
 
+No rule refuses or stops a session of an eMSP that connected with OCPI: its driver has no contract with the org.
+
 * **Authorization.** An OCPP 1.6 `Authorize` or `StartTransaction` of a token that the token store accepts is
   refused with the `reject_status` of the rule (`Blocked`, or `Invalid`) once the energy of the period has reached
   the limit, with the current time as `expiryDate`, so that the charge station does not keep the refusal in its
@@ -2694,7 +3044,7 @@ records what it would do until it is updated with `dry_run = false`.
   charge station stops it. A remote start of such a token is refused before it is queued: `POST
   /cs/{csId}/start-transaction` answers `409` with the error `session_rule_blocked`, and an OCPI `START_SESSION`
   `REJECTED`. The rules of the org that owns the charge station apply. A token that the token store does not
-  have (one accepted through `allow_any_token`) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
+  have (one accepted through `allow_any_token`, or a token of an eMSP) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
   `TransactionEvent` that starts or runs a transaction, are refused alike (`Blocked` or `Invalid`, with the current
   time as `cacheExpiryDateTime`); the token of an Ended event is not checked.
 * **A session that runs.** With the meter values of an OCPP 1.6 session the energy of its period (the period in

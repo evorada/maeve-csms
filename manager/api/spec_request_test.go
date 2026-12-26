@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -27,14 +26,12 @@ import (
 // specification allows (inSpec), unless it is about a request that breaks a rule
 // (refusedFields).
 
-var loadSpec = sync.OnceValues(api.GetSwagger)
-
 // specRoute returns the operation of the specification that the request is for, with its
 // path parameters. The path of the request is the path of the specification: the tests
 // mount the API at the root.
 func specRoute(t *testing.T, req *http.Request) (*routers.Route, map[string]string) {
 	t.Helper()
-	swagger, err := loadSpec()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 
 	segments := strings.Split(req.URL.EscapedPath(), "/")

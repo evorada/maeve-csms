@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/thoughtworks/maeve-csms/manager/privacy"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
@@ -17,7 +18,7 @@ import (
 // party id and UID. The token group of the token is not written: a token that is updated
 // stays in its group.
 func (s *Store) SetToken(ctx context.Context, token *store.Token) error {
-	slog.Debug("setting token", "uid", token.Uid, "contract_id", token.ContractId)
+	slog.Debug("setting token", "uid", privacy.MaskTokenValue(token.Uid), "contract_id", privacy.MaskTokenValue(token.ContractId))
 
 	if token.OrgId == "" {
 		return fmt.Errorf("token org id is required")
@@ -29,7 +30,7 @@ func (s *Store) SetToken(ctx context.Context, token *store.Token) error {
 
 	lastUpdated, err := time.Parse(time.RFC3339, token.LastUpdated)
 	if err != nil {
-		slog.Error("invalid timestamp in token", "uid", token.Uid, "error", err)
+		slog.Error("invalid timestamp in token", "uid", privacy.MaskTokenValue(token.Uid), "error", err)
 		return fmt.Errorf("invalid last_updated timestamp: %w", err)
 	}
 
@@ -50,37 +51,37 @@ func (s *Store) SetToken(ctx context.Context, token *store.Token) error {
 		OrgID:        orgId,
 	})
 	if err != nil {
-		slog.Error("failed to set token", "uid", token.Uid, "error", err)
+		slog.Error("failed to set token", "uid", privacy.MaskTokenValue(token.Uid), "error", err)
 		return fmt.Errorf("failed to set token: %w", err)
 	}
 
-	slog.Debug("token set successfully", "uid", token.Uid)
+	slog.Debug("token set successfully", "uid", privacy.MaskTokenValue(token.Uid))
 	return nil
 }
 
 // LookupToken retrieves a token by its UID, whatever its org: a valid token first,
 // then the most recently updated one.
 func (s *Store) LookupToken(ctx context.Context, tokenUid string) (*store.Token, error) {
-	slog.Debug("looking up token", "uid", tokenUid)
+	slog.Debug("looking up token", "uid", privacy.MaskTokenValue(tokenUid))
 
 	token, err := s.readQueries(ctx).GetTokenAnyOrg(ctx, tokenUid)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			slog.Debug("token not found", "uid", tokenUid)
+			slog.Debug("token not found", "uid", privacy.MaskTokenValue(tokenUid))
 			return nil, nil
 		}
-		slog.Error("failed to lookup token", "uid", tokenUid, "error", err)
+		slog.Error("failed to lookup token", "uid", privacy.MaskTokenValue(tokenUid), "error", err)
 		return nil, fmt.Errorf("failed to lookup token: %w", err)
 	}
 
-	slog.Debug("token found", "uid", tokenUid, "contract_id", token.ContractID)
+	slog.Debug("token found", "uid", privacy.MaskTokenValue(tokenUid), "contract_id", privacy.MaskTokenValue(token.ContractID))
 	return toStoreToken(&token), nil
 }
 
 // LookupTokenForOrg retrieves a token of one org by its UID: a valid token first, then
 // the most recently updated one.
 func (s *Store) LookupTokenForOrg(ctx context.Context, orgId, tokenUid string) (*store.Token, error) {
-	slog.Debug("looking up token", "org_id", orgId, "uid", tokenUid)
+	slog.Debug("looking up token", "org_id", orgId, "uid", privacy.MaskTokenValue(tokenUid))
 
 	id, err := pgUUID(orgId)
 	if err != nil {
@@ -90,14 +91,14 @@ func (s *Store) LookupTokenForOrg(ctx context.Context, orgId, tokenUid string) (
 	token, err := s.readQueries(ctx).GetTokenForOrg(ctx, GetTokenForOrgParams{OrgID: id, Uid: tokenUid})
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			slog.Debug("token not found", "org_id", orgId, "uid", tokenUid)
+			slog.Debug("token not found", "org_id", orgId, "uid", privacy.MaskTokenValue(tokenUid))
 			return nil, nil
 		}
-		slog.Error("failed to lookup token", "org_id", orgId, "uid", tokenUid, "error", err)
+		slog.Error("failed to lookup token", "org_id", orgId, "uid", privacy.MaskTokenValue(tokenUid), "error", err)
 		return nil, fmt.Errorf("failed to lookup token: %w", err)
 	}
 
-	slog.Debug("token found", "org_id", orgId, "uid", tokenUid, "contract_id", token.ContractID)
+	slog.Debug("token found", "org_id", orgId, "uid", privacy.MaskTokenValue(tokenUid), "contract_id", privacy.MaskTokenValue(token.ContractID))
 	return toStoreToken(&token), nil
 }
 

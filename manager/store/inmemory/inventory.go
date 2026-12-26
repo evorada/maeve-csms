@@ -98,7 +98,7 @@ func (s *Store) connectorInventory(orgId string, includeInactive bool) []store.I
 			continue
 		}
 		evse := s.assetEvses[c.EvseUid]
-		if evse == nil {
+		if evse == nil || evse.DeletedAt != nil {
 			continue
 		}
 		// an EVSE always belongs to a charge station that is registered
@@ -125,7 +125,7 @@ func (s *Store) connectorInventory(orgId string, includeInactive bool) []store.I
 func (s *Store) locationInventory(orgId string) []store.InventoryItem {
 	items := []store.InventoryItem{}
 	for _, loc := range s.assetLocations {
-		if loc.OrgId != orgId {
+		if loc.OrgId != orgId || loc.DeletedAt != nil {
 			continue
 		}
 		items = append(items, store.InventoryItem{

@@ -24,7 +24,8 @@ const fullConfig = `{
 	"onboarding_open_sp1": false,
 	"onboarding_password_sha256": "XohImNooBHFR0OVvjcYpJ3NgPQ1qq73WKhHvch0VQtg=",
 	"onboarding_max_pending": 10,
-	"onboarding_boot_interval_s": 120
+	"onboarding_boot_interval_s": 120,
+	"emsp_max_reservation_s": 1800
 }`
 
 func TestConfigSchema(t *testing.T) {
@@ -59,6 +60,7 @@ func TestConfigSchema(t *testing.T) {
 		"version", "default_security_profile", "accepted_cert_org_names",
 		"heartbeat_interval_s", "default_tariff_ref", "adhoc_emsp_parties", "onboarding_mode",
 		"onboarding_open_sp1", "onboarding_password_sha256", "onboarding_max_pending", "onboarding_boot_interval_s",
+		"emsp_max_reservation_s",
 	}, names)
 
 	// the defaults that the schema shows are the defaults that the manager applies
@@ -78,6 +80,8 @@ func TestConfigSchema(t *testing.T) {
 	assert.Equal(t, 50, defaults.OnboardingMaxPendingStations())
 	assert.JSONEq(t, `60`, string(*schema.Properties["onboarding_boot_interval_s"].Default))
 	assert.Equal(t, 60*time.Second, defaults.OnboardingBootInterval())
+	assert.JSONEq(t, `86400`, string(*schema.Properties["emsp_max_reservation_s"].Default))
+	assert.Equal(t, 86400*time.Second, defaults.EmspMaxReservation())
 	assert.Nil(t, schema.Properties["onboarding_password_sha256"].Default, "there is no onboarding password unless the tenant sets one")
 	assert.Empty(t, defaults.OnboardingPassword())
 
@@ -104,6 +108,8 @@ func TestValidateConfigAcceptsAValidConfig(t *testing.T) {
 		"the most pending stations":                `{"version":1,"onboarding_max_pending":10000}`,
 		"the shortest boot interval":               `{"version":1,"onboarding_boot_interval_s":10}`,
 		"the longest boot interval":                `{"version":1,"onboarding_boot_interval_s":86400}`,
+		"no reservations of eMSPs":                 `{"version":1,"emsp_max_reservation_s":0}`,
+		"the longest reservation of an eMSP":       `{"version":1,"emsp_max_reservation_s":604800}`,
 		"an onboarding password with + and /":      `{"version":1,"onboarding_password_sha256":"+/+/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,
 		"no parties of ad hoc payment":             `{"version":1,"adhoc_emsp_parties":[]}`,
 		"parties of ad hoc payment in any case":    `{"version":1,"adhoc_emsp_parties":["XX*PAY","nl*a1b","De*0Z9"]}`,
@@ -139,6 +145,8 @@ func TestValidateConfigRefusesAnInvalidConfig(t *testing.T) {
 		{name: "too many pending stations", doc: `{"version":1,"onboarding_max_pending":10001}`, fields: []string{"onboarding_max_pending"}},
 		{name: "a boot interval below the minimum", doc: `{"version":1,"onboarding_boot_interval_s":9}`, fields: []string{"onboarding_boot_interval_s"}},
 		{name: "a boot interval above the maximum", doc: `{"version":1,"onboarding_boot_interval_s":86401}`, fields: []string{"onboarding_boot_interval_s"}},
+		{name: "a negative reservation of an eMSP", doc: `{"version":1,"emsp_max_reservation_s":-1}`, fields: []string{"emsp_max_reservation_s"}},
+		{name: "a reservation of an eMSP that is too long", doc: `{"version":1,"emsp_max_reservation_s":604801}`, fields: []string{"emsp_max_reservation_s"}},
 		{name: "no version", doc: `{"default_security_profile":"SP3"}`, fields: []string{"version"}},
 		{name: "an empty object", doc: `{}`, fields: []string{"version"}},
 		{name: "a negative version", doc: `{"version":-1}`, fields: []string{"version"}},
@@ -200,7 +208,7 @@ func TestParseConfig(t *testing.T) {
 	cfg, err := tenancy.ParseConfig(json.RawMessage(fullConfig))
 	require.NoError(t, err)
 
-	heartbeat, tariff, openSP1, maxPending, bootInterval := 120, "tariff-standard", false, 10, 120
+	heartbeat, tariff, openSP1, maxPending, bootInterval, maxReservation := 120, "tariff-standard", false, 10, 120, 1800
 	assert.Equal(t, &tenancy.TenantConfig{
 		Version:                  12,
 		DefaultSecurityProfile:   "SP3",
@@ -213,11 +221,13 @@ func TestParseConfig(t *testing.T) {
 		OnboardingPasswordSHA256: "XohImNooBHFR0OVvjcYpJ3NgPQ1qq73WKhHvch0VQtg=",
 		OnboardingMaxPending:     &maxPending,
 		OnboardingBootIntervalS:  &bootInterval,
+		EmspMaxReservationS:      &maxReservation,
 	}, cfg)
 	assert.False(t, cfg.OnboardingWithoutPassword())
 	assert.Equal(t, "XohImNooBHFR0OVvjcYpJ3NgPQ1qq73WKhHvch0VQtg=", cfg.OnboardingPassword())
 	assert.Equal(t, 10, cfg.OnboardingMaxPendingStations())
 	assert.Equal(t, 2*time.Minute, cfg.OnboardingBootInterval())
+	assert.Equal(t, 30*time.Minute, cfg.EmspMaxReservation())
 	assert.Equal(t, store.TLSWithClientSideCertificates, cfg.SecurityProfile())
 	assert.Equal(t, tenancy.OnboardingPreregisteredOnly, cfg.Onboarding())
 	assert.Equal(t, 2*time.Minute, cfg.HeartbeatInterval(5*time.Minute))
@@ -257,6 +267,7 @@ func TestTenantConfigDefaults(t *testing.T) {
 			assert.Empty(t, cfg.OnboardingPassword())
 			assert.Equal(t, 50, cfg.OnboardingMaxPendingStations())
 			assert.Equal(t, time.Minute, cfg.OnboardingBootInterval())
+			assert.Equal(t, 24*time.Hour, cfg.EmspMaxReservation())
 		})
 	}
 
@@ -273,6 +284,13 @@ func TestTenantConfigDefaults(t *testing.T) {
 		}
 		openSP1 := true
 		assert.True(t, (&tenancy.TenantConfig{OnboardingOpenSP1: &openSP1}).OnboardingWithoutPassword())
+	})
+
+	t.Run("a longest reservation outside the limits is not applied", func(t *testing.T) {
+		for seconds, want := range map[int]time.Duration{0: 0, 604800: 7 * 24 * time.Hour, -1: 24 * time.Hour, 604801: 24 * time.Hour} {
+			cfg := &tenancy.TenantConfig{EmspMaxReservationS: &seconds}
+			assert.Equal(t, want, cfg.EmspMaxReservation(), seconds)
+		}
 	})
 
 	t.Run("the security profiles", func(t *testing.T) {

@@ -1,0 +1,85 @@
+{
+  "country_code": "ES",
+  "party_id": "CPO",
+  "id": "0193b2c4300070008000000000000001",
+  "start_date_time": "2026-12-01T09:00:00Z",
+  "end_date_time": "2026-12-01T10:15:00Z",
+  "session_id": "0193b2c4-1000-7000-8000-000000000001",
+  "cdr_token": {
+    "country_code": "NL",
+    "party_id": "EMS",
+    "uid": "012345678",
+    "type": "RFID",
+    "contract_id": "NLEMSC000000001"
+  },
+  "auth_method": "COMMAND",
+  "authorization_reference": "AUTH-REF-0001",
+  "cdr_location": {
+    "id": "LOC-1",
+    "name": "Plaza Mayor",
+    "address": "Plaza Mayor 1",
+    "city": "Madrid",
+    "postal_code": "28012",
+    "state": "Madrid",
+    "country": "ESP",
+    "coordinates": {"latitude": "40.415363", "longitude": "-3.707398"},
+    "evse_uid": "0193b2c4-2000-7000-8000-000000000001",
+    "evse_id": "ES*CPO*E1",
+    "connector_id": "1",
+    "connector_standard": "IEC_62196_T2",
+    "connector_format": "SOCKET",
+    "connector_power_type": "AC_3_PHASE"
+  },
+  "meter_id": "METER-1",
+  "currency": "EUR",
+  "tariffs": [
+    {
+      "country_code": "ES",
+      "party_id": "CPO",
+      "id": "TARIFF-1",
+      "currency": "EUR",
+      "elements": [
+        {
+          "price_components": [
+            {"type": "FLAT", "price": 0.5, "vat": 21, "step_size": 1},
+            {"type": "ENERGY", "price": 0.3911, "vat": 21, "step_size": 1}
+          ]
+        }
+      ],
+      "last_updated": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "charging_periods": [
+    {
+      "start_date_time": "2026-12-01T09:00:00Z",
+      "dimensions": [
+        {"type": "ENERGY", "volume": 15.342},
+        {"type": "TIME", "volume": 1.0833}
+      ],
+      "tariff_id": "TARIFF-1"
+    }
+  ],
+  "signed_data": {
+    "encoding_method": "OCMF",
+    "encoding_method_version": 1,
+    "public_key": "PUBLIC-KEY",
+    "signed_values": [
+      {"nature": "Start", "plain_data": "START", "signed_data": "SIGNED-START"}
+    ],
+    "url": "https://meters.example.com/1"
+  },
+  "total_cost": {"excl_vat": 6.5, "incl_vat": 7.865},
+  "total_fixed_cost": {"excl_vat": 0.5, "incl_vat": 0.605},
+  "total_energy": 15.342,
+  "total_energy_cost": {"excl_vat": 6, "incl_vat": 7.26},
+  "total_time": 1.25,
+  "total_time_cost": {"excl_vat": 0},
+  "total_parking_time": 0.1667,
+  "total_parking_cost": {"excl_vat": 0, "incl_vat": 0},
+  "total_reservation_cost": {"excl_vat": 0, "incl_vat": 0},
+  "remark": "A remark",
+  "invoice_reference_id": "INVOICE-1",
+  "credit": false,
+  "home_charging_compensation": false,
+  "last_updated": "2026-12-01T10:16:00Z"
+}

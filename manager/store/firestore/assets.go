@@ -29,6 +29,22 @@ func (s *Store) LookupAssetLocationByOcpiId(context.Context, string, string) (*s
 	return nil, fmt.Errorf("LookupAssetLocationByOcpiId: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) GetAssetLocation(context.Context, string) (*store.AssetLocation, error) {
+	return nil, fmt.Errorf("GetAssetLocation: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) GetAssetLocationByOcpiId(context.Context, string, string) (*store.AssetLocation, error) {
+	return nil, fmt.Errorf("GetAssetLocationByOcpiId: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) ListAssetLocationsByParty(context.Context, string, string) ([]*store.AssetLocation, error) {
+	return nil, fmt.Errorf("ListAssetLocationsByParty: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) ListAssetEvsesIncludingDeleted(context.Context, string) ([]*store.AssetEvse, error) {
+	return nil, fmt.Errorf("ListAssetEvsesIncludingDeleted: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) ListAssetLocations(context.Context, store.AssetLocationFilter) ([]*store.AssetLocation, string, error) {
 	return nil, "", fmt.Errorf("ListAssetLocations: %w", store.ErrNotImplemented)
 }

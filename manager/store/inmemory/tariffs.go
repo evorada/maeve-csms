@@ -288,7 +288,11 @@ func (s *Store) DeleteTariff(_ context.Context, tariffId string) error {
 	if t == nil || t.DeletedAt != nil {
 		return nil
 	}
+	// deleted locations and the connectors of deleted EVSEs do not count
 	for _, c := range s.assetConnectors {
+		if !s.assetEvseLive(c.EvseUid) {
+			continue
+		}
 		for _, ref := range []*string{c.TariffRef, c.AdhocTariffRef} {
 			if ref != nil && *ref == id {
 				return fmt.Errorf("delete tariff %s: connector %s: %w", tariffId, c.Id, store.ErrInUse)
@@ -296,7 +300,7 @@ func (s *Store) DeleteTariff(_ context.Context, tariffId string) error {
 		}
 	}
 	for _, loc := range s.assetLocations {
-		if loc.DefaultTariffRef != nil && *loc.DefaultTariffRef == id {
+		if loc.DefaultTariffRef != nil && *loc.DefaultTariffRef == id && loc.DeletedAt == nil {
 			return fmt.Errorf("delete tariff %s: location %s: %w", tariffId, loc.Id, store.ErrInUse)
 		}
 	}

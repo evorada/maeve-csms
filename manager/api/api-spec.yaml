@@ -219,6 +219,26 @@ paths:
     $ref: 'paths/files.yaml#/paths/~1files~1{fileId}'
   /files/{fileId}:complete:
     $ref: 'paths/files.yaml#/paths/~1files~1{fileId}:complete'
+  /ocpi/parties:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties'
+  /ocpi/parties/{partyRef}/connections:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties~1{partyRef}~1connections'
+  /ocpi/parties/{partyRef}/connections:register:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1parties~1{partyRef}~1connections:register'
+  /ocpi/connections/{connectionId}:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}'
+  /ocpi/connections/{connectionId}:rotate-token:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:rotate-token'
+  /ocpi/connections/{connectionId}:sync:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}:sync'
+  /ocpi/connections/{connectionId}/tokens:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1tokens'
+  /ocpi/connections/{connectionId}/hub-parties:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1hub-parties'
+  /ocpi/connections/{connectionId}/pushes:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes'
+  /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
+    $ref: 'paths/ocpi_connections.yaml#/paths/~1ocpi~1connections~1{connectionId}~1pushes~1{pushId}:retry'
 components:
   securitySchemes:
     bearerAuth:
@@ -652,3 +672,51 @@ components:
       $ref: 'schemas/schemas.yaml#/components/schemas/FileUpload'
     FilePage:
       $ref: 'schemas/schemas.yaml#/components/schemas/FilePage'
+    OcpiPartyStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPartyStatus'
+    OcpiParty:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiParty'
+    OcpiPartyList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPartyList'
+    OcpiConnectionKind:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionKind'
+    OcpiConnectionPurpose:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionPurpose'
+    OcpiConnectionStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionStatus'
+    OcpiPeerRole:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPeerRole'
+    OcpiPeerEndpoint:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPeerEndpoint'
+    OcpiModuleSync:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiModuleSync'
+    OcpiConnection:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnection'
+    OcpiConnectionList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionList'
+    OcpiSyncRequest:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiSyncRequest'
+    OcpiSyncResult:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiSyncResult'
+    OcpiPushStatus:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushStatus'
+    OcpiPushItem:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushItem'
+    OcpiToken:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiToken'
+    OcpiTokenList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiTokenList'
+    OcpiHubParty:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiHubParty'
+    OcpiHubPartyList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiHubPartyList'
+    OcpiPushList:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiPushList'
+    OcpiConnectionCreate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionCreate'
+    OcpiConnectionCreated:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionCreated'
+    OcpiConnectionRegister:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionRegister'
+    OcpiConnectionUpdate:
+      $ref: 'schemas/schemas.yaml#/components/schemas/OcpiConnectionUpdate'

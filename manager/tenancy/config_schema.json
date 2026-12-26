@@ -91,6 +91,14 @@
       "minimum": 10,
       "maximum": 86400,
       "default": 60
+    },
+    "emsp_max_reservation_s": {
+      "title": "Longest reservation of an eMSP",
+      "description": "How many seconds ahead a reservation of an e-mobility service provider (OCPI RESERVE_NOW) may end. Nobody else can charge at a connector while it is reserved. With 0 no e-mobility service provider can reserve. Reservations that run already stay.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 604800,
+      "default": 86400
     }
   }
 }

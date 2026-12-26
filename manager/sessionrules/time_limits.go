@@ -245,6 +245,9 @@ func (e *Evaluator) checkTimeLimit(ctx context.Context, pass *timeLimitPass, txn
 	if txn.TokenGroupId != nil {
 		s.TokenGroupId = *txn.TokenGroupId
 	}
+	if e.roaming(ctx, s) {
+		return nil
+	}
 	dryRun := params.DryRun == nil || *params.DryRun
 	figures := &timeFigures{elapsedS: int64(elapsed / time.Second), limitS: int64(params.MaxDurationS), countIdle: countIdle}
 	if params.WarnBeforeS > 0 {

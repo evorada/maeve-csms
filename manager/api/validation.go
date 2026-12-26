@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -23,6 +24,10 @@ import (
 // MaxRequestBodyBytes is the largest body of a request that the API reads. A request
 // with a larger body is answered with 413.
 const MaxRequestBodyBytes = 1 << 20
+
+// Spec returns the OpenAPI document of the API, parsed once and shared by every caller:
+// nobody may change it. A caller that has to change it parses its own copy (GetSwagger).
+var Spec = sync.OnceValues(GetSwagger)
 
 // pathParamPattern finds the path parameters of a path of the spec.
 var pathParamPattern = regexp.MustCompile(`\{([^}]+)\}`)
@@ -52,7 +57,7 @@ type validatedOperation struct {
 // A request that was not routed to an operation of the spec is not let through
 // unchecked: it is answered with 500.
 func ValidationMiddleware(basePath string) MiddlewareFunc {
-	swagger, err := GetSwagger()
+	swagger, err := Spec()
 	if err != nil {
 		panic(err)
 	}

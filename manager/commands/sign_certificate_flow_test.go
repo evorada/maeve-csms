@@ -42,7 +42,7 @@ func (f *fixture) signingRouter(provider services.ChargeStationCertificateProvid
 		OrgId:           testOrgId,
 	}))
 	return ocpp16.NewRouter(f.emitter, f.clock, f.store, events.NopEmitter{}, &tenancy.Resolver{Stations: f.store},
-		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, f.tracker, nil, nil, nil, nil, nil, f.service)
+		nil, nil, provider, nil, time.Minute, schemas.OcppSchemas, f.dispatcher, f.tracker, nil, nil, nil, nil, nil, f.service, nil)
 }
 
 // signCertificate is the native SignCertificate call of a charge station.

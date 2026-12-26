@@ -156,7 +156,7 @@ func TestAuthorizeIdTag(t *testing.T) {
 			}
 
 			testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
-				"authorize.token":  "TAG1",
+				"authorize.token":  "****",
 				"authorize.status": tt.wantStatus,
 			})
 		})

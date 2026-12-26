@@ -121,6 +121,7 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 		Usage:        d.Usage,
 		TenantCAs:    d.TenantCAs,
 		TenantData:   d.TenantData,
+		OcpiParties:  d.Engine,
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode
@@ -178,7 +179,7 @@ func certOrgNameFor(tenantConfig *tenancy.ConfigProvider, fallback string) func(
 }
 
 func getApiSwaggerJson(w http.ResponseWriter, r *http.Request) {
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return

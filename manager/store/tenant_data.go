@@ -245,9 +245,13 @@ const (
 	// members that OCPP has for them, or with the progress of a command, which can also
 	// hold the reports of a station on a customer (their data is masked whole).
 	TenantDataMaskOcpp TenantDataMask = "ocpp"
-	// TenantDataMaskCdrToken is a column with the token of a CDR as a JSON object, whose
-	// members uid and contract_id identify the token.
+	// TenantDataMaskCdrToken is a column with a token as a JSON object (the token of a CDR,
+	// or an OCPI Token), whose members uid, contract_id, visual_number and group_id
+	// identify the token.
 	TenantDataMaskCdrToken TenantDataMask = "cdr_token"
+	// TenantDataMaskOcpiObject is a column with an OCPI Session or CDR as a JSON object,
+	// whose member cdr_token is a token that is masked as TenantDataMaskCdrToken masks one.
+	TenantDataMaskOcpiObject TenantDataMask = "ocpi_object"
 )
 
 // TenantDataFilter says what a store takes out of the value of a column before the value
@@ -644,7 +648,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 	config.Filter = TenantDataFilterMembers
 	config.Members = []string{"version", "default_security_profile", "accepted_cert_org_names", "heartbeat_interval_s",
 		"default_tariff_ref", "adhoc_emsp_parties", "onboarding_mode", "onboarding_open_sp1", "onboarding_max_pending",
-		"onboarding_boot_interval_s"}
+		"onboarding_boot_interval_s", "emsp_max_reservation_s"}
 	config.Dropped = map[string]string{
 		"onboarding_password_sha256": "the hash of the password with which new charge stations of the org connect",
 	}
@@ -674,11 +678,11 @@ func buildTenantDatasets() []TenantDatasetSpec {
 		{Name: "locations", Table: "asset_locations", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "party_ref", "ocpi_id", "name", "address", "city", "postal_code", "state", "country",
 				"latitude", "longitude", "time_zone", "parking_type", "publish", "opening_times", "facilities",
-				"charging_when_closed", "external_refs", "default_tariff_ref", "version", "created_at", "updated_at"),
+				"charging_when_closed", "external_refs", "default_tariff_ref", "version", "created_at", "updated_at", "deleted_at"),
 			OrderBy: []string{"id"}},
 		{Name: "evses", Table: "asset_evses", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "location_id", "station_key", "ocpp_evse_id", "evse_id", "physical_reference",
-				"status", "version", "created_at", "updated_at"),
+				"status", "version", "created_at", "updated_at", "deleted_at"),
 			OrderBy: []string{"id"}},
 		{Name: "connectors", Table: "asset_connectors", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "evse_uid", "ocpp_connector_id", "ocpi_id", "standard", "format", "power_type",
@@ -842,6 +846,57 @@ func buildTenantDatasets() []TenantDatasetSpec {
 				"jti":        omitAccessToken,
 			},
 			OrderBy: []string{"id"}},
+		// the multi-party OCPI role: the parties of the org and their connections to peers,
+		// without the tokens
+		{Name: "ocpi_tenant_parties", Table: "ocpi_tenant_parties", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "role", "country_code", "party_id", "internal", "name", "website", "logo_url",
+				"status", "created_at", "updated_at"),
+			OrderBy: []string{"id"}},
+		{Name: "ocpi_connections", Table: "ocpi_connections", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "party_ref", "name", "kind", "purpose", "status", "initiated_by", "version",
+				"peer_versions_url", "peer_version_url", "peer_roles", "peer_endpoints", "disabled_modules", "last_error",
+				"registered_at", "created_at", "updated_at"),
+			Omitted: map[string]string{ // #nosec G101 -- reasons, not credentials
+				"inbound_token_hash":          "the hash of the OCPI token that the peer calls with",
+				"previous_inbound_token_hash": "the hash of the OCPI token that the peer called with before a rotation",
+				"outbound_token_key_id":       "names the key that seals the OCPI token that the platform calls the peer with",
+				"outbound_token_ciphertext":   "the sealed OCPI token that the platform calls the peer with",
+			},
+			OrderBy: []string{"id"}},
+		// the sessions and CDRs of the roaming tokens, with the authorizations of the eMSPs:
+		// the tokens in them are masked like the tokens of the CDRs
+		{Name: "ocpi_authorizations", Table: "ocpi_authorizations", Owner: TenantDataOwnerOrg,
+			Columns: masked(masked(plain("id", "org_id", "party_ref", "connection_id", "auth_method",
+				"authorization_reference", "token", "token_uid", "emsp_country_code", "emsp_party_id", "station_key",
+				"location_id", "evse_uid", "connector_id", "expires_at", "consumed_by_session", "created_at"),
+				TenantDataMaskToken, "token_uid"), TenantDataMaskCdrToken, "token"),
+			OrderBy: []string{"id"}},
+		{Name: "ocpi_tokens", Table: "ocpi_tokens", Owner: TenantDataOwnerOrg,
+			Columns: masked(plain("org_id", "party_ref", "connection_id", "country_code", "party_id", "uid", "type",
+				"contract_id", "visual_number", "issuer", "group_id", "valid", "whitelist", "language",
+				"default_profile_type", "energy_contract", "last_updated", "created_at", "updated_at"),
+				TenantDataMaskToken, "uid", "contract_id", "visual_number", "group_id"),
+			OrderBy: []string{"party_ref", "country_code", "party_id", "uid", "type"}},
+		{Name: "ocpi_commands", Table: "ocpi_commands", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "party_ref", "connection_id", "emsp_country_code", "emsp_party_id", "command",
+				"station_key", "ocpp_reservation_id", "deadline_at", "result", "result_message", "delivered_at", "created_at",
+				"updated_at"),
+			Omitted: map[string]string{"response_url": "the URL that the eMSP gave for the result: it can hold a secret of the eMSP"},
+			OrderBy: []string{"id"}},
+		{Name: "ocpi_reservations", Table: "ocpi_reservations", Owner: TenantDataOwnerOrg,
+			Columns: plain("ocpp_reservation_id", "org_id", "party_ref", "connection_id", "emsp_country_code", "emsp_party_id",
+				"reservation_id", "station_key", "evse_uid", "expiry_date", "created_at", "updated_at"),
+			OrderBy: []string{"ocpp_reservation_id"}},
+		{Name: "ocpi_sessions", Table: "ocpi_sessions", Owner: TenantDataOwnerOrg,
+			Columns: masked(plain("id", "org_id", "party_ref", "connection_id", "emsp_country_code", "emsp_party_id",
+				"station_key", "transaction_id", "authorization_id", "status", "data", "last_updated", "last_pushed_at",
+				"created_at"), TenantDataMaskOcpiObject, "data"),
+			OrderBy: []string{"id"}},
+		{Name: "ocpi_cdrs", Table: "ocpi_cdrs", Owner: TenantDataOwnerOrg,
+			Columns: masked(plain("id", "org_id", "party_ref", "connection_id", "emsp_country_code", "emsp_party_id",
+				"session_id", "credit", "data", "last_updated", "delivered_at", "peer_location_url", "created_at"),
+				TenantDataMaskOcpiObject, "data"),
+			OrderBy: []string{"id"}},
 		{Name: "ocpi_locations", Table: "locations", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "country_code", "party_id", "location_data", "created_at", "updated_at"),
 			OrderBy: []string{"id"}},
@@ -894,6 +949,11 @@ var TenantDataExcludedTables = map[string]string{
 	"firmware_update_request": excludeFileTransfer,
 	"firmware_update_status":  excludeFileTransfer,
 	"publish_firmware_status": excludeFileTransfer,
+
+	"ocpi_connection_modules": "the sync state of the OCPI modules of a connection: working state, read through the API",
+	"ocpi_hub_parties":        "the parties that an OCPI hub lists: a copy of what the hub sends",
+	"ocpi_push_queue":         "the OCPI pushes that wait to be sent: short-lived working state whose payloads can hold token uids",
+	"ocpi_location_index":     "derived from the locations, which are exported",
 }
 
 // FindTenantDataset returns the dataset with the name.
@@ -951,7 +1011,7 @@ func CheckTenantDatasets(datasets []TenantDatasetSpec, excluded map[string]strin
 			}
 			columns[c.Name] = true
 			switch c.Mask {
-			case "", TenantDataMaskToken, TenantDataMaskOcpp, TenantDataMaskCdrToken:
+			case "", TenantDataMaskToken, TenantDataMaskOcpp, TenantDataMaskCdrToken, TenantDataMaskOcpiObject:
 			default:
 				return fmt.Errorf("dataset %s: the column %s has the unknown mask %q", d.Name, c.Name, c.Mask)
 			}

@@ -25,9 +25,12 @@ func (s *Store) CreateReservation(ctx context.Context, reservation *store.Reserv
 		params.ParentIDTag = pgtype.Text{String: *reservation.ParentIdTag, Valid: true}
 	}
 
-	err := s.writeQueries(ctx).CreateReservation(ctx, params)
+	n, err := s.writeQueries(ctx).CreateReservation(ctx, params)
 	if err != nil {
 		return fmt.Errorf("failed to create reservation: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("failed to create reservation: another charge station has the id %d: %w", reservation.ReservationId, store.ErrAlreadyExists)
 	}
 	return nil
 }

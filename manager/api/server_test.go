@@ -593,7 +593,7 @@ func newCdrGenerator(engine store.Engine, c clock.PassiveClock, domainEvents eve
 func routerOf(t *testing.T, srv *api.Server, scoper *tenancy.Scoper, callerOf func(*http.Request) *tenancy.Principal) *chi.Mux {
 	t.Helper()
 
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	permissions, err := api.BuildPermissionIndex(swagger)
 	require.NoError(t, err)
@@ -1900,7 +1900,7 @@ func TestListReservationsRendersEveryReservationStatus(t *testing.T) {
 	assert.Equal(t, api.ReservationResponseStatusUsed, response.Reservations[len(statuses)-1].Status)
 
 	// every status that is rendered is a value of the schema of the response
-	swagger, err := api.GetSwagger()
+	swagger, err := api.Spec()
 	require.NoError(t, err)
 	statusSchema := swagger.Components.Schemas["ReservationResponse"].Value.Properties["status"].Value
 	for _, status := range statuses {

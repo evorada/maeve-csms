@@ -119,7 +119,7 @@ func newManagedTransfers(t *testing.T) *managedTransfers {
 		api: server.NewApiHandler(server.ApiDeps{Engine: e.engine, Verifier: verifier, Scoper: scoperOf(resolver),
 			Events: domainEvents, Commands: service, Files: provider}),
 		router: ocpp16.NewRouter(calls, clock.RealClock{}, e.engine, events.NopEmitter{}, resolver,
-			nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, dispatcher, tracker, nil, nil, nil, nil, nil, nil),
+			nil, nil, nil, nil, time.Minute, schemas.OcppSchemas, dispatcher, tracker, nil, nil, nil, nil, nil, nil, nil),
 		calls: calls, link: link, dispatcher: dispatcher,
 		token: tokenOf(platform, orgC1, tenancy.AllPermissions...),
 	}

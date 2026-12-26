@@ -1,0 +1,9 @@
+{
+  "result": "EVSE_OCCUPIED",
+  "message": [
+    {
+      "language": "en",
+      "text": "another driver is charging"
+    }
+  ]
+}

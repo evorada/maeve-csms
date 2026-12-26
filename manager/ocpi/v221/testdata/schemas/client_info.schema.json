@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OCPI 2.2.1 ClientInfo object (hubclientinfo module) with ConnectionStatus",
+  "$ref": "#/definitions/ClientInfo",
+  "definitions": {
+    "ClientInfo": {
+      "type": "object",
+      "required": ["party_id", "country_code", "role", "status", "last_updated"],
+      "additionalProperties": false,
+      "properties": {
+        "party_id": {"type": "string", "pattern": "^[\\x20-\\x7E]*$", "minLength": 3, "maxLength": 3},
+        "country_code": {"type": "string", "pattern": "^[\\x20-\\x7E]*$", "minLength": 2, "maxLength": 2},
+        "role": {"enum": ["CPO", "EMSP", "HUB", "NAP", "NSP", "OTHER", "SCSP"]},
+        "status": {"enum": ["CONNECTED", "OFFLINE", "PLANNED", "SUSPENDED"]},
+        "last_updated": {
+          "type": "string",
+          "maxLength": 25,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$"
+        }
+      }
+    }
+  }
+}

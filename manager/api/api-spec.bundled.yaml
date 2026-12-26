@@ -6026,7 +6026,8 @@ paths:
         Replaces the fields of the location with the body. `ocpi_id` and `publish` keep
         their value when the body leaves them out; `org_id`, when given, must be the org of
         the location. With `If-Match` the location is only changed while it has that
-        version.
+        version. The `ocpi_id` and the `party_ref` of a location that is published to OCPI
+        peers cannot change.
       operationId: updateAssetLocation
       x-permission: cpms.station.write
       parameters:
@@ -6086,7 +6087,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409':
-          description: The party already has another location with the `ocpi_id` (error `already_exists`)
+          description: |
+            The party already has another location with the `ocpi_id` (error `already_exists`),
+            or the `ocpi_id` or the `party_ref` changes and the location is published to OCPI
+            peers (error `ocpi_id_published`)
           content:
             application/json:
               schema:
@@ -7995,8 +7999,9 @@ paths:
         with it refer to it. Its `ocpiId` stays taken. A tariff cannot be deleted while a
         connector, a location (its default tariff) or a token group (its override tariff)
         refers to it, or while it is the default tariff of the tenant (`default_tariff_ref` of
-        the tenant config). A `tariff.updated` event with the change `deleted` is stored with
-        the deletion. Deleting a tariff that is deleted already changes nothing.
+        the tenant config). A `tariff.updated` event with the change `deleted` and a
+        `tariff.deleted` event are stored with the deletion. Deleting a tariff that is deleted
+        already changes nothing.
       operationId: deleteTariff
       x-permission: cpms.tariff.write
       parameters:
@@ -10663,6 +10668,847 @@ paths:
               description: Seconds after which the request can be sent again
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/parties:
+    get:
+      summary: List the OCPI parties of an org
+      description: |
+        Lists the CPO parties of the org in `org_id`, or of the org of the caller, with the
+        URLs that a peer reaches them at: retired ones too. A party is one of the tenant
+        document; the manager serves OCPI 2.2.1 for each one at its own `versions_url`.
+      operationId: listOcpiParties
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: org_id
+          in: query
+          description: The org whose parties are listed; the org of the caller when there is none
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The parties of the org
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiPartyList'
+        '400':
+          description: '`org_id` is missing for a caller whose own org is not a tenant here'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The org is outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/parties/{partyRef}/connections:
+    get:
+      summary: List the OCPI connections of a party
+      description: |
+        Lists the connections of the party, in every status, the oldest first. No token is
+        ever part of a connection.
+      operationId: listOcpiConnections
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: partyRef
+          in: path
+          description: The id of the CPO party of the org, as in the tenant document
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: The connections of the party
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnectionList'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The party does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    post:
+      summary: Create an OCPI connection that a peer registers with
+      description: |
+        Creates a `pending` connection of the party and returns token A with the versions
+        URL of the party, to be given to the peer: the peer registers with them (OCPI 2.2.1
+        credentials, `POST`) and the connection is `connected`. Token A is returned this once
+        and stored only as its hash. A suspended tenant cannot create a connection; its
+        existing connections keep working.
+      operationId: createOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: partyRef
+          in: path
+          description: The id of the CPO party of the org, as in the tenant document
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OcpiConnectionCreate'
+      responses:
+        '201':
+          description: The pending connection, token A and the versions URL of the party
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnectionCreated'
+        '400':
+          description: The body cannot be read or breaks its schema, `adhoc` is asked for a connection that is not `internal`, or `internal` is asked for while the manager has no `[ocpi.peer] internal_host_suffix`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended or cancelled (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The party does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The party is not active, or it is an internal identity (country code XX) and the kind is not `internal`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/parties/{partyRef}/connections:register:
+    post:
+      summary: Register with an OCPI peer
+      description: |
+        Registers the party with a peer whose versions URL and token A the platform got: the
+        manager reads the versions and the 2.2.1 endpoints of the peer, sends the credentials
+        of the party (OCPI 2.2.1 credentials, `POST`) and keeps the token of the answer,
+        sealed. The answer is the `connected` connection. When the peer cannot be used the
+        connection is kept as `failed` with its `last_error`, and the answer is 502: create
+        a new connection to try again. A suspended tenant cannot register; its existing
+        connections keep working.
+      operationId: registerOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: partyRef
+          in: path
+          description: The id of the CPO party of the org, as in the tenant document
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OcpiConnectionRegister'
+      responses:
+        '201':
+          description: The connected connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnection'
+        '400':
+          description: The body cannot be read or breaks its schema, the URL of the peer is not one the manager calls, `adhoc` is asked for a connection that is not `internal`, or `internal` is asked for while the manager has no `[ocpi.peer] internal_host_suffix`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation, or the tenant is suspended or cancelled (error `tenant_suspended`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The party does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The party is not active, or it is an internal identity (country code XX) and the kind is not `internal`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '502':
+          description: The registration with the peer failed; the connection is kept as `failed` and named in the error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}:
+    get:
+      summary: Get an OCPI connection
+      description: |
+        Returns the connection with the state of the syncs of its modules (`modules`).
+      operationId: getOcpiConnection
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnection'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    patch:
+      summary: Change an OCPI connection
+      description: |
+        Renames the connection, sets the modules that are disabled for it, and suspends or
+        resumes it. A suspended connection answers the peer 401 on every module but the
+        credentials, and nothing is pushed to the peer; only a `connected` connection can be
+        suspended and only a `suspended` one resumed. Works for a suspended tenant too.
+      operationId: updateOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OcpiConnectionUpdate'
+      responses:
+        '200':
+          description: The changed connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnection'
+        '400':
+          description: The body cannot be read or breaks its schema, or a disabled module is not one that the manager serves
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The connection cannot be suspended or resumed in its status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+    delete:
+      summary: Close an OCPI connection
+      description: |
+        Closes the connection: a `connected` or `suspended` peer is told first (OCPI 2.2.1
+        credentials, `DELETE`); when that fails the connection is closed all the same, with
+        the failure in `last_error`. Its tokens are forgotten, its pending pushes dropped,
+        those of CDRs kept as failed. Closing a closed connection changes nothing. Works for
+        a suspended tenant too.
+      operationId: deleteOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The closed connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnection'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}:rotate-token:
+    post:
+      summary: Rotate the tokens of an OCPI connection
+      description: |
+        Gives the peer of a `connected` connection a new token to call the manager with and
+        takes its new token (OCPI 2.2.1 credentials, `PUT`). While it runs, the old and the
+        new token of the peer both work; on success the old one stops. When the peer refuses
+        the new credentials the old token works again; when it does not answer in time or
+        answers HTTP 5xx, both keep working until the next rotation, new credentials of the
+        peer or a close. A failure keeps our token for the peer, sets `last_error` and
+        answers 502. Works for a suspended tenant too.
+      operationId: rotateOcpiConnectionToken
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The connection with its new tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiConnection'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The connection is not `connected`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '502':
+          description: The peer did not take the new credentials; the old tokens stay valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}:sync:
+    post:
+      summary: Push all the objects of a module to the peer of an OCPI connection again, or pull the list of the peer
+      description: |
+        Queues a push of every object of the module that the connection sees: for
+        `locations` a `PUT` of each location of the party with `publish` on (all of them
+        for a connection of the kind `internal`), deleted ones too; for `cdrs` a `POST`
+        of each CDR of the party for the eMSPs of the connection that was never
+        delivered (for a connection of the kind `hub`, of the sessions that came
+        through it); for `tariffs` a `PUT` of each tariff of the party that the
+        connection sees. The pushes are sent in the background;
+        `GET /ocpi/connections/{connectionId}/pushes` shows those that wait or failed.
+
+        For `tokens` it pulls the tokens of the peer that changed since the last pull;
+        `enqueued` is how many were stored. A pull that takes longer than a minute goes
+        on in the background and counts what was stored so far. It does not need the
+        pushes (`[ocpi.push] enabled`).
+
+        For `hubclientinfo` it pulls the list of the parties that are connected to the
+        hub (a connection of the kind `hub`); `enqueued` is how many were stored. It does
+        not need the pushes either.
+
+        Works for a suspended tenant too.
+      operationId: syncOcpiConnection
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OcpiSyncRequest'
+      responses:
+        '202':
+          description: The pushes are queued, or the list of the peer is pulled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiSyncResult'
+        '400':
+          description: An unknown module
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The connection is not `connected`, its peer does not take the module (no `RECEIVER` endpoint, for `tokens` and `hubclientinfo` no `SENDER` endpoint, or the module is disabled), it is not of the kind `hub` (for `hubclientinfo`), or the pushes are off (`[ocpi.push] enabled = false`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '502':
+          description: The list of the peer was not pulled; `modules` of the connection has the reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/tokens:
+    get:
+      summary: List the tokens of the eMSPs of an OCPI connection
+      description: |
+        The tokens of the drivers that the peer of the connection sent or that were pulled
+        from it, ordered by eMSP and uid. A connection that is closed has none.
+      operationId: listOcpiConnectionTokens
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: offset
+          in: query
+          description: How many tokens to skip
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          description: The most tokens in the answer
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: A page of the tokens
+          headers:
+            X-Total-Count:
+              description: How many tokens the connection has
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiTokenList'
+        '400':
+          description: An offset or limit that is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/hub-parties:
+    get:
+      summary: List the parties behind the hub of an OCPI connection
+      description: |
+        The parties that the hub of the connection sent or that were pulled from it
+        (the OCPI module `hubclientinfo`), ordered by country code, party id and role. A
+        party with several roles comes once per role. A connection that is not of the kind
+        `hub` has none.
+      operationId: listOcpiConnectionHubParties
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: offset
+          in: query
+          description: How many parties to skip
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          description: The most parties in the answer
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: A page of the parties
+          headers:
+            X-Total-Count:
+              description: How many parties the hub has, each role counted
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiHubPartyList'
+        '400':
+          description: An offset or limit that is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/pushes:
+    get:
+      summary: List the queued pushes of an OCPI connection
+      description: |
+        The pushes to the peer of the connection that wait (`pending`, also those being
+        sent) or failed for good (`failed`), oldest first. A delivered push is not kept.
+      operationId: listOcpiConnectionPushes
+      x-permission: cpms.roaming.read
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Only the pushes with the status; all when missing
+          required: false
+          schema:
+            $ref: '#/components/schemas/OcpiPushStatus'
+        - name: limit
+          in: query
+          description: The most pushes in the answer
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: The pushes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiPushList'
+        '400':
+          description: A status or limit that is not valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection does not exist or belongs to an org outside the scope of the caller, or the manager does not run multi-party OCPI (`[ocpi] mode` is not `multi_party`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /ocpi/connections/{connectionId}/pushes/{pushId}:retry:
+    post:
+      summary: Send a failed push of an OCPI connection again
+      description: |
+        Queues the failed push again, due at once. It renders the current state of its
+        object when it is sent. A push that fails again goes back to `failed` when it is
+        older than `[ocpi.push] max_age`.
+      operationId: retryOcpiConnectionPush
+      x-permission: cpms.roaming.write
+      parameters:
+        - name: connectionId
+          in: path
+          description: The id of the connection
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: pushId
+          in: path
+          description: The id of the push
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: The push, queued again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OcpiPushItem'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '403':
+          description: The caller does not have the permission of the operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '404':
+          description: The connection or the push does not exist, the push is not one of the connection, or the connection belongs to an org outside the scope of the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '409':
+          description: The push is not `failed`, or the connection is closed
           content:
             application/json:
               schema:
@@ -16598,3 +17444,571 @@ components:
           type: string
           nullable: true
           description: The cursor of the next page; null after the last page
+    OcpiPartyStatus:
+      type: string
+      description: Whether the party is served (`active`), not yet (`draft`) or no longer (`retired`)
+      enum:
+        - active
+        - draft
+        - retired
+      x-enum-varnames:
+        - OcpiPartyStatusActive
+        - OcpiPartyStatusDraft
+        - OcpiPartyStatusRetired
+    OcpiParty:
+      type: object
+      description: A CPO party of an org, as the manager serves it over OCPI 2.2.1
+      required:
+        - id
+        - org_id
+        - country_code
+        - party_id
+        - internal
+        - status
+        - name
+        - base_url
+        - versions_url
+      properties:
+        id:
+          type: string
+          description: The id of the party in the tenant document
+        org_id:
+          type: string
+          format: uuid
+          x-go-type: string
+        country_code:
+          type: string
+          description: Two upper case letters; XX for an internal identity
+        party_id:
+          type: string
+          description: Three upper case letters or digits
+        internal:
+          type: boolean
+          description: Whether the party is an internal identity (country code XX), only connected to peers of the platform
+        status:
+          $ref: '#/components/schemas/OcpiPartyStatus'
+        name:
+          type: string
+          description: The business name of the party
+        base_url:
+          type: string
+          description: The URL below which the manager serves OCPI for the party
+        versions_url:
+          type: string
+          description: The versions URL of the party, which a peer registers with
+    OcpiPartyList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiParty'
+    OcpiConnectionKind:
+      type: string
+      description: |
+        How the peer is reached: a party of its own (`direct`), a hub that routes for many
+        parties (`hub`), or a service of the platform (`internal`, whose URLs must be hosts of
+        the platform)
+      enum:
+        - direct
+        - hub
+        - internal
+      x-enum-varnames:
+        - OcpiConnectionKindDirect
+        - OcpiConnectionKindHub
+        - OcpiConnectionKindInternal
+    OcpiConnectionPurpose:
+      type: string
+      description: What the connection is for; `adhoc` only for an `internal` connection
+      enum:
+        - roaming
+        - adhoc
+      x-enum-varnames:
+        - OcpiConnectionPurposeRoaming
+        - OcpiConnectionPurposeAdhoc
+    OcpiConnectionStatus:
+      type: string
+      description: |
+        Where the connection is: waiting for the peer to register with token A (`pending`),
+        registering with the peer (`registering`), in use (`connected`), held by the platform
+        (`suspended`), failed to register (`failed`) or ended (`closed`)
+      enum:
+        - pending
+        - registering
+        - connected
+        - suspended
+        - failed
+        - closed
+      x-enum-varnames:
+        - OcpiConnectionStatusPending
+        - OcpiConnectionStatusRegistering
+        - OcpiConnectionStatusConnected
+        - OcpiConnectionStatusSuspended
+        - OcpiConnectionStatusFailed
+        - OcpiConnectionStatusClosed
+    OcpiPeerRole:
+      type: object
+      description: A role of the peer, from its credentials
+      required:
+        - role
+        - country_code
+        - party_id
+        - name
+      properties:
+        role:
+          type: string
+          description: The OCPI role, e.g. EMSP or HUB
+        country_code:
+          type: string
+        party_id:
+          type: string
+        name:
+          type: string
+          description: The business name of the role
+    OcpiPeerEndpoint:
+      type: object
+      description: An endpoint of the OCPI 2.2.1 of the peer
+      required:
+        - identifier
+        - role
+        - url
+      properties:
+        identifier:
+          type: string
+          description: The OCPI module, e.g. sessions
+        role:
+          type: string
+          description: SENDER or RECEIVER
+        url:
+          type: string
+    OcpiModuleSync:
+      type: object
+      description: How the last syncs of a module of the connection went
+      required:
+        - module
+        - direction
+        - consecutive_failures
+      properties:
+        module:
+          type: string
+        direction:
+          type: string
+          description: push, pull or serve
+        last_success_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_failure_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_error:
+          type: string
+          nullable: true
+        consecutive_failures:
+          type: integer
+    OcpiConnection:
+      type: object
+      description: |
+        An OCPI 2.2.1 connection of a CPO party with a peer. It never holds a token: the
+        tokens are stored only sealed or as their hash
+      required:
+        - id
+        - org_id
+        - party_ref
+        - name
+        - kind
+        - purpose
+        - status
+        - initiated_by
+        - version
+        - peer_versions_url
+        - peer_roles
+        - peer_endpoints
+        - disabled_modules
+        - last_error
+        - registered_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-go-type: string
+        org_id:
+          type: string
+          format: uuid
+          x-go-type: string
+        party_ref:
+          type: string
+          description: The id of the party of the connection
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+        status:
+          $ref: '#/components/schemas/OcpiConnectionStatus'
+        initiated_by:
+          type: string
+          description: Who registered (`peer` with token A, `us` with the token of the peer)
+          enum:
+            - peer
+            - us
+          x-enum-varnames:
+            - OcpiConnectionInitiatedByPeer
+            - OcpiConnectionInitiatedByUs
+        version:
+          type: string
+          description: The OCPI version of the connection, 2.2.1; empty until it is registered
+        peer_versions_url:
+          type: string
+          description: The versions URL of the peer; empty until it is known
+        peer_roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiPeerRole'
+        peer_endpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiPeerEndpoint'
+        disabled_modules:
+          type: array
+          description: The modules that the manager does not serve to or push to the peer
+          items:
+            type: string
+        last_error:
+          type: string
+          nullable: true
+          description: The last failure of the registration, a rotation or the closing; it never holds a token
+        registered_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        modules:
+          type: array
+          description: The syncs of the modules; only in the answer to `GET /ocpi/connections/{connectionId}`
+          items:
+            $ref: '#/components/schemas/OcpiModuleSync'
+    OcpiConnectionList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiConnection'
+    OcpiSyncRequest:
+      type: object
+      required:
+        - module
+      properties:
+        module:
+          type: string
+          description: The module to sync
+          enum:
+            - locations
+            - tariffs
+            - cdrs
+            - tokens
+            - hubclientinfo
+          x-enum-varnames:
+            - OcpiSyncModuleLocations
+            - OcpiSyncModuleTariffs
+            - OcpiSyncModuleCdrs
+            - OcpiSyncModuleTokens
+            - OcpiSyncModuleHubclientinfo
+    OcpiSyncResult:
+      type: object
+      required:
+        - module
+        - enqueued
+      properties:
+        module:
+          type: string
+        enqueued:
+          type: integer
+          description: How many pushes were queued; for `tokens` and `hubclientinfo`, how many tokens or parties were stored
+    OcpiPushStatus:
+      type: string
+      description: |
+        `pending` waits to be sent (or is being sent), `failed` was given up; a delivered
+        push is not kept
+      enum:
+        - pending
+        - failed
+      x-enum-varnames:
+        - OcpiPushStatusPending
+        - OcpiPushStatusFailed
+    OcpiPushItem:
+      type: object
+      description: A push to the peer of a connection. It never holds a token
+      required:
+        - id
+        - module
+        - object_key
+        - operation
+        - status
+        - attempts
+        - next_attempt_at
+        - last_error
+        - created_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        module:
+          type: string
+        object_key:
+          type: string
+          description: The object of the push, e.g. the id of a location, or `{location id}/{EVSE uid}`
+        operation:
+          type: string
+          enum:
+            - PUT
+            - PATCH
+            - POST
+            - DELETE
+          x-enum-varnames:
+            - OcpiPushOperationPut
+            - OcpiPushOperationPatch
+            - OcpiPushOperationPost
+            - OcpiPushOperationDelete
+        status:
+          $ref: '#/components/schemas/OcpiPushStatus'
+        attempts:
+          type: integer
+          description: How many times it was tried
+        next_attempt_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          description: When the push was queued, or the later time that it was queued for
+    OcpiToken:
+      type: object
+      description: The token of a driver that an eMSP sent
+      required:
+        - country_code
+        - party_id
+        - uid
+        - type
+        - contract_id
+        - visual_number
+        - issuer
+        - group_id
+        - valid
+        - whitelist
+        - last_updated
+      properties:
+        country_code:
+          type: string
+          description: The country of the eMSP
+        party_id:
+          type: string
+          description: The party id of the eMSP
+        uid:
+          type: string
+        type:
+          type: string
+          enum:
+            - AD_HOC_USER
+            - APP_USER
+            - OTHER
+            - RFID
+          x-enum-varnames:
+            - OcpiTokenTypeAdHocUser
+            - OcpiTokenTypeAppUser
+            - OcpiTokenTypeOther
+            - OcpiTokenTypeRfid
+        contract_id:
+          type: string
+        visual_number:
+          type: string
+          nullable: true
+        issuer:
+          type: string
+        group_id:
+          type: string
+          nullable: true
+        valid:
+          type: boolean
+        whitelist:
+          type: string
+          description: When the token is accepted without asking the eMSP
+          enum:
+            - ALWAYS
+            - ALLOWED
+            - ALLOWED_OFFLINE
+            - NEVER
+          x-enum-varnames:
+            - OcpiTokenWhitelistAlways
+            - OcpiTokenWhitelistAllowed
+            - OcpiTokenWhitelistAllowedOffline
+            - OcpiTokenWhitelistNever
+        last_updated:
+          type: string
+          format: date-time
+    OcpiTokenList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiToken'
+    OcpiHubParty:
+      type: object
+      description: A party that is connected to a hub, in one of its roles
+      required:
+        - country_code
+        - party_id
+        - role
+        - status
+        - last_updated
+      properties:
+        country_code:
+          type: string
+        party_id:
+          type: string
+        role:
+          type: string
+          enum:
+            - CPO
+            - EMSP
+            - HUB
+            - NAP
+            - NSP
+            - OTHER
+            - SCSP
+          x-enum-varnames:
+            - OcpiHubPartyRoleCpo
+            - OcpiHubPartyRoleEmsp
+            - OcpiHubPartyRoleHub
+            - OcpiHubPartyRoleNap
+            - OcpiHubPartyRoleNsp
+            - OcpiHubPartyRoleOther
+            - OcpiHubPartyRoleScsp
+        status:
+          type: string
+          description: The state of the connection of the party to the hub, as the hub says
+          enum:
+            - CONNECTED
+            - OFFLINE
+            - PLANNED
+            - SUSPENDED
+          x-enum-varnames:
+            - OcpiHubPartyStatusConnected
+            - OcpiHubPartyStatusOffline
+            - OcpiHubPartyStatusPlanned
+            - OcpiHubPartyStatusSuspended
+        last_updated:
+          type: string
+          format: date-time
+    OcpiHubPartyList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiHubParty'
+    OcpiPushList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcpiPushItem'
+    OcpiConnectionCreate:
+      type: object
+      description: A connection that a peer registers with
+      required:
+        - name
+        - kind
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The name of the peer, for the platform
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+    OcpiConnectionCreated:
+      type: object
+      required:
+        - connection
+        - token_a
+        - versions_url
+      properties:
+        connection:
+          $ref: '#/components/schemas/OcpiConnection'
+        token_a:
+          type: string
+          description: The token that the peer registers with; returned this once, never again
+        versions_url:
+          type: string
+          description: The versions URL of the party, for the peer
+    OcpiConnectionRegister:
+      type: object
+      description: A peer that the party registers with
+      required:
+        - name
+        - kind
+        - peer_versions_url
+        - peer_token
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The name of the peer, for the platform
+        kind:
+          $ref: '#/components/schemas/OcpiConnectionKind'
+        purpose:
+          $ref: '#/components/schemas/OcpiConnectionPurpose'
+        peer_versions_url:
+          type: string
+          maxLength: 255
+          description: The versions URL of the peer
+        peer_token:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The token A that the peer gave; stored only sealed and never returned
+    OcpiConnectionUpdate:
+      type: object
+      description: The fields to change; a field that is left out is kept
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        disabled_modules:
+          type: array
+          description: All the disabled modules, out of locations, sessions, cdrs, tariffs, tokens, commands and hubclientinfo
+          items:
+            type: string
+        suspended:
+          type: boolean
+          description: true suspends a connected connection, false resumes a suspended one
