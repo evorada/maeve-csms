@@ -71,8 +71,10 @@ func displayMessageContent(m *store.DisplayMessage) UpsertStationDisplayMessageP
 	return c
 }
 
+// GetDisplayMessage reads from the primary: a station can answer before a read
+// replica has the row.
 func (s *Store) GetDisplayMessage(ctx context.Context, chargeStationId string, messageId int) (*store.DisplayMessage, error) {
-	m, err := s.readQueries(ctx).GetDisplayMessage(ctx, GetDisplayMessageParams{
+	m, err := s.writeQueries(ctx).GetDisplayMessage(ctx, GetDisplayMessageParams{
 		ChargeStationID: chargeStationId,
 		MessageID:       int32(messageId),
 	})

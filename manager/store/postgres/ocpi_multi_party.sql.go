@@ -12,18 +12,30 @@ import (
 )
 
 const ClaimOcpiPushes = `-- name: ClaimOcpiPushes :many
-WITH due AS (
-    SELECT q.id FROM ocpi_push_queue q
+WITH in_flight AS (
+    SELECT connection_id, COUNT(*) AS pushes FROM ocpi_push_queue
+    WHERE status = 'in_flight' AND claimed_until >= $2::timestamptz
+    GROUP BY connection_id),
+ranked AS (
+    SELECT q.id, COALESCE(f.pushes, 0)
+        + ROW_NUMBER() OVER (PARTITION BY q.connection_id ORDER BY q.next_attempt_at, q.id) AS place
+    FROM ocpi_push_queue q LEFT JOIN in_flight f ON f.connection_id = q.connection_id
     WHERE ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
         OR (q.status = 'in_flight' AND q.claimed_until < $2::timestamptz))
       AND (COALESCE(cardinality($3::text[]), 0) = 0 OR q.module = ANY($3::text[]))
       AND NOT EXISTS (
-          SELECT 1 FROM ocpi_push_queue f
-          WHERE f.connection_id = q.connection_id AND f.module = q.module AND f.object_key = q.object_key
-            AND f.id <> q.id AND f.status = 'in_flight' AND f.claimed_until >= $2::timestamptz)
+          SELECT 1 FROM ocpi_push_queue o
+          WHERE o.connection_id = q.connection_id AND o.module = q.module AND o.object_key = q.object_key
+            AND o.id <> q.id AND o.status = 'in_flight' AND o.claimed_until >= $2::timestamptz)),
+due AS (
+    SELECT q.id FROM ocpi_push_queue q JOIN ranked r ON r.id = q.id
+    -- the status again: another claim may have taken the push since ranked read it
+    WHERE ((q.status = 'pending' AND q.next_attempt_at <= $2::timestamptz)
+        OR (q.status = 'in_flight' AND q.claimed_until < $2::timestamptz))
+      AND ($4::int = 0 OR r.place <= $4::int)
     ORDER BY q.next_attempt_at, q.id
-    LIMIT $4
-    FOR UPDATE SKIP LOCKED)
+    LIMIT $5
+    FOR UPDATE OF q SKIP LOCKED)
 UPDATE ocpi_push_queue q
 SET status = 'in_flight', claimed_until = $1::timestamptz, updated_at = NOW()
 FROM due WHERE q.id = due.id
@@ -31,17 +43,20 @@ RETURNING q.id, q.connection_id, q.module, q.object_key, q.operation, q.payload,
 `
 
 type ClaimOcpiPushesParams struct {
-	ClaimedUntil pgtype.Timestamptz `db:"claimed_until" json:"claimed_until"`
-	Now          pgtype.Timestamptz `db:"now" json:"now"`
-	Modules      []string           `db:"modules" json:"modules"`
-	MaxItems     int32              `db:"max_items" json:"max_items"`
+	ClaimedUntil     pgtype.Timestamptz `db:"claimed_until" json:"claimed_until"`
+	Now              pgtype.Timestamptz `db:"now" json:"now"`
+	Modules          []string           `db:"modules" json:"modules"`
+	MaxPerConnection int32              `db:"max_per_connection" json:"max_per_connection"`
+	MaxItems         int32              `db:"max_items" json:"max_items"`
 }
 
+// place is the place of a due push in the queue of its connection, after those in flight.
 func (q *Queries) ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error) {
 	rows, err := q.db.Query(ctx, ClaimOcpiPushes,
 		arg.ClaimedUntil,
 		arg.Now,
 		arg.Modules,
+		arg.MaxPerConnection,
 		arg.MaxItems,
 	)
 	if err != nil {
@@ -906,6 +921,15 @@ func (q *Queries) ListOcpiTenantParties(ctx context.Context, orgID pgtype.UUID) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const LockOcpiTenantParty = `-- name: LockOcpiTenantParty :exec
+SELECT id FROM ocpi_tenant_parties WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockOcpiTenantParty(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, LockOcpiTenantParty, id)
+	return err
 }
 
 const LockOcpiTenantPartyCode = `-- name: LockOcpiTenantPartyCode :exec

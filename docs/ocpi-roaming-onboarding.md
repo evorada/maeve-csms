@@ -266,6 +266,7 @@ Look in this order:
 | --- | --- |
 | A plain `404` without an OCPI answer | The host is not in the `hostnames` of the tenant, the party is not `active`, or the path has another party |
 | `401` for the peer | A wrong or old token, token A after the registration or after its time, or a suspended connection. The log says "token refused" with the `reason` |
+| "a party that this connection may not have", or `2001` to the credentials of the peer | Another direct or internal connection of the party has the same peer code. Delete that one first when the peer is to come back with a new connection. A registered peer cannot add the code of a closed connection either |
 | `502` from `:register` | The egress proxy does not allow the host, the token is wrong, the peer has no 2.2.1, or it has not the role of the `kind` (`HUB` for a hub, else `EMSP`). See `last_error` |
 | `409` from `:sync` | The connection is not `connected`, the peer does not have the module, or the pushes are off |
 | `2001` with "unknown sender party" | The hub did not send this party, or suspended it: see `hub-parties`, then `:sync` with `hubclientinfo` |

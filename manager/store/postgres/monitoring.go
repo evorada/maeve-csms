@@ -87,8 +87,10 @@ func (s *Store) GetVariableMonitoring(ctx context.Context, chargeStationId strin
 	return variableMonitoringFromRow(row), nil
 }
 
+// GetVariableMonitoringByMonitorId reads from the primary: a station can answer before a read
+// replica has the row.
 func (s *Store) GetVariableMonitoringByMonitorId(ctx context.Context, stationKey string, monitorId int) (*store.VariableMonitoringConfig, error) {
-	row, err := s.readQueries(ctx).GetVariableMonitoringByMonitorId(ctx, GetVariableMonitoringByMonitorIdParams{
+	row, err := s.writeQueries(ctx).GetVariableMonitoringByMonitorId(ctx, GetVariableMonitoringByMonitorIdParams{
 		ChargeStationID: stationKey,
 		MonitorID:       pgtype.Int4{Int32: int32(monitorId), Valid: true},
 	})
@@ -148,12 +150,14 @@ func (s *Store) UpsertReportedVariableMonitoring(ctx context.Context, stationKey
 	})
 }
 
+// ListVariableMonitoringByCommand reads from the primary: a station can answer before a read
+// replica has the row.
 func (s *Store) ListVariableMonitoringByCommand(ctx context.Context, stationKey, command string) ([]*store.VariableMonitoringConfig, error) {
 	id, ok := commandId(command)
 	if !ok {
 		return []*store.VariableMonitoringConfig{}, nil
 	}
-	rows, err := s.readQueries(ctx).ListVariableMonitoringByCommand(ctx, ListVariableMonitoringByCommandParams{
+	rows, err := s.writeQueries(ctx).ListVariableMonitoringByCommand(ctx, ListVariableMonitoringByCommandParams{
 		ChargeStationID: stationKey, CommandID: id,
 	})
 	if err != nil {

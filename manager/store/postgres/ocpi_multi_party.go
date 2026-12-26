@@ -142,6 +142,13 @@ func (s *Store) SyncOcpiTenantParties(ctx context.Context, orgId string, parties
 	return nil
 }
 
+func (s *Store) LockOcpiTenantParty(ctx context.Context, id string) error {
+	if err := s.writeQueries(ctx).LockOcpiTenantParty(ctx, id); err != nil {
+		return fmt.Errorf("lock ocpi party %s: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Store) GetOcpiTenantParty(ctx context.Context, id string) (*store.OcpiTenantParty, error) {
 	row, err := s.readQueries(ctx).GetOcpiTenantParty(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -671,7 +678,7 @@ func (s *Store) EnqueueOcpiPush(ctx context.Context, item *store.OcpiPushItem) e
 	return nil
 }
 
-func (s *Store) ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit int, modules ...string) ([]*store.OcpiPushItem, error) {
+func (s *Store) ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit, maxPerConnection int, modules ...string) ([]*store.OcpiPushItem, error) {
 	if limit < 1 || lease <= 0 {
 		return nil, fmt.Errorf("claim ocpi pushes: the limit (%d) and the lease (%s) must be positive", limit, lease)
 	}
@@ -679,9 +686,13 @@ func (s *Store) ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.D
 	if err != nil {
 		return nil, fmt.Errorf("claim ocpi pushes: %w", err)
 	}
+	perConnection, err := safeIntToInt32(maxPerConnection)
+	if err != nil {
+		return nil, fmt.Errorf("claim ocpi pushes: %w", err)
+	}
 	rows, err := s.writeQueries(ctx).ClaimOcpiPushes(ctx, ClaimOcpiPushesParams{
 		Now: toPgTimestamptz(now.UTC()), ClaimedUntil: toPgTimestamptz(now.Add(lease).UTC()), MaxItems: maxItems,
-		Modules: modules,
+		MaxPerConnection: perConnection, Modules: modules,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim ocpi pushes: %w", err)

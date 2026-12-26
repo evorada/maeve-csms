@@ -123,7 +123,8 @@ func TestRoutingHeadersOfEveryMessage(t *testing.T) {
 					Token: ocpp201.IdTokenType{IdToken: uid, Type: ocpp201.IdTokenEnumTypeISO14443}})
 			}
 
-			// the handshake of another connection
+			// the handshake of another connection, once the eMSP has given up this one
+			f.update(t, conn, func(c *store.OcpiConnection) { c.Status = store.OcpiConnectionStatusClosed })
 			svc := &connections.Service{Tenants: f.store, Parties: f.store, Connections: f.store, Pushes: f.store, Tokens: f.store, Tx: f.store,
 				Peer: client, Sealer: f.sealer, Clock: f.clock, Config: connections.Config{PublicURLTemplate: "https://{slug}.ocpi.example.com",
 					InternalHostSuffix: ".0.0.1"}} // the fake is at 127.0.0.1

@@ -122,7 +122,7 @@ func onlyOcpiPush(t *testing.T, s store.Engine, connectionId string) *store.Ocpi
 
 func claimOcpiPushes(t *testing.T, s store.Engine, now time.Time, limit int) []*store.OcpiPushItem {
 	t.Helper()
-	items, err := s.ClaimOcpiPushes(context.Background(), now, time.Minute, limit)
+	items, err := s.ClaimOcpiPushes(context.Background(), now, time.Minute, limit, 0)
 	require.NoError(t, err)
 	return items
 }
@@ -880,9 +880,9 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		require.NoError(t, err)
 		assert.Len(t, limited, 2)
 
-		_, err = s.ClaimOcpiPushes(ctx, now, time.Minute, 0)
+		_, err = s.ClaimOcpiPushes(ctx, now, time.Minute, 0, 0)
 		assert.Error(t, err)
-		_, err = s.ClaimOcpiPushes(ctx, now, 0, 10)
+		_, err = s.ClaimOcpiPushes(ctx, now, 0, 10, 0)
 		assert.Error(t, err)
 	})
 
@@ -893,13 +893,29 @@ func TestOcpiMultiPartyStore(t *testing.T, newStore func(t *testing.T) store.Eng
 		result.Module = "commands"
 		enqueueOcpiPush(t, s, result)
 
-		claimed, err := s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 1, "commands", "tokens")
+		claimed, err := s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 1, 0, "commands", "tokens")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"commands/command-1 POST in_flight"}, ocpiPushKeys(claimed))
-		claimed, err = s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 10, "commands", "tokens")
+		claimed, err = s.ClaimOcpiPushes(ctx, ocpiAt, time.Minute, 10, 0, "commands", "tokens")
 		require.NoError(t, err)
 		assert.Empty(t, claimed)
 		assert.Equal(t, []string{"locations/LOC1 PUT in_flight"}, ocpiPushKeys(claimOcpiPushes(t, s, ocpiAt, 10)))
+	})
+
+	t.Run("a connection has so many pushes in flight at most", func(t *testing.T) {
+		s, conn := newQueue(t)
+		for i, key := range []string{"LOC1", "LOC2", "LOC3", "LOC4", "LOC5"} {
+			enqueueOcpiPush(t, s, push(conn, key, store.OcpiPushPut, "", ocpiAt.Add(time.Duration(i-10)*time.Second)))
+		}
+		claim := func(now time.Time, limit int) []string {
+			claimed, err := s.ClaimOcpiPushes(ctx, now, time.Minute, limit, 3)
+			require.NoError(t, err)
+			return ocpiPushKeys(claimed)
+		}
+		assert.Equal(t, []string{"locations/LOC1 PUT in_flight"}, claim(ocpiAt, 1))
+		assert.Equal(t, []string{"locations/LOC2 PUT in_flight", "locations/LOC3 PUT in_flight"}, claim(ocpiAt, 10))
+		assert.Empty(t, claim(ocpiAt, 10))
+		assert.Len(t, claim(ocpiAt.Add(2*time.Minute), 10), 3, "expired leases do not count")
 	})
 
 	t.Run("a push of an object in flight waits for it, and an expired lease is claimed again", func(t *testing.T) {

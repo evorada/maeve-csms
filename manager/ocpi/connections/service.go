@@ -63,6 +63,8 @@ var (
 	partyIdPattern     = regexp.MustCompile(`^[A-Z0-9]{3}$`)
 	// errUnchanged tells update that there is nothing to write.
 	errUnchanged = errors.New("unchanged")
+	// errRoleTaken is a role of a peer with the codes of another peer (checkRoles).
+	errRoleTaken = errors.New("roles: a party that this connection may not have")
 )
 
 // Config is what the service takes from [ocpi].
@@ -253,7 +255,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*store.OcpiCo
 	if err != nil {
 		return nil, err
 	}
-	conn, err = s.update(ctx, conn, func(c *store.OcpiConnection) error {
+	registered, err := s.updateRoles(ctx, conn, found.roles, func(c *store.OcpiConnection) error {
 		if c.Status != store.OcpiConnectionStatusRegistering {
 			return conflict("the connection was changed during its registration: it is " + string(c.Status))
 		}
@@ -264,11 +266,14 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*store.OcpiCo
 	}, func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.established(c, p, events.OcpiConnectionRegistered)}
 	})
+	if errors.Is(err, errRoleTaken) {
+		return s.fail(ctx, conn, p, peerFailed(v221.StatusUnableToUseClient, "the credentials of the peer: "+err.Error()))
+	}
 	if err != nil {
 		return nil, err
 	}
-	s.StartConnectedHooks(ctx, conn.Id)
-	return conn, nil
+	s.StartConnectedHooks(ctx, registered.Id)
+	return registered, nil
 }
 
 // registerWithPeer runs our side of the registration with token A of the peer: its
@@ -427,6 +432,13 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	hctx, cancel := context.WithTimeout(ctx, s.handshakeTimeout())
 	defer cancel()
 	found, answer, peerErr, mayHold := s.rotateWithPeer(hctx, conn, s.OwnCredentials(tenant, p, tokenB))
+	if peerErr == nil {
+		if err := s.checkRoles(store.WithPrimaryReads(ctx), conn, found.roles); errors.Is(err, errRoleTaken) {
+			peerErr = peerFailed(v221.StatusUnableToUseClient, "the credentials of the peer: "+err.Error())
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	if peerErr != nil {
 		msg := "the rotation of the token failed: " + peerErr.Message
 		if mayHold {
@@ -449,7 +461,7 @@ func (s *Service) RotateToken(ctx context.Context, orgId, id string) (*store.Ocp
 	if err != nil {
 		return nil, err
 	}
-	return s.update(ctx, conn, func(c *store.OcpiConnection) error {
+	return s.updateRoles(ctx, conn, found.roles, func(c *store.OcpiConnection) error {
 		found.apply(c)
 		c.OutboundToken, c.PreviousInboundTokenHash, c.LastError = &sealedC, nil, nil
 		return nil
@@ -622,7 +634,7 @@ func (s *Service) takeCredentials(ctx context.Context, t *store.Tenant, p *store
 	if err != nil {
 		return v221.Credentials{}, err
 	}
-	if _, err := s.update(ctx, conn, func(c *store.OcpiConnection) error {
+	if _, err := s.updateRoles(ctx, conn, roles, func(c *store.OcpiConnection) error {
 		if err := state(c); err != nil {
 			return err
 		}
@@ -632,7 +644,10 @@ func (s *Service) takeCredentials(ctx context.Context, t *store.Tenant, p *store
 		return nil
 	}, func(c *store.OcpiConnection) []events.Event {
 		return []events.Event{s.established(c, p, reason)}
-	}); err != nil {
+	}); errors.Is(err, errRoleTaken) {
+		slog.Warn("ocpi: the credentials of a peer were refused", "connection_id", conn.Id, "err", err)
+		return v221.Credentials{}, badRequest(err.Error())
+	} else if err != nil {
 		return v221.Credentials{}, err
 	}
 	return s.OwnCredentials(t, p, tokenC), nil
@@ -928,6 +943,60 @@ func (s *Service) peerRoles(kind store.OcpiConnectionKind, creds v221.Credential
 		return nil, badRequest("roles: the role EMSP is needed")
 	}
 	return roles, nil
+}
+
+// updateRoles is update for a change that stores roles that the peer sent: it checks them
+// (checkRoles) and writes the change in one transaction, one at a time for a party, so
+// that two peers cannot take the same codes at once.
+func (s *Service) updateRoles(ctx context.Context, conn *store.OcpiConnection, roles []store.OcpiPeerRole,
+	change func(*store.OcpiConnection) error, eventsOf func(*store.OcpiConnection) []events.Event) (updated *store.OcpiConnection, err error) {
+	err = s.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		if err := s.Parties.LockOcpiTenantParty(ctx, conn.PartyRef); err != nil {
+			return err
+		}
+		if err := s.checkRoles(ctx, conn, roles); err != nil {
+			return err
+		}
+		updated, err = s.update(ctx, conn, change, eventsOf)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// checkRoles refuses with errRoleTaken the roles of a direct peer that have the codes of
+// another direct or internal peer of the party: the sessions, CDRs, tokens and commands
+// of an eMSP belong to its codes, whatever the connection. The codes of a closed
+// connection are free for a new registration (the operator gave its token out, so that
+// an eMSP can come back), not for a registered peer, which keeps the codes that it has. An
+// internal peer is one of the platform, and a hub speaks for the parties of its list.
+func (s *Service) checkRoles(ctx context.Context, conn *store.OcpiConnection, roles []store.OcpiPeerRole) error {
+	if conn.Kind != store.OcpiConnectionKindDirect {
+		return nil
+	}
+	others, err := s.Connections.ListOcpiConnections(ctx, store.OcpiConnectionFilter{OrgId: conn.OrgId, PartyRef: &conn.PartyRef})
+	if err != nil {
+		return err
+	}
+	had := func(role store.OcpiPeerRole) bool {
+		return registered(conn) && conn.HasPeerParty(role.CountryCode, role.PartyId)
+	}
+	for _, other := range others {
+		if other.Id == conn.Id || other.Kind == store.OcpiConnectionKindHub {
+			continue
+		}
+		for _, role := range roles {
+			if !other.HasPeerParty(role.CountryCode, role.PartyId) || had(role) {
+				continue
+			}
+			if other.Status != store.OcpiConnectionStatusClosed || registered(conn) {
+				return fmt.Errorf("%w: %s*%s", errRoleTaken, role.CountryCode, role.PartyId)
+			}
+		}
+	}
+	return nil
 }
 
 // discovered is what the versions and the version details of a peer say.

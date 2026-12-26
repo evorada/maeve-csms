@@ -5,11 +5,15 @@ package push_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"k8s.io/utils/clock"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -252,7 +256,7 @@ func TestPushesOfOneObjectGoInTheirOrder(t *testing.T) {
 	loc, evse := f.location(t, "LOC1", true)
 	f.enqueue(t, conn, loc.Id+"/"+evse.Id, store.OcpiPushPatch)
 	// a worker that claimed the first push and stopped
-	_, err := f.store.ClaimOcpiPushes(context.Background(), f.clock.Now(), time.Second, 10)
+	_, err := f.store.ClaimOcpiPushes(context.Background(), f.clock.Now(), time.Second, 10, 0)
 	require.NoError(t, err)
 	f.enqueue(t, conn, loc.Id+"/"+evse.Id, store.OcpiPushPut)
 	f.clock.Step(2 * time.Second)
@@ -293,7 +297,9 @@ func TestPushesToOneConnectionAreLimited(t *testing.T) {
 		loc, _ := f.location(t, id, true)
 		f.enqueue(t, conn, loc.Id, store.OcpiPushPut)
 	}
-	assert.Equal(t, 6, f.process(t))
+	for range 3 {
+		assert.Equal(t, 2, f.process(t))
+	}
 	assert.Equal(t, int32(2), most.Load(), "two at once to the connection")
 	assert.Empty(t, f.pushes(t, conn, ""))
 }
@@ -308,4 +314,59 @@ func TestPushToAHubIsABroadcast(t *testing.T) {
 	require.Len(t, requests, 1)
 	assert.Equal(t, "NL", requests[0].Header.Get("OCPI-to-country-code"))
 	assert.Equal(t, "HUB", requests[0].Header.Get("OCPI-to-party-id"))
+}
+
+// A peer that does not answer takes PerConnectionInFlight of the workers, not all.
+func TestAPeerThatHangsDoesNotHoldUpTheOthers(t *testing.T) {
+	f := newFixture(t)
+	f.worker.Clock = clock.RealClock{}
+	f.worker.Config.Workers, f.worker.Config.PerConnectionInFlight = 3, 2
+	f.worker.Config.PollInterval = 10 * time.Millisecond
+	hanging := make(chan struct{})
+	peerServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hanging }))
+	t.Cleanup(peerServer.Close)
+	t.Cleanup(func() { close(hanging) })
+	slow, conn := f.connection(t, store.OcpiConnectionKindDirect), f.connection(t, store.OcpiConnectionKindDirect)
+	f.update(t, slow, func(c *store.OcpiConnection) {
+		c.PeerEndpoints = []store.OcpiPeerEndpoint{{Identifier: "locations", Role: "RECEIVER", Url: peerServer.URL + "/locations"}}
+	})
+	for i := range 10 {
+		loc, _ := f.location(t, fmt.Sprintf("LOC%d", i), true)
+		f.enqueue(t, slow, loc.Id, store.OcpiPushPut)
+		if i == 9 {
+			f.enqueue(t, conn, loc.Id, store.OcpiPushPut)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = f.worker.Run(ctx)
+	}()
+	assert.Eventually(t, func() bool { return len(f.emsp.RequestsTo(http.MethodPut, locationsPath+"LOC9")) == 1 }, 3*time.Second, 10*time.Millisecond)
+	assert.Len(t, f.pushes(t, slow, store.OcpiPushInFlight), 2, "the others are not claimed before they can be sent")
+	cancel()
+	<-stopped
+}
+
+// PostgreSQL refuses a text with half a character or NUL: the failure would not be stored.
+func TestTheErrorOfAPeerCanBeStored(t *testing.T) {
+	f := newFixture(t)
+	conn := f.connection(t, store.OcpiConnectionKindDirect)
+	loc, _ := f.location(t, "LOC1", true)
+	f.enqueue(t, conn, loc.Id, store.OcpiPushPut)
+	for _, prefix := range []string{"\x00", "\x00a"} { // the cut is inside a character for one of them
+		f.emsp.Script(http.MethodPut, locationsPath+"LOC1", ocpitest.Scripted{
+			HTTPStatus: http.StatusServiceUnavailable, StatusCode: 3000, StatusMessage: prefix + strings.Repeat("ü", 400), Times: 1})
+		f.process(t)
+		items := f.pushes(t, conn, store.OcpiPushPending)
+		require.Len(t, items, 1)
+		require.NotNil(t, items[0].LastError)
+		assert.True(t, utf8.ValidString(*items[0].LastError))
+		assert.NotContains(t, *items[0].LastError, "\x00")
+		assert.Contains(t, *items[0].LastError, "üü")
+		assert.LessOrEqual(t, len(*items[0].LastError), 500)
+		f.clock.Step(time.Hour)
+	}
 }

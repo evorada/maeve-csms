@@ -122,6 +122,9 @@ func (s *Store) SyncOcpiTenantParties(_ context.Context, orgId string, parties [
 	return nil
 }
 
+// LockOcpiTenantParty does nothing: the transactions of this store lock nothing.
+func (s *Store) LockOcpiTenantParty(context.Context, string) error { return nil }
+
 func (s *Store) GetOcpiTenantParty(_ context.Context, id string) (*store.OcpiTenantParty, error) {
 	s.Lock()
 	defer s.Unlock()
@@ -585,7 +588,7 @@ func (s *Store) EnqueueOcpiPush(_ context.Context, item *store.OcpiPushItem) err
 	return nil
 }
 
-func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Duration, limit int, modules ...string) ([]*store.OcpiPushItem, error) {
+func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Duration, limit, maxPerConnection int, modules ...string) ([]*store.OcpiPushItem, error) {
 	if limit < 1 || lease <= 0 {
 		return nil, fmt.Errorf("claim ocpi pushes: the limit (%d) and the lease (%s) must be positive", limit, lease)
 	}
@@ -617,6 +620,18 @@ func (s *Store) ClaimOcpiPushes(_ context.Context, now time.Time, lease time.Dur
 	slices.SortFunc(due, func(a, b *store.OcpiPushItem) int {
 		return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.Id, b.Id))
 	})
+	if maxPerConnection > 0 {
+		inFlight := map[string]int{}
+		for _, item := range s.ocpiPushes {
+			if leased(item) {
+				inFlight[item.ConnectionId]++
+			}
+		}
+		due = slices.DeleteFunc(due, func(item *store.OcpiPushItem) bool {
+			inFlight[item.ConnectionId]++
+			return inFlight[item.ConnectionId] > maxPerConnection
+		})
+	}
 	due = due[:min(len(due), limit)]
 	claimedUntil := ocpiTime(now.Add(lease))
 	updatedAt := ocpiTime(s.clock.Now())

@@ -104,7 +104,7 @@ func newFixture(t *testing.T) *fixture {
 			v221.ModuleCommands: &push.CommandsRenderer{Commands: s, Tx: s, Client: client, Clock: clk, Retry: push.RetryPolicy{MaxAge: 15 * time.Minute, SyncFailedAfter: 3, Answer: true}},
 		},
 		Events: f.events, Clock: clk,
-		Config: push.Config{Workers: 4, BatchSize: 50, PerConnectionInFlight: 4, PollInterval: time.Second, Lease: 2 * time.Minute,
+		Config: push.Config{Workers: 50, BatchSize: 50, PerConnectionInFlight: 50, PollInterval: time.Second, Lease: 2 * time.Minute,
 			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour, DeferWhileHeld: 5 * time.Minute},
 	}
 	f.enqueuer = &push.Enqueuer{Pushes: s, Connections: s, Index: s, Assets: s, Clock: clk, Tariffs: selector, Events: f.events}

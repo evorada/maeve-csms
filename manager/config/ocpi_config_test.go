@@ -148,7 +148,7 @@ func TestConfigureOcpi(t *testing.T) {
 
 		require.NotNil(t, settings.OcpiPushWorker, "pushes are on by default")
 		assert.Equal(t, push.Config{
-			Workers: 4, BatchSize: 50, PerConnectionInFlight: 4,
+			Workers: 16, BatchSize: 50, PerConnectionInFlight: 4,
 			PollInterval: time.Second, Lease: 2 * time.Minute,
 			InitialBackoff: 10 * time.Second, MaxBackoff: time.Hour,
 			DeferWhileHeld: 5 * time.Minute, FailedRetention: 720 * time.Hour,
@@ -365,6 +365,10 @@ callback_max_age = "5m"
 			"a push backoff that shrinks": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\ninitial_backoff = \"2h\"\n\n[ocpi.tokens]",
 				want: "ocpi.push: max_backoff (1h) must not be less than initial_backoff (2h)",
+			},
+			"a push lease that ends before the call of a peer": {
+				from: "[ocpi.tokens]", to: "[ocpi.push]\nlease = \"30s\"\n\n[ocpi.tokens]",
+				want: "ocpi.push.lease (30s) must be longer than ocpi.peer.timeout (30s)",
 			},
 			"a push lease that is not a duration": {
 				from: "[ocpi.tokens]", to: "[ocpi.push]\nlease = \"soon\"\n\n[ocpi.tokens]",

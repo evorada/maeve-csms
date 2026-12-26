@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,9 +58,9 @@ const (
 
 // Config is how the worker claims and sends the pushes.
 type Config struct {
-	Workers               int // pushes sent at once
-	BatchSize             int // pushes claimed at once
-	PerConnectionInFlight int // pushes sent at once to one connection
+	Workers               int // pushes that this replica sends at once
+	BatchSize             int // answers (RetryPolicy.Answer) claimed at once
+	PerConnectionInFlight int // pushes sent at once to one connection, by all replicas
 	PollInterval          time.Duration
 	Lease                 time.Duration // a claimed push that is not done in time is claimed again
 	InitialBackoff        time.Duration
@@ -103,20 +104,28 @@ func (w *Worker) Run(ctx context.Context) error {
 	var answers sync.WaitGroup
 	answers.Go(func() { w.sendAnswers(ctx) })
 	defer answers.Wait()
-	for {
-		n, err := w.ProcessOnce(ctx)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	for range max(1, w.Config.Workers) {
+		workers.Go(func() { w.sendDue(ctx) })
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// sendDue claims and sends one push at a time until ctx is done, so that the lease of a
+// push starts when it is sent and a slow peer holds up nobody else.
+func (w *Worker) sendDue(ctx context.Context) {
+	for ctx.Err() == nil {
+		n, err := w.claimAndSend(ctx, 1)
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("ocpi push: claim the due pushes", "err", err)
 		}
-		if err == nil && n >= w.Config.BatchSize {
+		if n > 0 {
 			continue
 		}
 		select {
 		case <-ctx.Done():
-			return nil
 		case <-w.Clock.After(w.Config.PollInterval):
 		}
 	}
@@ -138,7 +147,7 @@ func (w *Worker) sendAnswers(ctx context.Context) {
 	var sends sync.WaitGroup
 	defer sends.Wait()
 	for {
-		items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, max(1, w.Config.BatchSize), modules...)
+		items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, max(1, w.Config.BatchSize), 0, modules...)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("ocpi push: claim the due answers", "err", err)
 		}
@@ -212,53 +221,34 @@ func (w *Worker) countDue(ctx context.Context) {
 	pushesDue.Set(float64(n))
 }
 
-// ProcessOnce claims the due pushes and sends them, and returns how many it claimed.
-// Pushes of one object go one after the other in their order; the others go in parallel,
-// at most Workers at once and PerConnectionInFlight to one connection, those that a driver
-// waits for on top of that.
+// ProcessOnce claims up to Workers due pushes, sends them and returns how many they were.
 func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
-	items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, max(1, w.Config.BatchSize))
+	return w.claimAndSend(ctx, max(1, w.Config.Workers))
+}
+
+// claimAndSend claims up to limit due pushes, at most PerConnectionInFlight in flight to
+// one connection, and sends them at once; those of one object one after the other in
+// their order.
+func (w *Worker) claimAndSend(ctx context.Context, limit int) (int, error) {
+	items, err := w.Pushes.ClaimOcpiPushes(ctx, w.Clock.Now(), w.Config.Lease, limit, max(1, w.Config.PerConnectionInFlight))
 	if err != nil {
 		return 0, err
 	}
 	type key struct{ connection, module, object string }
-	var order []key
 	byKey := map[key][]*store.OcpiPushItem{}
 	for _, item := range items {
 		k := key{item.ConnectionId, item.Module, item.ObjectKey}
-		if byKey[k] == nil {
-			order = append(order, k)
-		}
 		byKey[k] = append(byKey[k], item)
 	}
-	workers := make(chan struct{}, max(1, w.Config.Workers))
-	perConnection := map[string]chan struct{}{}
-	var wg sync.WaitGroup
-	for _, k := range order {
-		slots := perConnection[k.connection]
-		if slots == nil {
-			slots = make(chan struct{}, max(1, w.Config.PerConnectionInFlight))
-			perConnection[k.connection] = slots
-		}
-		workers := workers
-		if w.policy(k.module).Answer {
-			slots, workers = make(chan struct{}, 1), make(chan struct{}, 1)
-		}
-		wg.Add(1)
-		go func(group []*store.OcpiPushItem) {
-			defer wg.Done()
-			slots <- struct{}{}
-			workers <- struct{}{}
-			defer func() {
-				<-workers
-				<-slots
-			}()
+	var sends sync.WaitGroup
+	for _, group := range byKey {
+		sends.Go(func() {
 			for _, item := range group {
 				w.process(ctx, item)
 			}
-		}(byKey[k])
+		})
 	}
-	wg.Wait()
+	sends.Wait()
 	return len(items), nil
 }
 
@@ -272,6 +262,8 @@ func (w *Worker) policy(module string) RetryPolicy {
 
 // process sends one push and records how it went.
 func (w *Worker) process(ctx context.Context, item *store.OcpiPushItem) {
+	// the push can be claimed before a read replica has its object
+	ctx = store.WithPrimaryReads(ctx)
 	// what the store is told stays told when ctx ends during the call
 	sctx := context.WithoutCancel(ctx)
 	now := w.Clock.Now()
@@ -482,9 +474,10 @@ func (w *Worker) record(ctx context.Context, conn *store.OcpiConnection, item *s
 	}
 }
 
+// truncate cuts msg to maxErrorLength bytes and leaves out what PostgreSQL does not take
+// in a text (the peer wrote part of it): NUL, and bytes that are not UTF-8, such as half
+// a character at the cut.
 func truncate(msg string) string {
-	if len(msg) <= maxErrorLength {
-		return msg
-	}
-	return msg[:maxErrorLength]
+	msg = strings.ReplaceAll(msg, "\x00", "")
+	return strings.ToValidUTF8(msg[:min(len(msg), maxErrorLength)], "")
 }

@@ -196,12 +196,14 @@ func (s *Store) PutDeviceModelReportRequest(ctx context.Context, req *store.Devi
 	return nil
 }
 
+// GetDeviceModelReportRequest reads from the primary: a station can answer before a read
+// replica has the row.
 func (s *Store) GetDeviceModelReportRequest(ctx context.Context, stationKey string, requestId int) (*store.DeviceModelReportRequest, error) {
 	id, err := safeIntToInt32(requestId)
 	if err != nil {
 		return nil, fmt.Errorf("report request %d of %s: %w", requestId, stationKey, store.ErrNotFound)
 	}
-	row, err := s.readQueries(ctx).GetDeviceModelReportRequest(ctx, GetDeviceModelReportRequestParams{
+	row, err := s.writeQueries(ctx).GetDeviceModelReportRequest(ctx, GetDeviceModelReportRequestParams{
 		StationKey: stationKey, RequestID: id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -213,8 +215,10 @@ func (s *Store) GetDeviceModelReportRequest(ctx context.Context, stationKey stri
 	return toStoreDeviceModelReportRequest(&row), nil
 }
 
+// FindOpenDeviceModelReportRequest reads from the primary: a station can answer before a read
+// replica has the row.
 func (s *Store) FindOpenDeviceModelReportRequest(ctx context.Context, stationKey string, since time.Time) (*store.DeviceModelReportRequest, error) {
-	row, err := s.readQueries(ctx).FindOpenDeviceModelReportRequest(ctx, FindOpenDeviceModelReportRequestParams{
+	row, err := s.writeQueries(ctx).FindOpenDeviceModelReportRequest(ctx, FindOpenDeviceModelReportRequestParams{
 		StationKey: stationKey, Since: pgtype.Timestamptz{Time: since, Valid: true},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

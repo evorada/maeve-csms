@@ -192,7 +192,7 @@ func TestTheResultOfACommandGoesToThePeerOnly(t *testing.T) {
 func TestTheResultOfACommandDoesNotWaitForOtherPushes(t *testing.T) {
 	f := newFixture(t)
 	f.worker.Clock = clock.RealClock{}
-	f.worker.Config.BatchSize = 5
+	f.worker.Config.Workers, f.worker.Config.PerConnectionInFlight, f.worker.Config.BatchSize = 4, 4, 5
 	hanging := make(chan struct{})
 	slowPeer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hanging }))
 	t.Cleanup(slowPeer.Close)

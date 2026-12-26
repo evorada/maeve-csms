@@ -35,6 +35,9 @@ LIMIT 1;
 -- name: LockOcpiTenantPartyCode :exec
 SELECT pg_advisory_xact_lock(sqlc.arg('lock_class')::int, hashtext(sqlc.arg('code')::text));
 
+-- name: LockOcpiTenantParty :exec
+SELECT id FROM ocpi_tenant_parties WHERE id = $1 FOR NO KEY UPDATE;
+
 -- name: OcpiTenantPartyCodeOfOtherOrg :one
 -- Whether a party of another org has or had the code: retired parties count.
 SELECT EXISTS (
@@ -197,18 +200,31 @@ ON CONFLICT (connection_id, module, object_key) WHERE status = 'pending' DO UPDA
     updated_at = NOW();
 
 -- name: ClaimOcpiPushes :many
-WITH due AS (
-    SELECT q.id FROM ocpi_push_queue q
+-- place is the place of a due push in the queue of its connection, after those in flight.
+WITH in_flight AS (
+    SELECT connection_id, COUNT(*) AS pushes FROM ocpi_push_queue
+    WHERE status = 'in_flight' AND claimed_until >= sqlc.arg(now)::timestamptz
+    GROUP BY connection_id),
+ranked AS (
+    SELECT q.id, COALESCE(f.pushes, 0)
+        + ROW_NUMBER() OVER (PARTITION BY q.connection_id ORDER BY q.next_attempt_at, q.id) AS place
+    FROM ocpi_push_queue q LEFT JOIN in_flight f ON f.connection_id = q.connection_id
     WHERE ((q.status = 'pending' AND q.next_attempt_at <= sqlc.arg(now)::timestamptz)
         OR (q.status = 'in_flight' AND q.claimed_until < sqlc.arg(now)::timestamptz))
       AND (COALESCE(cardinality(sqlc.arg(modules)::text[]), 0) = 0 OR q.module = ANY(sqlc.arg(modules)::text[]))
       AND NOT EXISTS (
-          SELECT 1 FROM ocpi_push_queue f
-          WHERE f.connection_id = q.connection_id AND f.module = q.module AND f.object_key = q.object_key
-            AND f.id <> q.id AND f.status = 'in_flight' AND f.claimed_until >= sqlc.arg(now)::timestamptz)
+          SELECT 1 FROM ocpi_push_queue o
+          WHERE o.connection_id = q.connection_id AND o.module = q.module AND o.object_key = q.object_key
+            AND o.id <> q.id AND o.status = 'in_flight' AND o.claimed_until >= sqlc.arg(now)::timestamptz)),
+due AS (
+    SELECT q.id FROM ocpi_push_queue q JOIN ranked r ON r.id = q.id
+    -- the status again: another claim may have taken the push since ranked read it
+    WHERE ((q.status = 'pending' AND q.next_attempt_at <= sqlc.arg(now)::timestamptz)
+        OR (q.status = 'in_flight' AND q.claimed_until < sqlc.arg(now)::timestamptz))
+      AND (sqlc.arg(max_per_connection)::int = 0 OR r.place <= sqlc.arg(max_per_connection)::int)
     ORDER BY q.next_attempt_at, q.id
     LIMIT sqlc.arg(max_items)
-    FOR UPDATE SKIP LOCKED)
+    FOR UPDATE OF q SKIP LOCKED)
 UPDATE ocpi_push_queue q
 SET status = 'in_flight', claimed_until = sqlc.arg(claimed_until)::timestamptz, updated_at = NOW()
 FROM due WHERE q.id = due.id
