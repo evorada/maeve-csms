@@ -136,6 +136,9 @@ type OcpiPartyStore interface {
 	// OrgId of a party is empty or orgId.
 	SyncOcpiTenantParties(ctx context.Context, orgId string, parties []*OcpiTenantParty) error
 	GetOcpiTenantParty(ctx context.Context, id string) (*OcpiTenantParty, error)
+	// LockOcpiTenantParty makes other callers with the same party wait until the
+	// transaction of ctx (RunInTx) ends. The in-memory store does not wait.
+	LockOcpiTenantParty(ctx context.Context, id string) error
 	// LookupOcpiTenantParty compares the codes as they are stored (upper case). When the
 	// org has more than one party with the code (retired ones of an earlier id), the one
 	// that is not retired is returned, else the retired one that was changed last.
@@ -543,8 +546,10 @@ type OcpiPushStore interface {
 	// returns them ordered by (next_attempt_at, id). Due = pending with next_attempt_at <= now,
 	// or in_flight with claimed_until < now (crashed worker). A pending item is not due while
 	// another unexpired in_flight item has the same key. Concurrent callers never get the same item.
-	// With modules only the items of those are claimed.
-	ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit int, modules ...string) ([]*OcpiPushItem, error)
+	// maxPerConnection is the most unexpired in_flight items that a connection has after
+	// the claim, those of every caller together (concurrent claims can pass it by a few);
+	// 0 is no limit. With modules only the items of those are claimed.
+	ClaimOcpiPushes(ctx context.Context, now time.Time, lease time.Duration, limit, maxPerConnection int, modules ...string) ([]*OcpiPushItem, error)
 	CompleteOcpiPush(ctx context.Context, id int64) error // deletes the row; ErrNotFound when there is none
 	// RetryOcpiPush sets status=pending, attempts+1, operation, next_attempt_at, last_error (also used to
 	// re-queue a failed item). When another pending item with the same key exists (enqueued while this one

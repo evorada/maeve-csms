@@ -86,7 +86,8 @@ func newEnv(t *testing.T) *env {
 		Tenants: s, Parties: s, Connections: s, Pushes: s, Tokens: s, Tx: fx.Tx, Events: fx.Events.Emitter.(*events.OutboxEmitter),
 		Peer: client, Sealer: sealer, Clock: clk,
 		Config: connections.Config{PublicURLTemplate: testTemplate, InternalHostSuffix: testSuffix, HandshakeTimeout: 5 * time.Second},
-		OnConnected: []connections.ConnectedHook{{Module: "tokens", Direction: store.OcpiSyncPull, Run: func(_ context.Context, c *store.OcpiConnection) error {
+		OnConnected: []connections.ConnectedHook{{Module: "tokens", Direction: store.OcpiSyncPull, Run: func(ctx context.Context, c *store.OcpiConnection) error {
+			assert.True(t, store.PrimaryReads(ctx), "a replica may not have the new connection yet")
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.hooks = append(e.hooks, c.Id)
@@ -918,4 +919,58 @@ func captureLogs(w *syncBuffer) (restore func()) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	return func() { slog.SetDefault(old) }
+}
+
+func (e *env) roles(partyIds ...string) {
+	e.emsp.Roles = nil
+	for _, id := range partyIds {
+		e.emsp.Roles = append(e.emsp.Roles, v221.CredentialsRole{Role: v221.RoleEMSP, CountryCode: "NL", PartyId: id,
+			BusinessDetails: v221.BusinessDetails{Name: "eMSP " + id}})
+	}
+}
+
+// The sessions, CDRs, tokens and commands of an eMSP belong to its codes: another peer of
+// the party cannot take them by naming them in its credentials.
+func TestAPeerCannotTakeTheCodesOfAnother(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	victim := e.connected(t) // NL*EMS
+
+	_, tokenA := e.create(t)
+	answer, err := e.emsp.Register(ctx, e.client, ourVersions, tokenA)
+	require.NoError(t, err)
+	assert.Equal(t, v221.StatusInvalidParameters, answer.StatusCode, "a new registration")
+
+	tokenB := e.emsp.IssueTokenA()
+	failed, err := e.svc.Register(ctx, connections.RegisterInput{CreateInput: connections.CreateInput{OrgId: testOrg, PartyRef: "party-a",
+		Name: "x", Kind: store.OcpiConnectionKindDirect}, PeerVersionsURL: e.emsp.VersionsURL(), PeerToken: tokenB})
+	assert.ErrorContains(t, err, "NL*EMS", "the answer to a registration of ours")
+	require.NotNil(t, failed)
+	assert.Equal(t, store.OcpiConnectionStatusFailed, failed.Status)
+
+	e.roles("BAD")
+	attacker := e.connected(t)
+	put := func(partyIds ...string) int {
+		e.roles(partyIds...)
+		answer, err := e.emsp.SendCredentials(ctx, e.client, http.MethodPut, ourCreds, e.emsp.OurToken())
+		require.NoError(t, err)
+		return answer.StatusCode
+	}
+	assert.Equal(t, v221.StatusInvalidParameters, put("BAD", "EMS"), "new credentials")
+	assert.Equal(t, v221.StatusInvalidParameters, put("BAD", "ems"), "in any case")
+	assert.False(t, e.get(t, attacker.Id).HasPeerParty("NL", "EMS"))
+
+	e.roles("BAD", "EMS")
+	_, err = e.svc.RotateToken(ctx, testOrg, attacker.Id)
+	assert.ErrorContains(t, err, "NL*EMS", "the answer to a rotation of ours")
+	assert.False(t, e.get(t, attacker.Id).HasPeerParty("NL", "EMS"))
+
+	// what the victim did over its connection stays its own after it closed
+	_, err = e.svc.Unregister(ctx, testOrg, victim.Id)
+	require.NoError(t, err)
+	assert.Equal(t, v221.StatusInvalidParameters, put("BAD", "EMS"), "the codes of a closed connection")
+	assert.Equal(t, v221.StatusSuccess, put("BAD", "NEW"), "codes that nobody has")
+
+	e.roles("EMS")
+	assert.Equal(t, store.OcpiConnectionStatusConnected, e.connected(t).Status, "the eMSP comes back with a token of the operator")
 }

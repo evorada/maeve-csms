@@ -339,7 +339,7 @@ func timeLimitTrigger(s SessionRef, rule *store.SessionRule, stage store.Session
 		rule:          rule,
 		stage:         stage,
 		dryRun:        dryRun,
-		dedupeKey:     string(stage) + ":" + s.TransactionId + ":" + mode(dryRun),
+		dedupeKey:     sessionDedupeKey(stage, s, dryRun),
 		stationKey:    s.StationKey,
 		connectorId:   s.ConnectorId,
 		transactionId: &transactionId,

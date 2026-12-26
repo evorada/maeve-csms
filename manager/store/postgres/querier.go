@@ -30,6 +30,8 @@ type Querier interface {
 	// transaction ends, so that two new versions of one tariff are made one after the other.
 	BumpTariffCurrentVersion(ctx context.Context, arg BumpTariffCurrentVersionParams) (int64, error)
 	CancelReservation(ctx context.Context, reservationID int32) error
+	// ranked has the first due pushes of each connection, as many as it may still have in
+	// flight: the rest of a long queue is not read (idx_ocpi_push_queue_next).
 	ClaimOcpiPushes(ctx context.Context, arg ClaimOcpiPushesParams) ([]OcpiPushQueue, error)
 	// A runner takes the oldest job that is queued, or that is running with a heartbeat that
 	// is too old and attempts left. SKIP LOCKED makes two runners that claim at the same time
@@ -529,6 +531,7 @@ type Querier interface {
 	// charging profiles and maybe its location. The station row is locked first, so that
 	// transfers of one station happen one after the other.
 	LockChargeStation(ctx context.Context, chargeStationID string) (LockChargeStationRow, error)
+	LockOcpiTenantParty(ctx context.Context, id string) error
 	// Serialises the syncs that write a party code until the transaction ends, so that the
 	// check of OcpiTenantPartyCodeOfOtherOrg holds until the commit. lock_class is a constant
 	// of the store that names this lock (see LockStationCommands).

@@ -68,7 +68,7 @@ func TestOcpiPushClaimsOfConcurrentWorkersAreDisjoint(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for {
-				batch, err := s.ClaimOcpiPushes(ctx, time.Now(), time.Hour, 3)
+				batch, err := s.ClaimOcpiPushes(ctx, time.Now(), time.Hour, 3, 0)
 				if err != nil {
 					errs[w] = err
 					return
@@ -125,6 +125,35 @@ func TestTheSendersThroughAHubAreReadFromThePrimary(t *testing.T) {
 	sender, err := s.LookupOcpiHubSender(ctx, conn.Id, "NL", "EMS")
 	require.NoError(t, err)
 	assert.Equal(t, store.OcpiHubSenderListed, sender)
+}
+
+// What follows an event or an answer of a station finds the row that it is about, also
+// when the read replica is behind. Here the replica has the tables and no rows.
+func TestReadsThatFollowAWriteAreOfThePrimary(t *testing.T) {
+	ctx := context.Background()
+	emptyTestStore(t)
+	replicaConnString, _ := migrationTestDatabase(t, "maeve_primary_reads_replica")
+	migrateUp(t, replicaConnString)
+	s, err := postgres.NewStore(ctx, connString, replicaConnString)
+	require.NoError(t, err)
+	defer s.Close()
+	require.NoError(t, s.SyncOcpiTenantParties(ctx, testOrgA, []*store.OcpiTenantParty{{
+		Id: "party-a", CountryCode: "GB", PartyId: "AAA", BusinessDetails: store.OcpiBusinessDetails{Name: "A"},
+		Status: store.OcpiTenantPartyStatusActive,
+	}}))
+	got, err := s.GetOcpiTenantParty(ctx, "party-a")
+	require.NoError(t, err)
+	assert.Nil(t, got, "a plain read is of the replica")
+	got, err = s.GetOcpiTenantParty(store.WithPrimaryReads(ctx), "party-a")
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+
+	require.NoError(t, s.SetChargeStationAuth(ctx, "cs001", &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth}))
+	require.NoError(t, s.SetDisplayMessage(ctx, &store.DisplayMessage{ChargeStationId: "cs001", Id: 5,
+		Priority: store.MessagePriorityNormalCycle, Message: store.MessageContent{Content: "hello", Format: store.MessageFormatASCII}}))
+	message, err := s.GetDisplayMessage(ctx, "cs001", 5)
+	require.NoError(t, err)
+	assert.NotNil(t, message, "the answer of the station to SetDisplayMessage")
 }
 
 // Migration 000072 creates the tables of the multi-party OCPI role, whose constraints

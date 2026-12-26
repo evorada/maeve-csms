@@ -203,11 +203,11 @@ Configuration is defined in TOML.
 | ocpi.pagination | default_limit             | int    | The number of objects in a page when a peer asks for no limit. Default `100` |
 | ocpi.pagination | max_limit                 | int    | The largest page a peer gets, whatever limit it asks for. Default `100`; not below `default_limit` |
 | ocpi.push     | enabled                     | bool   | `multi_party` only: push the changes of the objects of the parties to the peers. Default `true` |
-| ocpi.push     | workers                     | int    | How many pushes are sent at once. Default `4` |
-| ocpi.push     | batch_size                  | int    | How many due pushes are taken from the queue at once. Default `50` |
-| ocpi.push     | per_connection_in_flight    | int    | How many pushes are sent to one connection at once. Default `4` |
-| ocpi.push     | poll_interval               | string | The pause before the queue is read again when it had no full batch. Default `"1s"` |
-| ocpi.push     | lease                       | string | How long a push that was taken is held; one that is not done by then is taken again (by any replica). Default `"2m"` |
+| ocpi.push     | workers                     | int    | How many pushes one replica sends at once. Default `16`; keep it above `per_connection_in_flight`, so that a peer that does not answer holds up no other |
+| ocpi.push     | batch_size                  | int    | How many results of commands, which a driver waits for, are taken from the queue at once. The other pushes are taken one by one. Default `50` |
+| ocpi.push     | per_connection_in_flight    | int    | How many pushes are sent to one connection at once, by all replicas together. Default `4` |
+| ocpi.push     | poll_interval               | string | The pause before the queue is read again when nothing was due. Default `"1s"` |
+| ocpi.push     | lease                       | string | How long a push that was taken is held; one that is not done by then is taken again (by any replica). Default `"2m"`; longer than `ocpi.peer.timeout`, else a peer can get a push twice |
 | ocpi.push     | initial_backoff             | string | The wait before a failed push is sent again, doubled on every failure. Default `"10s"` |
 | ocpi.push     | max_backoff                 | string | The longest wait between two tries. Default `"1h"`; not below `initial_backoff` |
 | ocpi.push     | defer_while_held            | string | The wait of a push to a connection that is not connected (suspended, failed) or of a party that is not active. Default `"5m"` |

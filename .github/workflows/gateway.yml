@@ -2,7 +2,7 @@ name: Gateway
 
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '**' ]
     paths:
       - "gateway/**"
       - ".github/workflows/gateway.yml"

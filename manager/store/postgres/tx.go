@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
 // rollbackTimeout is how long the rollback of a transaction may take when the context
@@ -107,11 +109,15 @@ func (s *Store) writeQueries(ctx context.Context) *Queries {
 }
 
 // readQueries returns the queries for a read: in the transaction that ctx carries, so
-// that the read sees what the transaction wrote; otherwise on the read replica when one
-// is configured, and on the primary when not.
+// that the read sees what the transaction wrote; on the primary for a ctx of
+// store.WithPrimaryReads; otherwise on the read replica when one is configured, and on
+// the primary when not.
 func (s *Store) readQueries(ctx context.Context) *Queries {
 	if tx := txFrom(ctx); tx != nil {
 		return New(tx)
+	}
+	if store.PrimaryReads(ctx) {
+		return s.q
 	}
 	return s.readQ
 }

@@ -208,7 +208,7 @@ func TestEnforceTimeLimitsWarnsAndThenStopsOnce(t *testing.T) {
 	assert.Equal(t, store.SessionRuleKindTimeLimit, warn.Kind)
 	assert.Equal(t, store.SessionRuleStageWarn, warn.Stage)
 	assert.False(t, warn.DryRun)
-	assert.Equal(t, "warn:"+id+":live", warn.DedupeKey)
+	assert.Equal(t, "warn:"+testStation+":"+id+":live", warn.DedupeKey)
 	assert.Equal(t, testStation, warn.StationKey)
 	assert.Equal(t, ptr(1), warn.ConnectorId)
 	assert.Equal(t, &id, warn.TransactionId)
@@ -252,7 +252,7 @@ func TestEnforceTimeLimitsWarnsAndThenStopsOnce(t *testing.T) {
 	stops := withStage(f.ruleEvents(), store.SessionRuleStageStop)
 	require.Len(t, stops, 1)
 	stop := stops[0]
-	assert.Equal(t, "stop:"+id+":live", stop.DedupeKey)
+	assert.Equal(t, "stop:"+testStation+":"+id+":live", stop.DedupeKey)
 	assert.Equal(t, &cmd.Id, stop.CommandId, "the event records the command")
 	assert.Equal(t, map[string]any{"elapsed_s": 7230.0, "limit_s": 7200.0, "count_idle": true, "location_id": locationId},
 		details(t, stop))
@@ -332,9 +332,9 @@ func TestEnforceTimeLimitsInDryRun(t *testing.T) {
 	require.Len(t, warns, 1)
 	require.Len(t, stops, 1)
 	assert.True(t, warns[0].DryRun)
-	assert.Equal(t, "warn:"+id+":dry", warns[0].DedupeKey)
+	assert.Equal(t, "warn:"+testStation+":"+id+":dry", warns[0].DedupeKey)
 	assert.True(t, stops[0].DryRun)
-	assert.Equal(t, "stop:"+id+":dry", stops[0].DedupeKey)
+	assert.Equal(t, "stop:"+testStation+":"+id+":dry", stops[0].DedupeKey)
 	assert.Nil(t, stops[0].CommandId)
 	published := f.events.Take(t)
 	require.Len(t, published, 2)
@@ -353,7 +353,7 @@ func TestEnforceTimeLimitsInDryRun(t *testing.T) {
 	stops = withStage(f.ruleEvents(), store.SessionRuleStageStop)
 	require.Len(t, stops, 2)
 	live := stops[0]
-	assert.Equal(t, "stop:"+id+":live", live.DedupeKey, "the newest first")
+	assert.Equal(t, "stop:"+testStation+":"+id+":live", live.DedupeKey, "the newest first")
 	assert.False(t, live.DryRun)
 	assert.Equal(t, &found[0].Id, live.CommandId)
 	assert.Len(t, withStage(f.ruleEvents(), store.SessionRuleStageWarn), 2, "and its warning, which does not act")

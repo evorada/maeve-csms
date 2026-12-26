@@ -21,6 +21,10 @@ func (s *Store) GetOcpiTenantParty(context.Context, string) (*store.OcpiTenantPa
 	return nil, fmt.Errorf("GetOcpiTenantParty: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) LockOcpiTenantParty(context.Context, string) error {
+	return fmt.Errorf("LockOcpiTenantParty: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) LookupOcpiTenantParty(context.Context, string, string, string) (*store.OcpiTenantParty, error) {
 	return nil, fmt.Errorf("LookupOcpiTenantParty: %w", store.ErrNotImplemented)
 }
@@ -81,7 +85,7 @@ func (s *Store) EnqueueOcpiPush(context.Context, *store.OcpiPushItem) error {
 	return fmt.Errorf("EnqueueOcpiPush: %w", store.ErrNotImplemented)
 }
 
-func (s *Store) ClaimOcpiPushes(context.Context, time.Time, time.Duration, int, ...string) ([]*store.OcpiPushItem, error) {
+func (s *Store) ClaimOcpiPushes(context.Context, time.Time, time.Duration, int, int, ...string) ([]*store.OcpiPushItem, error) {
 	return nil, fmt.Errorf("ClaimOcpiPushes: %w", store.ErrNotImplemented)
 }
 

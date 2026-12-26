@@ -41,6 +41,8 @@ type Enqueuer struct {
 // Handle enqueues the pushes of the event of the org; it ignores the types it does not
 // handle. An error means the event should be handled again.
 func (e *Enqueuer) Handle(ctx context.Context, eventType, orgId string, payload json.RawMessage) error {
+	// the event can come before a read replica has what it tells about
+	ctx = store.WithPrimaryReads(ctx)
 	switch eventType {
 	case events.TypeLocationUpdated:
 		var d events.LocationUpdatedData

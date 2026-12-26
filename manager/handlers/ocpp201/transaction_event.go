@@ -547,8 +547,11 @@ func (t TransactionEventHandler) details(chargeStationId string, e *transactionE
 		startedAt := e.startedAt()
 		details.StartedAt = &startedAt
 		details.MeterStartWh = e.meterStartWh()
-	} else if stored.MeterStartWh == nil && e.begin != nil {
-		details.MeterStartWh = &e.begin.wh
+	} else if stored.MeterStartWh == nil && (e.begin != nil || !e.ends() || e.first != e.last) {
+		// a station may leave the reading out of the event that starts the transaction: the
+		// first one that comes is its meter start, as for its price. A single reading of the
+		// Ended event is its meter stop.
+		details.MeterStartWh = e.meterStartWh()
 	}
 
 	// the first token that the station gives for the transaction is its token

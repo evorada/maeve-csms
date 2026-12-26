@@ -106,6 +106,7 @@ func TestGetCredentials(t *testing.T) {
 func TestPostCredentials(t *testing.T) {
 	t.Run("token A registers and gets token C", func(t *testing.T) {
 		f := newFixture(t)
+		f.closeConnections(t)
 		emsp := withPeer(t, f)
 		mine := emsp.IssueTokenA()
 		rec := f.call(t, http.MethodPost, credentialsURL, tokenPending, jsonBody(t, emsp.Credentials(mine)))
@@ -186,8 +187,22 @@ type emspCredentialDto struct {
 	} `json:"roles"`
 }
 
+// closeConnections closes the registered connections of party-a, whose eMSP then comes back.
+func (f *fixture) closeConnections(t *testing.T) {
+	t.Helper()
+	party := "party-a"
+	conns, err := f.store.ListOcpiConnections(context.Background(), store.OcpiConnectionFilter{OrgId: testOrg, PartyRef: &party,
+		Statuses: []store.OcpiConnectionStatus{store.OcpiConnectionStatusConnected, store.OcpiConnectionStatusSuspended}})
+	require.NoError(t, err)
+	for _, conn := range conns {
+		conn.Status = store.OcpiConnectionStatusClosed
+		require.NoError(t, f.store.UpdateOcpiConnection(context.Background(), conn))
+	}
+}
+
 func TestCredentialsOfATypicalEMSP(t *testing.T) {
 	f := newFixture(t)
+	f.closeConnections(t)
 	emsp := withPeer(t, f)
 	post, err := os.ReadFile(filepath.Join("testdata", "emsp", "credentials_post.json"))
 	require.NoError(t, err)

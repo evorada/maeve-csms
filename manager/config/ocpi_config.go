@@ -39,7 +39,7 @@ const (
 
 // The defaults of [ocpi.push].
 const (
-	defaultOcpiPushWorkers               = 4
+	defaultOcpiPushWorkers               = 16
 	defaultOcpiPushBatchSize             = 50
 	defaultOcpiPushPerConnectionInFlight = 4
 	defaultOcpiPushPollInterval          = "1s"
@@ -292,6 +292,10 @@ func parseOcpiConfig(o *OcpiConfig, storageType string, vault *pki.VaultClient) 
 	}
 	if settings.push, err = parseOcpiPushConfig(&o.Push); err != nil {
 		return nil, err
+	}
+	if settings.push != nil && settings.push.worker.Lease <= settings.peer.Timeout {
+		return nil, fmt.Errorf("ocpi.push.lease (%s) must be longer than ocpi.peer.timeout (%s), else a peer can get a push twice",
+			o.Push.Lease, o.Peer.Timeout)
 	}
 	if settings.sessions, err = parseOcpiSessionsConfig(&o.Sessions); err != nil {
 		return nil, err
