@@ -2,7 +2,9 @@
 
 set -euo pipefail
 
-bearer_token=$(curl -s https://hubject.stoplight.io/api/v1/projects/cHJqOjk0NTg5/nodes/6bb8b3bc79c2e-authorization-token | jq -r .data | sed -n '/Bearer/s/^.*Bearer //p')
+# Without -b the certificates of generate-local-pki.sh are used. With -b, a token of the
+# test PKI of Hubject, the missing ones are requested there, as Plug and Charge needs.
+bearer_token=""
 cs_id=cs001
 store_pass=123456
 emaid="EMP77TWTW99999"
@@ -37,6 +39,11 @@ shift $((OPTIND -1))
 script_dir=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 cert_dir="${script_dir}"/../config/certificates
 everest_dir="${script_dir}"/../config/everest
+
+if [ -z "${bearer_token}" ] && [ ! -f "${cert_dir}/${cs_id}.pem" ]; then
+  echo "ERROR: no certificates: run generate-local-pki.sh first, or give a token of the Hubject test PKI with -b" >&2
+  exit 1
+fi
 
 if [ ! -f "${cert_dir}"/cpo_sub_ca1.pem ]; then
   echo "Retrieving CPO cert chain..."
