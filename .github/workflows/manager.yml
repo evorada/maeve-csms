@@ -2,7 +2,7 @@ name: Manager
 
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '**' ]
     paths:
       - "manager/**"
       - ".github/workflows/manager.yml"
