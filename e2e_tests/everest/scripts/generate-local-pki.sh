@@ -48,7 +48,9 @@ cp "${tmp}/sub1.crt" cpo_sub_ca1.pem
 cp "${tmp}/sub2.crt" cpo_sub_ca2.pem
 cat cpo_sub_ca1.pem cpo_sub_ca2.pem > trust.pem
 cp "${tmp}/cs.key" "${cs_id}.key"
-cat "${tmp}/cs.crt" cpo_sub_ca2.pem cpo_sub_ca1.pem > "${cs_id}.pem"
+# only the leaf: EVerest ignores a file with more than one certificate, and the gateway
+# trusts the sub CAs
+cp "${tmp}/cs.crt" "${cs_id}.pem"
 openssl pkcs12 -export -inkey "${tmp}/oem.key" -in "${tmp}/oem.crt" -certfile trust.pem \
   -name oem_prov_cert -out "${pcid}.p12" -password "pass:${store_pass}"
 openssl pkcs12 -export -inkey "${tmp}/contract.key" -in "${tmp}/contract.crt" -certfile trust.pem \
