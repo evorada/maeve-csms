@@ -90,6 +90,7 @@ func convertOcpp201ToStoreProfile(chargeStationId string, req *types.SetCharging
 		StackLevel:             cp.StackLevel,
 		ChargingProfilePurpose: purpose,
 		ChargingProfileKind:    store.ChargingProfileKind(cp.ChargingProfileKind),
+		Ocpp201TransactionId:   cp.TransactionId,
 	}
 
 	if cp.RecurrencyKind != nil {

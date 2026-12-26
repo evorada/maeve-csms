@@ -79,6 +79,20 @@ func (l *statusList) ListConnectorStatuses(_ context.Context, chargeStationId st
 	return statuses, nil
 }
 
+// evseStatusList has the connectors of EVSEs (EVSE id, connector id) of a 2.0.1 station
+// that reported a status.
+type evseStatusList struct {
+	connectors [][2]int
+}
+
+func (l *evseStatusList) ListConnectorStatuses(_ context.Context, chargeStationId string) ([]*store.ConnectorStatus, error) {
+	statuses := make([]*store.ConnectorStatus, 0, len(l.connectors))
+	for _, c := range l.connectors {
+		statuses = append(statuses, &store.ConnectorStatus{ChargeStationId: chargeStationId, EvseId: c[0], ConnectorId: c[1]})
+	}
+	return statuses, nil
+}
+
 // evse is an EVSE of the station of the tests with the connectors.
 func evse(ocppEvseId int, status store.AssetEvseStatus, connectorIds ...int) *store.AssetEvse {
 	e := &store.AssetEvse{OrgId: orgA, StationKey: resolvedStation, OcppEvseId: ocppEvseId, Status: status, Connectors: []*store.AssetConnector{}}
@@ -185,6 +199,22 @@ func TestAssetResolverFallsBackToTheConnectorsThatReportedAStatus(t *testing.T) 
 		modelled := evse(c.EvseId, store.AssetEvseStatusActive, 1)
 		assert.Equal(t, assets.ConnectorSubjectKey(modelled, modelled.Connectors[0]), c.SubjectKey)
 	}
+
+	t.Run("the connectors of a 2.0.1 station keep their EVSE", func(t *testing.T) {
+		// EVSE 1 with connectors 1 and 2, EVSE 2 with connector 1, and EVSE 2 as a whole
+		statuses := &evseStatusList{connectors: [][2]int{{2, 1}, {1, 2}, {2, 0}, {1, 1}}}
+		resolver := &presence.AssetResolver{Registry: activeStation(), Assets: &evseList{}, Status: statuses}
+
+		_, connectors, ok, err := resolver.Resolve(context.Background(), resolvedStation)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, []store.ConnectorRef{ref(1, 1, "k.CS#1.1"), ref(1, 2, "k.CS#1.2"), ref(2, 1, "k.CS#2")}, connectors)
+		// as the asset model would have them
+		modelled := []*store.AssetEvse{evse(1, store.AssetEvseStatusActive, 1, 2), evse(2, store.AssetEvseStatusActive, 1)}
+		assert.Equal(t, assets.ConnectorSubjectKey(modelled[0], modelled[0].Connectors[0]), connectors[0].SubjectKey)
+		assert.Equal(t, assets.ConnectorSubjectKey(modelled[0], modelled[0].Connectors[1]), connectors[1].SubjectKey)
+		assert.Equal(t, assets.ConnectorSubjectKey(modelled[1], modelled[1].Connectors[0]), connectors[2].SubjectKey)
+	})
 
 	t.Run("no connector reported a status", func(t *testing.T) {
 		resolver := &presence.AssetResolver{Registry: activeStation(), Assets: &evseList{}, Status: &statusList{connectorIds: []int{0}}}

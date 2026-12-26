@@ -734,6 +734,20 @@ func (q *Queries) RemoveStationEvses(ctx context.Context, stationKey string) err
 	return err
 }
 
+const TransferChargeStationEvents = `-- name: TransferChargeStationEvents :exec
+UPDATE charge_station_event SET org_id = $1 WHERE charge_station_id = $2
+`
+
+type TransferChargeStationEventsParams struct {
+	ToOrgID         pgtype.UUID `db:"to_org_id" json:"to_org_id"`
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+}
+
+func (q *Queries) TransferChargeStationEvents(ctx context.Context, arg TransferChargeStationEventsParams) error {
+	_, err := q.db.Exec(ctx, TransferChargeStationEvents, arg.ToOrgID, arg.ChargeStationID)
+	return err
+}
+
 const TransferChargingProfiles = `-- name: TransferChargingProfiles :exec
 UPDATE charging_profiles SET org_id = $1 WHERE charge_station_id = $2
 `
@@ -745,6 +759,20 @@ type TransferChargingProfilesParams struct {
 
 func (q *Queries) TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error {
 	_, err := q.db.Exec(ctx, TransferChargingProfiles, arg.ToOrgID, arg.ChargeStationID)
+	return err
+}
+
+const TransferDisplayMessages = `-- name: TransferDisplayMessages :exec
+UPDATE display_messages SET org_id = $1 WHERE charge_station_id = $2
+`
+
+type TransferDisplayMessagesParams struct {
+	ToOrgID         pgtype.UUID `db:"to_org_id" json:"to_org_id"`
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+}
+
+func (q *Queries) TransferDisplayMessages(ctx context.Context, arg TransferDisplayMessagesParams) error {
+	_, err := q.db.Exec(ctx, TransferDisplayMessages, arg.ToOrgID, arg.ChargeStationID)
 	return err
 }
 
@@ -851,6 +879,21 @@ type TransferStationRowParams struct {
 
 func (q *Queries) TransferStationRow(ctx context.Context, arg TransferStationRowParams) error {
 	_, err := q.db.Exec(ctx, TransferStationRow, arg.ToOrgID, arg.LocationID, arg.ChargeStationID)
+	return err
+}
+
+const TransferVariableMonitoring = `-- name: TransferVariableMonitoring :exec
+UPDATE variable_monitoring SET org_id = $1 WHERE charge_station_id = $2
+`
+
+type TransferVariableMonitoringParams struct {
+	ToOrgID         pgtype.UUID `db:"to_org_id" json:"to_org_id"`
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+}
+
+// The monitors, the events and the display messages of a charge station go with it to its new org.
+func (q *Queries) TransferVariableMonitoring(ctx context.Context, arg TransferVariableMonitoringParams) error {
+	_, err := q.db.Exec(ctx, TransferVariableMonitoring, arg.ToOrgID, arg.ChargeStationID)
 	return err
 }
 

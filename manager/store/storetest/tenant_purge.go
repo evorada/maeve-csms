@@ -310,7 +310,8 @@ func TestTenantPurgeStore(t *testing.T, newStore func(t *testing.T) store.Engine
 		countsA := countTenantRows(t, s, orgA)
 		for _, table := range []string{"cdrs", "tokens", "token_groups", "tariffs", "tariff_versions", "transactions", "charge_stations",
 			"charge_station_settings", "asset_locations", "asset_evses", "asset_connectors", "files", "file_credentials",
-			"tenant_trust_anchors", "commands", "session_rules", "reservations", "charging_profiles"} {
+			"tenant_trust_anchors", "commands", "session_rules", "reservations", "charging_profiles",
+			"device_model_variables", "device_model_report_requests"} {
 			assert.Positive(t, countsA[table], table)
 		}
 		assert.Equal(t, int64(3), countsA["tokens"])

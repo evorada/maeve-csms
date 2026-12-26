@@ -49,8 +49,28 @@ func TestTransactionEnergyRegister(t *testing.T) {
 	})
 }
 
+// A manager that starts again with the in-memory store starts without its data: the
+// store itself is what stays.
+func TestTransactionSeqNo(t *testing.T) {
+	storetest.TestTransactionSeqNo(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	}, func(t *testing.T, s store.Engine) store.Engine { return s })
+}
+
+func TestTransactionOcpp201Details(t *testing.T) {
+	storetest.TestTransactionOcpp201Details(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestListOpenTransactions(t *testing.T) {
 	storetest.TestListOpenTransactions(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
+func TestFindActiveTransactionForEvse(t *testing.T) {
+	storetest.TestFindActiveTransactionForEvse(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})
 	})
 }

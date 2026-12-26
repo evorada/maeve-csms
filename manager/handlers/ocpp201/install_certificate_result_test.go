@@ -144,6 +144,17 @@ func TestInstallCertificateResultHandler(t *testing.T) {
 
 			ctx := context.Background()
 
+			// the certificate sync put the certificate in the record before it sent it
+			err := engine.UpdateChargeStationInstallCertificates(ctx, "test", &store.ChargeStationInstallCertificates{
+				Certificates: []*store.ChargeStationInstallCertificate{{
+					CertificateType:               tc.storeType,
+					CertificateId:                 id,
+					CertificateData:               string(pemBytes),
+					CertificateInstallationStatus: store.CertificateInstallationPending,
+				}},
+			})
+			require.NoError(t, err)
+
 			func() {
 				ctx, span := tracer.Start(ctx, tc.name)
 				defer span.End()
@@ -164,4 +175,48 @@ func TestInstallCertificateResultHandler(t *testing.T) {
 			assert.Equal(t, tc.storeStatus, certs.Certificates[0].CertificateInstallationStatus)
 		})
 	}
+}
+
+func TestInstallCertificateResultHandlerLeavesACertificateTheRecordDoesNotHold(t *testing.T) {
+	engine := inmemory.NewStore(clock.RealClock{})
+	handler := handlers201.InstallCertificateResultHandler{Store: engine}
+	ctx := context.Background()
+
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("queued")})
+	otherBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("other")})
+	otherId, err := handlers201.GetCertificateId(string(otherBytes))
+	require.NoError(t, err)
+	other := &store.ChargeStationInstallCertificate{
+		CertificateType:               store.CertificateTypeV2G,
+		CertificateId:                 otherId,
+		CertificateData:               string(otherBytes),
+		CertificateInstallationStatus: store.CertificateInstallationAccepted,
+	}
+
+	// a station with no record, and one whose record holds another certificate
+	err = engine.UpdateChargeStationInstallCertificates(ctx, "held", &store.ChargeStationInstallCertificates{
+		Certificates: []*store.ChargeStationInstallCertificate{other},
+	})
+	require.NoError(t, err)
+
+	for _, station := range []string{"none", "held"} {
+		err = handler.HandleCallResult(ctx, station,
+			&ocpp201.InstallCertificateRequestJson{
+				Certificate:     string(pemBytes),
+				CertificateType: ocpp201.InstallCertificateUseEnumTypeCSMSRootCertificate,
+			},
+			&ocpp201.InstallCertificateResponseJson{Status: ocpp201.InstallCertificateStatusEnumTypeRejected},
+			nil)
+		require.NoError(t, err)
+	}
+
+	none, err := engine.LookupChargeStationInstallCertificates(ctx, "none")
+	require.NoError(t, err)
+	assert.Nil(t, none)
+
+	held, err := engine.LookupChargeStationInstallCertificates(ctx, "held")
+	require.NoError(t, err)
+	require.Len(t, held.Certificates, 1)
+	assert.Equal(t, otherId, held.Certificates[0].CertificateId)
+	assert.Equal(t, store.CertificateInstallationAccepted, held.Certificates[0].CertificateInstallationStatus)
 }

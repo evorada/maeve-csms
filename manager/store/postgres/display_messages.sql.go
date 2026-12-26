@@ -12,12 +12,22 @@ import (
 )
 
 const CreateOrUpdateDisplayMessage = `-- name: CreateOrUpdateDisplayMessage :exec
+
 INSERT INTO display_messages (
-    charge_station_id, message_id, priority, state, start_date_time, end_date_time,
-    transaction_id, content, language, format, created_at, updated_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    org_id, charge_station_id, message_id, priority, state, start_date_time, end_date_time,
+    transaction_id, content, language, format, display, sync_status, sync_error, command_id, source,
+    missing_on_station, reported_request_id, created_at, updated_at
+) VALUES (
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::text),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    $1::text, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    $11, $12, $13, $14, $15,
+    $16, $17, NOW(), NOW()
+)
 ON CONFLICT (charge_station_id, message_id)
 DO UPDATE SET
+    org_id = EXCLUDED.org_id,
     priority = EXCLUDED.priority,
     state = EXCLUDED.state,
     start_date_time = EXCLUDED.start_date_time,
@@ -26,24 +36,38 @@ DO UPDATE SET
     content = EXCLUDED.content,
     language = EXCLUDED.language,
     format = EXCLUDED.format,
+    display = EXCLUDED.display,
+    sync_status = EXCLUDED.sync_status,
+    sync_error = EXCLUDED.sync_error,
+    command_id = EXCLUDED.command_id,
+    source = EXCLUDED.source,
+    missing_on_station = EXCLUDED.missing_on_station,
+    reported_request_id = EXCLUDED.reported_request_id,
     updated_at = EXCLUDED.updated_at
 `
 
 type CreateOrUpdateDisplayMessageParams struct {
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	MessageID       int32              `db:"message_id" json:"message_id"`
-	Priority        string             `db:"priority" json:"priority"`
-	State           pgtype.Text        `db:"state" json:"state"`
-	StartDateTime   pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
-	EndDateTime     pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
-	TransactionID   pgtype.Text        `db:"transaction_id" json:"transaction_id"`
-	Content         string             `db:"content" json:"content"`
-	Language        pgtype.Text        `db:"language" json:"language"`
-	Format          string             `db:"format" json:"format"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	ChargeStationID   string             `db:"charge_station_id" json:"charge_station_id"`
+	MessageID         int32              `db:"message_id" json:"message_id"`
+	Priority          string             `db:"priority" json:"priority"`
+	State             pgtype.Text        `db:"state" json:"state"`
+	StartDateTime     pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime       pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	TransactionID     pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	Content           string             `db:"content" json:"content"`
+	Language          pgtype.Text        `db:"language" json:"language"`
+	Format            string             `db:"format" json:"format"`
+	Display           []byte             `db:"display" json:"display"`
+	SyncStatus        string             `db:"sync_status" json:"sync_status"`
+	SyncError         pgtype.Text        `db:"sync_error" json:"sync_error"`
+	CommandID         pgtype.UUID        `db:"command_id" json:"command_id"`
+	Source            string             `db:"source" json:"source"`
+	MissingOnStation  bool               `db:"missing_on_station" json:"missing_on_station"`
+	ReportedRequestID pgtype.Int4        `db:"reported_request_id" json:"reported_request_id"`
 }
 
+// The org of a row is the org of its charge station when the row is written, or the
+// legacy org when the charge station is not registered.
 func (q *Queries) CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOrUpdateDisplayMessageParams) error {
 	_, err := q.db.Exec(ctx, CreateOrUpdateDisplayMessage,
 		arg.ChargeStationID,
@@ -56,8 +80,13 @@ func (q *Queries) CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOr
 		arg.Content,
 		arg.Language,
 		arg.Format,
-		arg.CreatedAt,
-		arg.UpdatedAt,
+		arg.Display,
+		arg.SyncStatus,
+		arg.SyncError,
+		arg.CommandID,
+		arg.Source,
+		arg.MissingOnStation,
+		arg.ReportedRequestID,
 	)
 	return err
 }
@@ -87,8 +116,24 @@ func (q *Queries) DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMes
 	return err
 }
 
+const DeleteUnreportedStationDisplayMessages = `-- name: DeleteUnreportedStationDisplayMessages :exec
+DELETE FROM display_messages
+WHERE charge_station_id = $1 AND source = 'station'
+  AND reported_request_id IS DISTINCT FROM $2::int
+`
+
+type DeleteUnreportedStationDisplayMessagesParams struct {
+	ChargeStationID   string `db:"charge_station_id" json:"charge_station_id"`
+	ReportedRequestID int32  `db:"reported_request_id" json:"reported_request_id"`
+}
+
+func (q *Queries) DeleteUnreportedStationDisplayMessages(ctx context.Context, arg DeleteUnreportedStationDisplayMessagesParams) error {
+	_, err := q.db.Exec(ctx, DeleteUnreportedStationDisplayMessages, arg.ChargeStationID, arg.ReportedRequestID)
+	return err
+}
+
 const GetDisplayMessage = `-- name: GetDisplayMessage :one
-SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at FROM display_messages
+SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at, org_id, sync_status, sync_error, command_id, display, source, missing_on_station, reported_request_id FROM display_messages
 WHERE charge_station_id = $1 AND message_id = $2
 `
 
@@ -113,12 +158,20 @@ func (q *Queries) GetDisplayMessage(ctx context.Context, arg GetDisplayMessagePa
 		&i.Format,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrgID,
+		&i.SyncStatus,
+		&i.SyncError,
+		&i.CommandID,
+		&i.Display,
+		&i.Source,
+		&i.MissingOnStation,
+		&i.ReportedRequestID,
 	)
 	return i, err
 }
 
 const ListDisplayMessages = `-- name: ListDisplayMessages :many
-SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at FROM display_messages
+SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at, org_id, sync_status, sync_error, command_id, display, source, missing_on_station, reported_request_id FROM display_messages
 WHERE charge_station_id = $1
 ORDER BY message_id ASC
 `
@@ -145,6 +198,14 @@ func (q *Queries) ListDisplayMessages(ctx context.Context, chargeStationID strin
 			&i.Format,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrgID,
+			&i.SyncStatus,
+			&i.SyncError,
+			&i.CommandID,
+			&i.Display,
+			&i.Source,
+			&i.MissingOnStation,
+			&i.ReportedRequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -157,7 +218,7 @@ func (q *Queries) ListDisplayMessages(ctx context.Context, chargeStationID strin
 }
 
 const ListDisplayMessagesByPriority = `-- name: ListDisplayMessagesByPriority :many
-SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at FROM display_messages
+SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at, org_id, sync_status, sync_error, command_id, display, source, missing_on_station, reported_request_id FROM display_messages
 WHERE charge_station_id = $1 AND priority = $2
 ORDER BY message_id ASC
 `
@@ -189,6 +250,14 @@ func (q *Queries) ListDisplayMessagesByPriority(ctx context.Context, arg ListDis
 			&i.Format,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrgID,
+			&i.SyncStatus,
+			&i.SyncError,
+			&i.CommandID,
+			&i.Display,
+			&i.Source,
+			&i.MissingOnStation,
+			&i.ReportedRequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -201,7 +270,7 @@ func (q *Queries) ListDisplayMessagesByPriority(ctx context.Context, arg ListDis
 }
 
 const ListDisplayMessagesByState = `-- name: ListDisplayMessagesByState :many
-SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at FROM display_messages
+SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at, org_id, sync_status, sync_error, command_id, display, source, missing_on_station, reported_request_id FROM display_messages
 WHERE charge_station_id = $1 AND state = $2
 ORDER BY message_id ASC
 `
@@ -233,6 +302,14 @@ func (q *Queries) ListDisplayMessagesByState(ctx context.Context, arg ListDispla
 			&i.Format,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrgID,
+			&i.SyncStatus,
+			&i.SyncError,
+			&i.CommandID,
+			&i.Display,
+			&i.Source,
+			&i.MissingOnStation,
+			&i.ReportedRequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -245,7 +322,7 @@ func (q *Queries) ListDisplayMessagesByState(ctx context.Context, arg ListDispla
 }
 
 const ListDisplayMessagesByStateAndPriority = `-- name: ListDisplayMessagesByStateAndPriority :many
-SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at FROM display_messages
+SELECT charge_station_id, message_id, priority, state, start_date_time, end_date_time, transaction_id, content, language, format, created_at, updated_at, org_id, sync_status, sync_error, command_id, display, source, missing_on_station, reported_request_id FROM display_messages
 WHERE charge_station_id = $1 AND state = $2 AND priority = $3
 ORDER BY message_id ASC
 `
@@ -278,6 +355,14 @@ func (q *Queries) ListDisplayMessagesByStateAndPriority(ctx context.Context, arg
 			&i.Format,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrgID,
+			&i.SyncStatus,
+			&i.SyncError,
+			&i.CommandID,
+			&i.Display,
+			&i.Source,
+			&i.MissingOnStation,
+			&i.ReportedRequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -287,4 +372,113 @@ func (q *Queries) ListDisplayMessagesByStateAndPriority(ctx context.Context, arg
 		return nil, err
 	}
 	return items, nil
+}
+
+const MarkCsmsDisplayMessageReported = `-- name: MarkCsmsDisplayMessageReported :exec
+UPDATE display_messages SET missing_on_station = FALSE, reported_request_id = $1
+WHERE charge_station_id = $2 AND message_id = $3 AND source = 'csms'
+`
+
+type MarkCsmsDisplayMessageReportedParams struct {
+	ReportedRequestID pgtype.Int4 `db:"reported_request_id" json:"reported_request_id"`
+	ChargeStationID   string      `db:"charge_station_id" json:"charge_station_id"`
+	MessageID         int32       `db:"message_id" json:"message_id"`
+}
+
+// A message of the CSMS that a report of the charge station names keeps what the CSMS set.
+func (q *Queries) MarkCsmsDisplayMessageReported(ctx context.Context, arg MarkCsmsDisplayMessageReportedParams) error {
+	_, err := q.db.Exec(ctx, MarkCsmsDisplayMessageReported, arg.ReportedRequestID, arg.ChargeStationID, arg.MessageID)
+	return err
+}
+
+const MarkUnreportedCsmsDisplayMessagesMissing = `-- name: MarkUnreportedCsmsDisplayMessagesMissing :exec
+UPDATE display_messages SET missing_on_station = TRUE
+WHERE charge_station_id = $1 AND source = 'csms'
+  AND reported_request_id IS DISTINCT FROM $2::int
+`
+
+type MarkUnreportedCsmsDisplayMessagesMissingParams struct {
+	ChargeStationID   string `db:"charge_station_id" json:"charge_station_id"`
+	ReportedRequestID int32  `db:"reported_request_id" json:"reported_request_id"`
+}
+
+func (q *Queries) MarkUnreportedCsmsDisplayMessagesMissing(ctx context.Context, arg MarkUnreportedCsmsDisplayMessagesMissingParams) error {
+	_, err := q.db.Exec(ctx, MarkUnreportedCsmsDisplayMessagesMissing, arg.ChargeStationID, arg.ReportedRequestID)
+	return err
+}
+
+const NextDisplayMessageId = `-- name: NextDisplayMessageId :one
+SELECT (COALESCE(MAX(message_id), 0) + 1)::int AS next_id FROM display_messages
+WHERE charge_station_id = $1
+`
+
+func (q *Queries) NextDisplayMessageId(ctx context.Context, chargeStationID string) (int32, error) {
+	row := q.db.QueryRow(ctx, NextDisplayMessageId, chargeStationID)
+	var next_id int32
+	err := row.Scan(&next_id)
+	return next_id, err
+}
+
+const UpsertStationDisplayMessage = `-- name: UpsertStationDisplayMessage :exec
+INSERT INTO display_messages (
+    org_id, charge_station_id, message_id, priority, state, start_date_time, end_date_time,
+    transaction_id, content, language, format, display, sync_status, source, reported_request_id,
+    created_at, updated_at
+) VALUES (
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::text),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    $1::text, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    $11, 'reported', 'station', $12, NOW(), NOW()
+)
+ON CONFLICT (charge_station_id, message_id)
+DO UPDATE SET
+    org_id = EXCLUDED.org_id,
+    priority = EXCLUDED.priority,
+    state = EXCLUDED.state,
+    start_date_time = EXCLUDED.start_date_time,
+    end_date_time = EXCLUDED.end_date_time,
+    transaction_id = EXCLUDED.transaction_id,
+    content = EXCLUDED.content,
+    language = EXCLUDED.language,
+    format = EXCLUDED.format,
+    display = EXCLUDED.display,
+    reported_request_id = EXCLUDED.reported_request_id,
+    updated_at = EXCLUDED.updated_at
+WHERE display_messages.source = 'station'
+`
+
+type UpsertStationDisplayMessageParams struct {
+	ChargeStationID   string             `db:"charge_station_id" json:"charge_station_id"`
+	MessageID         int32              `db:"message_id" json:"message_id"`
+	Priority          string             `db:"priority" json:"priority"`
+	State             pgtype.Text        `db:"state" json:"state"`
+	StartDateTime     pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime       pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	TransactionID     pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	Content           string             `db:"content" json:"content"`
+	Language          pgtype.Text        `db:"language" json:"language"`
+	Format            string             `db:"format" json:"format"`
+	Display           []byte             `db:"display" json:"display"`
+	ReportedRequestID pgtype.Int4        `db:"reported_request_id" json:"reported_request_id"`
+}
+
+// Any other message that a report names is stored as the charge station has it; a
+// message of the CSMS is left alone.
+func (q *Queries) UpsertStationDisplayMessage(ctx context.Context, arg UpsertStationDisplayMessageParams) error {
+	_, err := q.db.Exec(ctx, UpsertStationDisplayMessage,
+		arg.ChargeStationID,
+		arg.MessageID,
+		arg.Priority,
+		arg.State,
+		arg.StartDateTime,
+		arg.EndDateTime,
+		arg.TransactionID,
+		arg.Content,
+		arg.Language,
+		arg.Format,
+		arg.Display,
+		arg.ReportedRequestID,
+	)
+	return err
 }

@@ -391,7 +391,7 @@ func MaskRow(spec *store.TenantDatasetSpec, row json.RawMessage) (json.RawMessag
 		case store.TenantDataMaskCdrToken:
 			value, err = maskCdrToken(value)
 		case store.TenantDataMaskOcpp:
-			value = privacy.MaskTokenFields(value)
+			value = privacy.MaskReportedCustomerInformation(privacy.MaskTokenFields(value))
 		default:
 			err = fmt.Errorf("unknown mask %q", c.Mask)
 		}

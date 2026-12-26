@@ -12,13 +12,15 @@ import (
 	"golang.org/x/exp/slog"
 )
 
-// The OCPP 1.6 actions that move a file, whose transfers the Tracker follows through the
-// status notifications of the stations.
+// The actions that move a file, whose transfers the Tracker follows through the status
+// notifications of the stations: those of OCPP 1.6, and UpdateFirmware, GetLog and
+// PublishFirmware of OCPP 2.0.1.
 const (
 	actionUpdateFirmware       = "UpdateFirmware"
 	actionSignedUpdateFirmware = "SignedUpdateFirmware"
 	actionGetDiagnostics       = "GetDiagnostics"
 	actionGetLog               = "GetLog"
+	actionPublishFirmware      = "PublishFirmware"
 )
 
 const (
@@ -40,6 +42,16 @@ var transferEnds = map[string][]string{
 	actionSignedUpdateFirmware: firmwareEnds,
 	actionGetDiagnostics:       {transferUploaded, "UploadFailed"},
 	actionGetLog:               {transferUploaded, "UploadFailure", "BadMessage", "NotSupportedOperation", "PermissionDenied"},
+	actionPublishFirmware:      {"Published", "PublishFailed", "DownloadFailed", "InvalidChecksum"},
+}
+
+// transferNotifications are the OCPP 2.0.1 notifications on a transfer, with the action
+// of the command that each is for: the request id of the notification is the one of the
+// command.
+var transferNotifications = map[string]string{
+	"FirmwareStatusNotification":        actionUpdateFirmware,
+	"PublishFirmwareStatusNotification": actionPublishFirmware,
+	"LogStatusNotification":             actionGetLog,
 }
 
 // FileStatusSink sets the status of the stored file into which a station uploads, as the
@@ -80,6 +92,35 @@ func (t *Tracker) OnLogStatus(ctx context.Context, stationKey, status string, re
 	t.onTransferStatus(ctx, stationKey, actionGetLog, status, requestId)
 }
 
+// OnTransferNotification records an OCPP 2.0.1 notification of a station on a transfer
+// (FirmwareStatusNotification, PublishFirmwareStatusNotification, LogStatusNotification,
+// as payload) on the command that asked for the transfer: the UpdateFirmware,
+// PublishFirmware or GetLog of the station with the requestId of the notification
+// (FindCommandByRequestId), when the station accepted it. The status becomes the state of
+// the progress of the command and the notification is appended to its notifications, as
+// for an OCPP 1.6 transfer. A notification without a requestId, or with one that no
+// accepted command has, changes no command.
+func (t *Tracker) OnTransferNotification(ctx context.Context, stationKey, notification string, payload json.RawMessage) {
+	action, ok := transferNotifications[notification]
+	var report struct {
+		Status    string `json:"status"`
+		RequestId *int   `json:"requestId"`
+	}
+	if !ok || json.Unmarshal(payload, &report) != nil || report.RequestId == nil || report.Status == "" || report.Status == transferIdle {
+		return
+	}
+	log := slog.With("stationKey", stationKey, "action", action, "status", report.Status, "requestId", *report.RequestId)
+	cmd, err := t.Store.FindCommandByRequestId(ctx, stationKey, action, *report.RequestId)
+	if err != nil {
+		log.Error("finding the command of a transfer status", "err", err)
+		return
+	}
+	if cmd == nil || cmd.Status != store.CommandStatusAccepted {
+		return
+	}
+	t.advanceTransfer(ctx, log, cmd, report.Status, &Notification{Action: notification, Payload: payload})
+}
+
 // onTransferStatus records a status of a transfer on the newest accepted command of the
 // action of the station (with the requestId, when there is one). Idle, a status that the
 // command has already and any status after the end of the transfer change nothing. The
@@ -107,7 +148,16 @@ func (t *Tracker) onTransferStatus(ctx context.Context, stationKey, action, stat
 	if len(found) == 0 {
 		return
 	}
-	cmd := found[0]
+	t.advanceTransfer(ctx, log, found[0], status, nil)
+}
+
+// advanceTransfer moves the transfer of a command on to the status that its station
+// reported, with the notification that reported it (nil for OCPP 1.6). Idle, a status
+// that the command has already and any status after the end of the transfer change
+// nothing. The stored file of an upload follows the report: an upload that the station
+// reports done but that did not arrive, and an upload that failed, fail the file.
+func (t *Tracker) advanceTransfer(ctx context.Context, log *slog.Logger, cmd *store.Command, status string, note *Notification) {
+	action := cmd.Action
 	current := progressOf(cmd)
 	if !transferAdvances(action, current, status) {
 		return
@@ -121,10 +171,19 @@ func (t *Tracker) onTransferStatus(ctx context.Context, stationKey, action, stat
 		}
 	}
 	now := t.Clock.Now()
-	err = t.Tx.RunInTx(ctx, func(ctx context.Context) error {
+	err := t.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		latest, err := t.Store.GetCommand(ctx, cmd.Id)
-		if err != nil || latest == nil || !transferAdvances(action, progressOf(latest), status) {
+		if err != nil || latest == nil {
 			return err
+		}
+		progress := progressOf(latest)
+		if !transferAdvances(action, progress, status) {
+			return nil
+		}
+		next.Notifications = progress.Notifications
+		if note != nil {
+			note.At = now
+			next.Notifications = append(slices.Clip(next.Notifications), *note)
 		}
 		return t.setProgress(ctx, cmd.Id, next, now)
 	})
@@ -166,6 +225,7 @@ func (t *Tracker) OnStationUpload(ctx context.Context, commandId, fileId string)
 		}
 		return t.setProgress(ctx, cmd.Id, Progress{
 			State: transferUploaded, FileId: fileId, Protocol: current.Protocol, Source: sourceUpload,
+			Notifications: current.Notifications,
 		}, now)
 	})
 	if err != nil {

@@ -242,7 +242,8 @@ const (
 	// TenantDataMaskToken is a column whose value is the identifier of a token.
 	TenantDataMaskToken TenantDataMask = "token"
 	// TenantDataMaskOcpp is a column with an OCPP payload, which can name tokens in the
-	// members that OCPP has for them.
+	// members that OCPP has for them, or with the progress of a command, which can also
+	// hold the reports of a station on a customer (their data is masked whole).
 	TenantDataMaskOcpp TenantDataMask = "ocpp"
 	// TenantDataMaskCdrToken is a column with the token of a CDR as a JSON object, whose
 	// members uid and contract_id identify the token.
@@ -658,7 +659,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 
 	commands := masked(plain("id", "org_id", "station_key", "ocpp_version", "action", "payload", "status", "result",
 		"error_code", "error_description", "progress", "progress_at", "actor", "created_at", "sent_at",
-		"completed_at", "expires_at", "redact_paths"), TenantDataMaskOcpp, "payload", "result", "progress")
+		"completed_at", "expires_at", "redact_paths", "request_id"), TenantDataMaskOcpp, "payload", "result", "progress")
 	payload := column(commands, "payload")
 	payload.Filter = TenantDataFilterRedact
 	payload.PathsFrom = "redact_paths"
@@ -704,19 +705,23 @@ func buildTenantDatasets() []TenantDatasetSpec {
 				"serial_number", "last_connected_at", "last_disconnected_at", "last_seen_at", "connection_id", "updated_at"),
 			OrderBy: []string{"charge_station_id"}},
 		{Name: "connector_status", Table: "connector_status", Owner: TenantDataOwnerStation,
-			Columns: plain("charge_station_id", "connector_id", "status", "error_code", "info", "timestamp", "vendor_error_code",
-				"vendor_id", "current_transaction_id", "updated_at"),
-			OrderBy: []string{"charge_station_id", "connector_id"}},
-		{Name: "station_events", Table: "charge_station_event", Owner: TenantDataOwnerStation,
-			Columns: plain("id", "charge_station_id", "timestamp", "event_type", "category", "tech_code", "tech_info",
-				"event_data", "component_id", "variable_id", "cleared", "created_at"),
+			Columns: plain("charge_station_id", "evse_id", "connector_id", "status", "error_code", "info", "timestamp",
+				"vendor_error_code", "vendor_id", "current_transaction_id", "updated_at"),
+			OrderBy: []string{"charge_station_id", "evse_id", "connector_id"}},
+		// the events and the monitors belong to the org of their charge station: a transfer
+		// of the charge station moves them
+		{Name: "station_events", Table: "charge_station_event", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "charge_station_id", "timestamp", "event_type", "category", "tech_code", "tech_info",
+				"event_data", "component_id", "variable_id", "cleared", "event_id", "trigger", "notification_type",
+				"actual_value", "severity", "evse_id", "connector_id", "transaction_id", "variable_monitoring_id", "created_at"),
 			OrderBy: []string{"id"}},
 		{Name: "device_reports", Table: "device_report", Owner: TenantDataOwnerStation,
 			Columns: plain("id", "charge_station_id", "request_id", "generated_at", "report_type", "report_data", "created_at"),
 			OrderBy: []string{"id"}},
-		{Name: "variable_monitoring", Table: "variable_monitoring", Owner: TenantDataOwnerStation,
-			Columns: plain("id", "charge_station_id", "component_name", "component_instance", "variable_name",
-				"variable_instance", "monitor_type", "value", "severity", "transaction", "created_at"),
+		{Name: "variable_monitoring", Table: "variable_monitoring", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "charge_station_id", "monitor_id", "component_name", "component_instance",
+				"evse_id", "connector_id", "variable_name", "variable_instance", "monitor_type", "value", "severity",
+				"transaction", "status", "source", "command_id", "created_at", "updated_at"),
 			OrderBy: []string{"id"}},
 		{Name: "token_groups", Table: "token_groups", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "name", "prefix_match", "override_tariff_ref", "version", "created_at", "updated_at"),
@@ -740,7 +745,8 @@ func buildTenantDatasets() []TenantDatasetSpec {
 				"updated_seq_no", "offline", "last_cost", "evse_id", "connector_id", "energy_wh", "reservation_id",
 				"tariff_id", "tariff_version", "tariff_source", "idle_started_at", "idle_s", "charging_s", "average_power_w",
 				"analysed_at", "cost_currency", "cost_excl_vat", "cost_incl_vat", "cost_final", "cost_rated_at", "no_cdr",
-				"created_at", "updated_at"), TenantDataMaskToken, "token_uid", "id_token_group"),
+				"remote_start_id", "charging_state", "last_seq_no", "created_at", "updated_at"),
+				TenantDataMaskToken, "token_uid", "id_token_group"),
 			OrderBy: []string{"charge_station_id", "id"}},
 		{Name: "transaction_meter_values", Table: "transaction_meter_values", Owner: TenantDataOwnerTransaction,
 			Columns: plain("id", "charge_station_id", "transaction_id", "timestamp", "sampled_values", "created_at"),
@@ -769,7 +775,7 @@ func buildTenantDatasets() []TenantDatasetSpec {
 			Columns: plain("id", "org_id", "charge_station_id", "connector_id", "charging_profile_id", "transaction_id",
 				"stack_level", "charging_profile_purpose", "charging_profile_kind", "recurrency_kind", "valid_from",
 				"valid_to", "charging_rate_unit", "duration", "start_schedule", "min_charging_rate",
-				"charging_schedule_periods", "created_at", "updated_at"),
+				"charging_schedule_periods", "created_at", "updated_at", "ocpp201_transaction_id"),
 			OrderBy: []string{"id"}},
 		{Name: "local_auth_list", Table: "local_auth_list_entries", Owner: TenantDataOwnerStation,
 			Columns: masked(plain("charge_station_id", "id_tag", "status", "expiry_date", "parent_id_tag", "created_at",
@@ -777,9 +783,12 @@ func buildTenantDatasets() []TenantDatasetSpec {
 			OrderBy: []string{"charge_station_id", "id_tag"}},
 		{Name: "local_auth_list_versions", Table: "local_auth_list_versions", Owner: TenantDataOwnerStation,
 			Columns: plain("charge_station_id", "version", "updated_at"), OrderBy: []string{"charge_station_id"}},
-		{Name: "display_messages", Table: "display_messages", Owner: TenantDataOwnerStation,
-			Columns: plain("charge_station_id", "message_id", "priority", "state", "start_date_time", "end_date_time",
-				"transaction_id", "content", "language", "format", "created_at", "updated_at"),
+		// the display messages belong to the org of their charge station: a transfer of
+		// the charge station moves them
+		{Name: "display_messages", Table: "display_messages", Owner: TenantDataOwnerOrg,
+			Columns: plain("org_id", "charge_station_id", "message_id", "priority", "state", "start_date_time", "end_date_time",
+				"transaction_id", "content", "language", "format", "display", "sync_status", "sync_error", "command_id",
+				"source", "missing_on_station", "reported_request_id", "created_at", "updated_at"),
 			OrderBy: []string{"charge_station_id", "message_id"}},
 		{Name: "session_rules", Table: "session_rules", Owner: TenantDataOwnerOrg, Columns: sessionRules, OrderBy: []string{"id"}},
 		{Name: "session_rule_events", Table: "session_rule_events", Owner: TenantDataOwnerOrg,
@@ -800,6 +809,18 @@ func buildTenantDatasets() []TenantDatasetSpec {
 		{Name: "presence", Table: "connector_presence_days", Owner: TenantDataOwnerOrg,
 			Columns: plain("org_id", "station_key", "evse_id", "connector_id", "subject_key", "day", "first_seen", "last_seen"),
 			OrderBy: []string{"station_key", "evse_id", "connector_id", "day"}},
+		// a WriteOnly attribute, such as the password of the charge station, is stored
+		// without its value
+		{Name: "device_model_variables", Table: "device_model_variables", Owner: TenantDataOwnerOrg,
+			Columns: plain("id", "org_id", "station_key", "component_name", "component_instance", "evse_id", "connector_id",
+				"variable_name", "variable_instance", "attribute_type", "value", "mutability", "persistent", "constant",
+				"data_type", "unit", "min_limit", "max_limit", "values_list", "supports_monitoring", "source",
+				"report_request_id", "value_status", "updated_at"),
+			OrderBy: []string{"id"}},
+		{Name: "device_model_report_requests", Table: "device_model_report_requests", Owner: TenantDataOwnerOrg,
+			Columns: plain("org_id", "station_key", "request_id", "kind", "report_base", "status", "command_id", "requested_at",
+				"generated_at", "last_seq_no", "frames", "completed_at"),
+			OrderBy: []string{"station_key", "request_id"}},
 		{Name: "trust_anchors", Table: "tenant_trust_anchors", Owner: TenantDataOwnerOrg,
 			Columns: plain("id", "org_id", "kind", "label", "certificate_pem", "fingerprint_sha256", "subject", "not_before",
 				"not_after", "issuing_ca_id", "chain_pem", "generation", "signing", "revoked_at", "revocation_reason",

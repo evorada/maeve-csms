@@ -3,24 +3,32 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/render"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
+	"github.com/thoughtworks/maeve-csms/manager/transport"
 )
 
 // GetLocalListVersion answers the version of the local authorization list of the charge
-// station that the manager knows. With refresh, an OCPP 1.6 charge station is asked
-// for the version instead: a GetLocalListVersion command is queued and answered (202),
-// and the version is the result of the command. Refreshing sends a command, so it needs
-// the permission of the commands as well.
+// station that the manager knows. With refresh, an OCPP 1.6 or 2.0.1 charge station is
+// asked for the version instead: a GetLocalListVersion command is queued and answered
+// (202), and the version is the result of the command. Refreshing sends a command, so it
+// needs the permission of the commands as well.
 func (s *Server) GetLocalListVersion(w http.ResponseWriter, r *http.Request, csId string, params GetLocalListVersionParams) {
 	if params.Refresh != nil && *params.Refresh &&
-		s.answerThroughQueue(w, r, csId, http.StatusAccepted, "GetLocalListVersion", &ocpp16.GetLocalListVersionJson{}) {
+		s.answerThroughVersionQueue(w, r, csId, http.StatusAccepted, func(version transport.OcppVersion) (string, any, error) {
+			if version != transport.OcppVersion201 {
+				return "GetLocalListVersion", &ocpp16.GetLocalListVersionJson{}, nil
+			}
+			return "GetLocalListVersion", &ocpp201.GetLocalListVersionRequestJson{}, nil
+		}) {
 		return
 	}
 
@@ -84,9 +92,11 @@ func (s *Server) GetLocalAuthorizationList(w http.ResponseWriter, r *http.Reques
 }
 
 // UpdateLocalAuthorizationList changes the local authorization list of the charge
-// station. For an OCPP 1.6 charge station it queues a SendLocalList command and answers
-// it: the result handler of SendLocalList keeps the list and its version when the charge
-// station accepts it. The caller needs the permission of the operation
+// station. For an OCPP 1.6 or 2.0.1 charge station it queues a SendLocalList command and
+// answers it: the result handler of SendLocalList keeps the list and its version when
+// the charge station accepts it. An OCPP 2.0.1 charge station gets each idTag as an
+// idToken (tokenType201), the expiry date as cacheExpiryDateTime and the parentIdTag as
+// a Central groupIdToken. The caller needs the permission of the operation
 // (cpms.token.write), as for other charge stations, which get the list in the store at
 // once.
 func (s *Server) UpdateLocalAuthorizationList(w http.ResponseWriter, r *http.Request, csId string) {
@@ -103,7 +113,14 @@ func (s *Server) UpdateLocalAuthorizationList(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if s.answerThroughQueueWithPermission(w, r, csId, tenancy.PermTokenWrite, http.StatusAccepted, "SendLocalList", sendLocalListOf(req)) {
+	if s.answerThroughVersionQueueWithPermission(w, r, csId, tenancy.PermTokenWrite, http.StatusAccepted,
+		func(version transport.OcppVersion) (string, any, error) {
+			if version != transport.OcppVersion201 {
+				return "SendLocalList", sendLocalListOf(req), nil
+			}
+			payload, err := s.sendLocalList201(r.Context(), req)
+			return "SendLocalList", payload, err
+		}) {
 		return
 	}
 
@@ -163,6 +180,32 @@ func sendLocalListOf(req *UpdateLocalListRequest) *ocpp16.SendLocalListJson {
 		}
 	}
 	return payload
+}
+
+// sendLocalList201 is the SendLocalList of an OCPP 2.0.1 charge station for the request.
+func (s *Server) sendLocalList201(ctx context.Context, req *UpdateLocalListRequest) (*ocpp201.SendLocalListRequestJson, error) {
+	payload := &ocpp201.SendLocalListRequestJson{
+		VersionNumber: int(req.ListVersion),
+		UpdateType:    ocpp201.UpdateEnumType(req.UpdateType),
+	}
+	if req.LocalAuthorizationList == nil {
+		return payload, nil
+	}
+	for _, entry := range *req.LocalAuthorizationList {
+		idToken, err := s.idToken201(ctx, entry.IdTag)
+		if err != nil {
+			return nil, err
+		}
+		info := &ocpp201.IdTokenInfoType{
+			Status:              ocpp201.AuthorizationStatusEnumType(entry.IdTagInfo.Status),
+			CacheExpiryDateTime: optionalOcppDateTime(entry.IdTagInfo.ExpiryDate),
+		}
+		if entry.IdTagInfo.ParentIdTag != nil {
+			info.GroupIdToken = &ocpp201.IdTokenType{IdToken: *entry.IdTagInfo.ParentIdTag, Type: ocpp201.IdTokenEnumTypeCentral}
+		}
+		payload.LocalAuthorizationList = append(payload.LocalAuthorizationList, ocpp201.AuthorizationData{IdToken: idToken, IdTokenInfo: info})
+	}
+	return payload, nil
 }
 
 // Render implementations

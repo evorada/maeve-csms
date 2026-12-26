@@ -12,11 +12,14 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 )
 
 type AuthorizeHandler struct {
 	TokenAuthService             services.TokenAuthService
 	CertificateValidationService services.CertificateValidationService
+	// TariffDisplay gives an accepted token the text of its tariff; nil gives none.
+	TariffDisplay *tariffdisplay.Service
 }
 
 func (a AuthorizeHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -65,6 +68,7 @@ func (a AuthorizeHandler) HandleCall(ctx context.Context, chargeStationId string
 	}
 
 	span.SetAttributes(attribute.String("request.status", string(idTokenInfo.Status)))
+	a.TariffDisplay.ForAuthorization(ctx, chargeStationId, nil, req.IdToken.IdToken, nil, &idTokenInfo)
 
 	return &types.AuthorizeResponseJson{
 		IdTokenInfo:       idTokenInfo,

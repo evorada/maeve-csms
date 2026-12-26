@@ -20,6 +20,7 @@ WHERE c.connector_id > 0
   AND s.org_id = ANY($1::uuid[])
 `
 
+// A row is one connector: (charge station, EVSE, connector) is the primary key.
 func (q *Queries) CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, CountConnectorsForOrgs, orgIds)
 	var count int64
@@ -99,9 +100,10 @@ func (q *Queries) GetChargeStationStatus(ctx context.Context, chargeStationID st
 	return i, err
 }
 
-const GetConnectorStatus = `-- name: GetConnectorStatus :one
+const GetEvseConnectorStatus = `-- name: GetEvseConnectorStatus :one
 SELECT
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -112,19 +114,35 @@ SELECT
     current_transaction_id,
     updated_at
 FROM connector_status
-WHERE charge_station_id = $1 AND connector_id = $2
+WHERE charge_station_id = $1 AND evse_id = $2 AND connector_id = $3
 `
 
-type GetConnectorStatusParams struct {
+type GetEvseConnectorStatusParams struct {
 	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	EvseID          int32  `db:"evse_id" json:"evse_id"`
 	ConnectorID     int32  `db:"connector_id" json:"connector_id"`
 }
 
-func (q *Queries) GetConnectorStatus(ctx context.Context, arg GetConnectorStatusParams) (ConnectorStatus, error) {
-	row := q.db.QueryRow(ctx, GetConnectorStatus, arg.ChargeStationID, arg.ConnectorID)
-	var i ConnectorStatus
+type GetEvseConnectorStatusRow struct {
+	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	EvseID               int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID          int32              `db:"connector_id" json:"connector_id"`
+	Status               string             `db:"status" json:"status"`
+	ErrorCode            string             `db:"error_code" json:"error_code"`
+	Info                 pgtype.Text        `db:"info" json:"info"`
+	Timestamp            pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
+	VendorErrorCode      pgtype.Text        `db:"vendor_error_code" json:"vendor_error_code"`
+	VendorID             pgtype.Text        `db:"vendor_id" json:"vendor_id"`
+	CurrentTransactionID pgtype.Text        `db:"current_transaction_id" json:"current_transaction_id"`
+	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+func (q *Queries) GetEvseConnectorStatus(ctx context.Context, arg GetEvseConnectorStatusParams) (GetEvseConnectorStatusRow, error) {
+	row := q.db.QueryRow(ctx, GetEvseConnectorStatus, arg.ChargeStationID, arg.EvseID, arg.ConnectorID)
+	var i GetEvseConnectorStatusRow
 	err := row.Scan(
 		&i.ChargeStationID,
+		&i.EvseID,
 		&i.ConnectorID,
 		&i.Status,
 		&i.ErrorCode,
@@ -169,6 +187,7 @@ func (q *Queries) ListConnectedStationKeys(ctx context.Context) ([]string, error
 const ListConnectorStatuses = `-- name: ListConnectorStatuses :many
 SELECT
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -180,20 +199,35 @@ SELECT
     updated_at
 FROM connector_status
 WHERE charge_station_id = $1
-ORDER BY connector_id
+ORDER BY evse_id, connector_id
 `
 
-func (q *Queries) ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ConnectorStatus, error) {
+type ListConnectorStatusesRow struct {
+	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	EvseID               int32              `db:"evse_id" json:"evse_id"`
+	ConnectorID          int32              `db:"connector_id" json:"connector_id"`
+	Status               string             `db:"status" json:"status"`
+	ErrorCode            string             `db:"error_code" json:"error_code"`
+	Info                 pgtype.Text        `db:"info" json:"info"`
+	Timestamp            pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
+	VendorErrorCode      pgtype.Text        `db:"vendor_error_code" json:"vendor_error_code"`
+	VendorID             pgtype.Text        `db:"vendor_id" json:"vendor_id"`
+	CurrentTransactionID pgtype.Text        `db:"current_transaction_id" json:"current_transaction_id"`
+	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+func (q *Queries) ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ListConnectorStatusesRow, error) {
 	rows, err := q.db.Query(ctx, ListConnectorStatuses, chargeStationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ConnectorStatus{}
+	items := []ListConnectorStatusesRow{}
 	for rows.Next() {
-		var i ConnectorStatus
+		var i ListConnectorStatusesRow
 		if err := rows.Scan(
 			&i.ChargeStationID,
+			&i.EvseID,
 			&i.ConnectorID,
 			&i.Status,
 			&i.ErrorCode,
@@ -353,6 +387,7 @@ func (q *Queries) UpsertChargeStationStatus(ctx context.Context, arg UpsertCharg
 const UpsertConnectorStatus = `-- name: UpsertConnectorStatus :exec
 INSERT INTO connector_status (
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -363,8 +398,8 @@ INSERT INTO connector_status (
     current_transaction_id,
     updated_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (charge_station_id, connector_id) DO UPDATE SET
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (charge_station_id, evse_id, connector_id) DO UPDATE SET
     status = EXCLUDED.status,
     error_code = EXCLUDED.error_code,
     info = EXCLUDED.info,
@@ -377,6 +412,7 @@ ON CONFLICT (charge_station_id, connector_id) DO UPDATE SET
 
 type UpsertConnectorStatusParams struct {
 	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	EvseID               int32              `db:"evse_id" json:"evse_id"`
 	ConnectorID          int32              `db:"connector_id" json:"connector_id"`
 	Status               string             `db:"status" json:"status"`
 	ErrorCode            string             `db:"error_code" json:"error_code"`
@@ -391,6 +427,7 @@ type UpsertConnectorStatusParams struct {
 func (q *Queries) UpsertConnectorStatus(ctx context.Context, arg UpsertConnectorStatusParams) error {
 	_, err := q.db.Exec(ctx, UpsertConnectorStatus,
 		arg.ChargeStationID,
+		arg.EvseID,
 		arg.ConnectorID,
 		arg.Status,
 		arg.ErrorCode,

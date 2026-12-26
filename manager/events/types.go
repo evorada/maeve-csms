@@ -45,7 +45,7 @@ const (
 // The types of the resources that the events are about, with the form of their ids.
 const (
 	ResourceStation   = "station"   // id: station key
-	ResourceConnector = "connector" // id: "<station_key>#<connector_id>" (ConnectorResourceId)
+	ResourceConnector = "connector" // id: ConnectorResourceId (1.6), EvseConnectorResourceId (2.0.1)
 	ResourceSession   = "session"   // id: the id that the transaction is stored with
 	ResourceCommand   = "command"   // id: command id
 	ResourceLocation  = "location"  // id: asset location id
@@ -152,4 +152,16 @@ func StationActor(stationKey string) string {
 // "<station_key>#<connector_id>".
 func ConnectorResourceId(stationKey string, connectorId int) string {
 	return stationKey + "#" + strconv.Itoa(connectorId)
+}
+
+// EvseConnectorResourceId returns the resource id of a connector of an EVSE of an OCPP
+// 2.0.1 charge station: "<station_key>#<evse_id>" for connector 1, which is the only
+// connector of most EVSEs, else "<station_key>#<evse_id>.<connector_id>". The id of a
+// connector of an EVSE with one connector is then the same as its subject key in the
+// usage facts, and no two connectors of a station have the same id.
+func EvseConnectorResourceId(stationKey string, evseId, connectorId int) string {
+	if connectorId == 1 {
+		return ConnectorResourceId(stationKey, evseId)
+	}
+	return ConnectorResourceId(stationKey, evseId) + "." + strconv.Itoa(connectorId)
 }

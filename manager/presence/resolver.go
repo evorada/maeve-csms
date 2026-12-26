@@ -93,9 +93,10 @@ func (r *AssetResolver) Resolve(ctx context.Context, stationKey string) (string,
 }
 
 // reportedConnectors returns the connectors of a charge station that reported a status,
-// as the asset model would have them: the connector N of the status store (the connector
-// id of OCPP 1.6) is EVSE N with its one connector 1. The station as a whole (connector
-// 0) is no connector.
+// as the asset model would have them: the connector N of an OCPP 1.6 station (EVSE 0 in
+// the status store) is EVSE N with its one connector 1; a connector of an OCPP 2.0.1
+// station keeps its EVSE and connector ids, and its EVSE has as many connectors as
+// reported a status. The station or an EVSE as a whole (connector 0) is no connector.
 func (r *AssetResolver) reportedConnectors(ctx context.Context, stationKey string) ([]store.ConnectorRef, error) {
 	if r.Status == nil {
 		return nil, nil
@@ -105,13 +106,18 @@ func (r *AssetResolver) reportedConnectors(ctx context.Context, stationKey strin
 		return nil, fmt.Errorf("list the connector statuses of %s: %w", stationKey, err)
 	}
 	reported := status.ConnectorRefs(statuses)
+	perEvse := map[int]int{}
+	for _, c := range reported {
+		perEvse[c.EvseId]++
+	}
 	connectors := make([]store.ConnectorRef, 0, len(reported))
 	for _, c := range reported {
-		connectors = append(connectors, store.ConnectorRef{
-			EvseId:      c.ConnectorId,
-			ConnectorId: 1,
-			SubjectKey:  store.ConnectorSubjectKey(stationKey, c.ConnectorId, 1, 1),
-		})
+		ref := store.ConnectorRef{EvseId: c.ConnectorId, ConnectorId: 1, SubjectKey: store.ConnectorSubjectKey(stationKey, c.ConnectorId, 1, 1)}
+		if c.EvseId > 0 {
+			ref = store.ConnectorRef{EvseId: c.EvseId, ConnectorId: c.ConnectorId,
+				SubjectKey: store.ConnectorSubjectKey(stationKey, c.EvseId, c.ConnectorId, perEvse[c.EvseId])}
+		}
+		connectors = append(connectors, ref)
 	}
 	return connectors, nil
 }

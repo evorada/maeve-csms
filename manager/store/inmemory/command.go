@@ -65,6 +65,25 @@ func (s *Store) GetCommand(_ context.Context, id string) (*store.Command, error)
 	return copyCommand(cmd), nil
 }
 
+func (s *Store) FindCommandByRequestId(_ context.Context, stationKey, action string, requestId int) (*store.Command, error) {
+	s.Lock()
+	defer s.Unlock()
+	var newest *store.Command
+	for _, cmd := range s.commands {
+		if cmd.StationKey != stationKey || cmd.Action != action || cmd.RequestId == nil || *cmd.RequestId != requestId {
+			continue
+		}
+		// newest first, like ListCommands
+		if newest == nil || cmp.Or(cmd.CreatedAt.Compare(newest.CreatedAt), strings.Compare(cmd.Id, newest.Id)) > 0 {
+			newest = cmd
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	return copyCommand(newest), nil
+}
+
 func (s *Store) ListCommands(_ context.Context, filter store.CommandFilter) ([]*store.Command, int, error) {
 	orgId := ""
 	if filter.OrgId != "" {
@@ -359,6 +378,7 @@ func copyCommand(cmd *store.Command) *store.Command {
 	c.Jti = copyOrNil(cmd.Jti)
 	c.SentAt = copyOrNil(cmd.SentAt)
 	c.CompletedAt = copyOrNil(cmd.CompletedAt)
+	c.RequestId = copyOrNil(cmd.RequestId)
 	return &c
 }
 

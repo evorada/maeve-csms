@@ -13,6 +13,14 @@ WHERE charge_station_id = $1 AND stop_timestamp IS NULL
 ORDER BY start_timestamp DESC
 LIMIT 1;
 
+-- name: FindActiveTransactionForEvse :one
+-- The transaction that runs on an EVSE of a charge station: the one that started last of
+-- those with the EVSE that have not stopped (one without a start time last, then by id).
+SELECT * FROM transactions
+WHERE charge_station_id = $1 AND evse_id = $2 AND stop_timestamp IS NULL
+ORDER BY start_timestamp DESC NULLS LAST, id COLLATE "C" DESC
+LIMIT 1;
+
 -- CreateTransaction returns no row when the transaction already exists, instead of
 -- raising a unique violation that would abort an enclosing database transaction.
 -- The transaction belongs to the org of its charge station, or to the legacy org when
@@ -61,8 +69,25 @@ UPDATE transactions SET
     id_token_group  = COALESCE(sqlc.narg('id_token_group'), id_token_group),
     reservation_id  = COALESCE(sqlc.narg('reservation_id'), reservation_id),
     token_group_id  = COALESCE(sqlc.narg('token_group_id'), token_group_id),
+    token_uid       = COALESCE(sqlc.narg('token_uid'), token_uid),
+    token_type      = COALESCE(sqlc.narg('token_type'), token_type),
+    remote_start_id = COALESCE(sqlc.narg('remote_start_id'), remote_start_id),
+    charging_state  = COALESCE(sqlc.narg('charging_state'), charging_state),
     updated_at      = NOW()
 WHERE charge_station_id = sqlc.arg('charge_station_id') AND id = sqlc.arg('id');
+
+-- The last seqNo of a transaction only goes up: no row is changed when the transaction
+-- has the seqNo or a higher one already. The row that is changed stays locked until the
+-- database transaction ends.
+-- name: AdvanceTransactionSeqNo :execrows
+UPDATE transactions SET
+    last_seq_no = sqlc.arg('seq_no')::int,
+    updated_at  = NOW()
+WHERE charge_station_id = sqlc.arg('charge_station_id') AND id = sqlc.arg('id')
+  AND (last_seq_no IS NULL OR last_seq_no < sqlc.arg('seq_no')::int);
+
+-- name: TransactionExists :one
+SELECT EXISTS (SELECT 1 FROM transactions WHERE charge_station_id = $1 AND id = $2);
 
 -- The tariff of a transaction is set once: no row is changed when the transaction has a
 -- tariff source already.

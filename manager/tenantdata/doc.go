@@ -18,9 +18,11 @@
 // What an export holds is said by store.TenantDatasets, column by column. No secret
 // leaves the manager in an export: the hashes of passwords, the OCPI credentials tokens,
 // the references to private keys and the logins of file transfers are not among the
-// columns. The identifiers of tokens are masked (privacy.MaskTokenValue,
-// privacy.MaskTokenFields) unless the export was asked for unmasked by a principal that
-// may see them, and the file of an unmasked export is handed only to such a principal. A
+// columns. The identifiers of tokens, and the data of the reports of the stations on
+// customers in the progress of the commands, are masked (privacy.MaskTokenValue,
+// privacy.MaskTokenFields, privacy.MaskReportedCustomerInformation) unless the export
+// was asked for unmasked by a principal that may see them, and the file of an unmasked
+// export is handed only to such a principal. A
 // tenant of any status can be exported.
 //
 // # The legal archive

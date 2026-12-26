@@ -416,6 +416,8 @@ func (s *Server) CreateTariffVersion(w http.ResponseWriter, r *http.Request, tar
 		renderTariffError(w, r, err)
 		return
 	}
+	// the stations of the org whose texts or currency come from the tariff
+	s.syncOrg(r.Context(), tariff.OrgId)
 	renderTariff(w, r, http.StatusOK, tariff)
 }
 

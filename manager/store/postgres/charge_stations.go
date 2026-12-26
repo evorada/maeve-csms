@@ -176,6 +176,19 @@ func (s *Store) DeleteChargeStationSettings(ctx context.Context, chargeStationId
 	return nil
 }
 
+func (s *Store) DeleteChargeStationSettingKeys(ctx context.Context, chargeStationId string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	err := s.writeQueries(ctx).DeleteChargeStationSettingKeys(ctx, DeleteChargeStationSettingKeysParams{
+		SettingKeys: keys, ChargeStationID: chargeStationId,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to delete charge station setting keys: %w", err)
+	}
+	return nil
+}
+
 // ChargeStationRuntimeDetailsStore implementation
 
 func (s *Store) SetChargeStationRuntimeDetails(ctx context.Context, chargeStationId string, details *store.ChargeStationRuntimeDetails) error {

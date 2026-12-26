@@ -395,11 +395,12 @@ func testStationKey(t *testing.T, s store.Engine, csId string) {
 			EventType: "PowerLoss",
 			Category:  store.ChargeStationEventCategoryDevice,
 		}))
-		got, total, err := s.ListChargeStationEvents(ctx, csId, 0, 10)
+		got, total, err := s.ListChargeStationEvents(ctx, csId, store.ChargeStationEventFilter{}, 0, 10)
 		require.NoError(t, err)
 		assert.Equal(t, 1, total)
 		require.Len(t, got, 1)
 		assert.Equal(t, csId, got[0].ChargeStationId)
+		assert.Equal(t, orgA, got[0].OrgId)
 	})
 
 	t.Run("device report", func(t *testing.T) {
@@ -413,7 +414,7 @@ func testStationKey(t *testing.T, s store.Engine, csId string) {
 
 	t.Run("variable monitoring", func(t *testing.T) {
 		require.NoError(t, s.SetVariableMonitoring(ctx, csId, &store.VariableMonitoringConfig{
-			Id:            1,
+			MonitorId:     ptr(1),
 			ComponentName: "EVSE",
 			VariableName:  "Power",
 			MonitorType:   store.MonitoringTypeUpperThreshold,
@@ -424,6 +425,11 @@ func testStationKey(t *testing.T, s store.Engine, csId string) {
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, csId, got[0].ChargeStationId)
+		assert.Equal(t, ptr(1), got[0].MonitorId)
+		assert.Equal(t, orgA, got[0].OrgId)
+		byMonitorId, err := s.GetVariableMonitoringByMonitorId(ctx, csId, 1)
+		require.NoError(t, err)
+		assert.Equal(t, got[0].Id, byMonitorId.Id)
 	})
 
 	t.Run("transaction with meter values", func(t *testing.T) {

@@ -91,6 +91,7 @@ ORDER BY charge_station_id COLLATE "C";
 -- name: UpsertConnectorStatus :exec
 INSERT INTO connector_status (
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -101,8 +102,8 @@ INSERT INTO connector_status (
     current_transaction_id,
     updated_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (charge_station_id, connector_id) DO UPDATE SET
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (charge_station_id, evse_id, connector_id) DO UPDATE SET
     status = EXCLUDED.status,
     error_code = EXCLUDED.error_code,
     info = EXCLUDED.info,
@@ -112,9 +113,10 @@ ON CONFLICT (charge_station_id, connector_id) DO UPDATE SET
     current_transaction_id = EXCLUDED.current_transaction_id,
     updated_at = EXCLUDED.updated_at;
 
--- name: GetConnectorStatus :one
+-- name: GetEvseConnectorStatus :one
 SELECT
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -125,11 +127,12 @@ SELECT
     current_transaction_id,
     updated_at
 FROM connector_status
-WHERE charge_station_id = $1 AND connector_id = $2;
+WHERE charge_station_id = $1 AND evse_id = $2 AND connector_id = $3;
 
 -- name: ListConnectorStatuses :many
 SELECT
     charge_station_id,
+    evse_id,
     connector_id,
     status,
     error_code,
@@ -141,9 +144,10 @@ SELECT
     updated_at
 FROM connector_status
 WHERE charge_station_id = $1
-ORDER BY connector_id;
+ORDER BY evse_id, connector_id;
 
 -- name: CountConnectorsForOrgs :one
+-- A row is one connector: (charge station, EVSE, connector) is the primary key.
 SELECT COUNT(*)
 FROM connector_status c
 JOIN charge_stations s ON s.charge_station_id = c.charge_station_id

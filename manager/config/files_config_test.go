@@ -223,8 +223,9 @@ func TestConfigureFilesWithTheMemoryBackend(t *testing.T) {
 	}, service.Config)
 
 	t.Run("the commands that move a file take their references", func(t *testing.T) {
-		require.Len(t, settings.Commands.Preprocessors, 1)
-		hooks, ok := settings.Commands.Preprocessors[0].(*files.CommandHooks)
+		require.Len(t, settings.Commands.Preprocessors, 2)
+		assert.Equal(t, commands.RequestIds{}, settings.Commands.Preprocessors[0], "the request ids come first")
+		hooks, ok := settings.Commands.Preprocessors[1].(*files.CommandHooks)
 		require.True(t, ok)
 		assert.Same(t, settings.Files, hooks.Files)
 		assert.Equal(t, []commands.PayloadResolver{hooks}, settings.CommandDispatcher.Resolvers)

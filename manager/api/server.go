@@ -50,6 +50,19 @@ type Server struct {
 	files *files.Provider
 	// sessionLimitStackLevel is the stack level of the TxProfile of a session limit
 	sessionLimitStackLevel int
+	// tariffSync configures the OCPP 2.0.1 charge stations whose tariffs a change made;
+	// nil configures none
+	tariffSync TariffSyncer
+}
+
+// TariffSyncer configures the TariffCostCtrlr of the OCPP 2.0.1 charge stations with
+// their tariffs in the background (*tariffdisplay.Service): the answer never waits for
+// it, and nothing of it fails the request.
+type TariffSyncer interface {
+	// SyncStationInBackground configures a charge station.
+	SyncStationInBackground(ctx context.Context, stationKey string)
+	// SyncOrgInBackground configures the charge stations of an org.
+	SyncOrgInBackground(ctx context.Context, orgId string)
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has
@@ -124,6 +137,29 @@ func WithSessionRules(evaluator *sessionrules.Evaluator) ServerOption {
 func WithTenantCAs(requester TenantCARequester) ServerOption {
 	return func(s *Server) {
 		s.tenantCAs = requester
+	}
+}
+
+// WithTariffSync sets what configures the OCPP 2.0.1 charge stations after a change of
+// their tariffs: of the tariffs of their connectors, of the default tariff of their
+// location, or a new version of a tariff. Without it, or with nil, none is configured.
+func WithTariffSync(syncer TariffSyncer) ServerOption {
+	return func(s *Server) {
+		s.tariffSync = syncer
+	}
+}
+
+// syncStation configures the charge station after a change of its tariffs.
+func (s *Server) syncStation(ctx context.Context, stationKey string) {
+	if s.tariffSync != nil && stationKey != "" {
+		s.tariffSync.SyncStationInBackground(ctx, stationKey)
+	}
+}
+
+// syncOrg configures the charge stations of the org after a change of their tariffs.
+func (s *Server) syncOrg(ctx context.Context, orgId string) {
+	if s.tariffSync != nil && orgId != "" {
+		s.tariffSync.SyncOrgInBackground(ctx, orgId)
 	}
 }
 

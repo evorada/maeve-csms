@@ -33,6 +33,31 @@ func (q *Queries) AddMeterValues(ctx context.Context, arg AddMeterValuesParams) 
 	return err
 }
 
+const AdvanceTransactionSeqNo = `-- name: AdvanceTransactionSeqNo :execrows
+UPDATE transactions SET
+    last_seq_no = $1::int,
+    updated_at  = NOW()
+WHERE charge_station_id = $2 AND id = $3
+  AND (last_seq_no IS NULL OR last_seq_no < $1::int)
+`
+
+type AdvanceTransactionSeqNoParams struct {
+	SeqNo           int32  `db:"seq_no" json:"seq_no"`
+	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	ID              string `db:"id" json:"id"`
+}
+
+// The last seqNo of a transaction only goes up: no row is changed when the transaction
+// has the seqNo or a higher one already. The row that is changed stays locked until the
+// database transaction ends.
+func (q *Queries) AdvanceTransactionSeqNo(ctx context.Context, arg AdvanceTransactionSeqNoParams) (int64, error) {
+	result, err := q.db.Exec(ctx, AdvanceTransactionSeqNo, arg.SeqNo, arg.ChargeStationID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const CountTransactionsFiltered = `-- name: CountTransactionsFiltered :one
 SELECT COUNT(*) FROM transactions
 WHERE charge_station_id = $1
@@ -76,7 +101,7 @@ INSERT INTO transactions (
     COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $2::varchar), '00000000-0000-0000-0000-000000000000'::uuid)
 )
 ON CONFLICT (charge_station_id, id) DO NOTHING
-RETURNING id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id
+RETURNING id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no
 `
 
 type CreateTransactionParams struct {
@@ -140,12 +165,15 @@ func (q *Queries) CreateTransaction(ctx context.Context, arg CreateTransactionPa
 		&i.CostRatedAt,
 		&i.NoCdr,
 		&i.TokenGroupID,
+		&i.RemoteStartID,
+		&i.ChargingState,
+		&i.LastSeqNo,
 	)
 	return i, err
 }
 
 const FindActiveTransaction = `-- name: FindActiveTransaction :one
-SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions 
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions 
 WHERE charge_station_id = $1 AND stop_timestamp IS NULL
 ORDER BY start_timestamp DESC
 LIMIT 1
@@ -190,6 +218,69 @@ func (q *Queries) FindActiveTransaction(ctx context.Context, chargeStationID str
 		&i.CostRatedAt,
 		&i.NoCdr,
 		&i.TokenGroupID,
+		&i.RemoteStartID,
+		&i.ChargingState,
+		&i.LastSeqNo,
+	)
+	return i, err
+}
+
+const FindActiveTransactionForEvse = `-- name: FindActiveTransactionForEvse :one
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions
+WHERE charge_station_id = $1 AND evse_id = $2 AND stop_timestamp IS NULL
+ORDER BY start_timestamp DESC NULLS LAST, id COLLATE "C" DESC
+LIMIT 1
+`
+
+type FindActiveTransactionForEvseParams struct {
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+	EvseID          pgtype.Int4 `db:"evse_id" json:"evse_id"`
+}
+
+// The transaction that runs on an EVSE of a charge station: the one that started last of
+// those with the EVSE that have not stopped (one without a start time last, then by id).
+func (q *Queries) FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error) {
+	row := q.db.QueryRow(ctx, FindActiveTransactionForEvse, arg.ChargeStationID, arg.EvseID)
+	var i Transaction
+	err := row.Scan(
+		&i.ID,
+		&i.ChargeStationID,
+		&i.TokenUid,
+		&i.TokenType,
+		&i.MeterStart,
+		&i.MeterStop,
+		&i.StartTimestamp,
+		&i.StopTimestamp,
+		&i.StoppedReason,
+		&i.UpdatedSeqNo,
+		&i.Offline,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastCost,
+		&i.EvseID,
+		&i.ConnectorID,
+		&i.EnergyWh,
+		&i.IDTokenGroup,
+		&i.ReservationID,
+		&i.OrgID,
+		&i.TariffID,
+		&i.TariffVersion,
+		&i.TariffSource,
+		&i.IdleStartedAt,
+		&i.IdleS,
+		&i.ChargingS,
+		&i.AveragePowerW,
+		&i.AnalysedAt,
+		&i.CostCurrency,
+		&i.CostExclVat,
+		&i.CostInclVat,
+		&i.CostFinal,
+		&i.CostRatedAt,
+		&i.NoCdr,
+		&i.TokenGroupID,
+		&i.RemoteStartID,
+		&i.ChargingState,
+		&i.LastSeqNo,
 	)
 	return i, err
 }
@@ -234,7 +325,7 @@ func (q *Queries) GetMeterValues(ctx context.Context, arg GetMeterValuesParams) 
 
 const GetTransaction = `-- name: GetTransaction :one
 
-SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions WHERE charge_station_id = $1 AND id = $2
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions WHERE charge_station_id = $1 AND id = $2
 `
 
 type GetTransactionParams struct {
@@ -282,12 +373,15 @@ func (q *Queries) GetTransaction(ctx context.Context, arg GetTransactionParams) 
 		&i.CostRatedAt,
 		&i.NoCdr,
 		&i.TokenGroupID,
+		&i.RemoteStartID,
+		&i.ChargingState,
+		&i.LastSeqNo,
 	)
 	return i, err
 }
 
 const ListEndedTransactionsWithoutCdr = `-- name: ListEndedTransactionsWithoutCdr :many
-SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at, t.no_cdr, t.token_group_id FROM transactions t
+SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at, t.no_cdr, t.token_group_id, t.remote_start_id, t.charging_state, t.last_seq_no FROM transactions t
 WHERE t.stop_timestamp IS NOT NULL
     AND t.stop_timestamp < $1
     AND NOT t.no_cdr
@@ -350,6 +444,9 @@ func (q *Queries) ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListE
 			&i.CostRatedAt,
 			&i.NoCdr,
 			&i.TokenGroupID,
+			&i.RemoteStartID,
+			&i.ChargingState,
+			&i.LastSeqNo,
 		); err != nil {
 			return nil, err
 		}
@@ -362,7 +459,7 @@ func (q *Queries) ListEndedTransactionsWithoutCdr(ctx context.Context, arg ListE
 }
 
 const ListOpenTransactions = `-- name: ListOpenTransactions :many
-SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions
 WHERE stop_timestamp IS NULL
   AND (charge_station_id COLLATE "C", id COLLATE "C")
       > ($1::text COLLATE "C", $2::text COLLATE "C")
@@ -425,6 +522,9 @@ func (q *Queries) ListOpenTransactions(ctx context.Context, arg ListOpenTransact
 			&i.CostRatedAt,
 			&i.NoCdr,
 			&i.TokenGroupID,
+			&i.RemoteStartID,
+			&i.ChargingState,
+			&i.LastSeqNo,
 		); err != nil {
 			return nil, err
 		}
@@ -437,7 +537,7 @@ func (q *Queries) ListOpenTransactions(ctx context.Context, arg ListOpenTransact
 }
 
 const ListTransactions = `-- name: ListTransactions :many
-SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions
 ORDER BY start_timestamp DESC
 `
 
@@ -486,6 +586,9 @@ func (q *Queries) ListTransactions(ctx context.Context) ([]Transaction, error) {
 			&i.CostRatedAt,
 			&i.NoCdr,
 			&i.TokenGroupID,
+			&i.RemoteStartID,
+			&i.ChargingState,
+			&i.LastSeqNo,
 		); err != nil {
 			return nil, err
 		}
@@ -499,7 +602,7 @@ func (q *Queries) ListTransactions(ctx context.Context) ([]Transaction, error) {
 
 const ListTransactionsFiltered = `-- name: ListTransactionsFiltered :many
 
-SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id FROM transactions
+SELECT id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no FROM transactions
 WHERE charge_station_id = $1
     AND (cardinality($4::uuid[]) = 0 OR org_id = ANY($4::uuid[]))
     AND ($5::text IS NULL 
@@ -576,6 +679,9 @@ func (q *Queries) ListTransactionsFiltered(ctx context.Context, arg ListTransact
 			&i.CostRatedAt,
 			&i.NoCdr,
 			&i.TokenGroupID,
+			&i.RemoteStartID,
+			&i.ChargingState,
+			&i.LastSeqNo,
 		); err != nil {
 			return nil, err
 		}
@@ -599,7 +705,7 @@ func (q *Queries) NextOcpp16TransactionId(ctx context.Context) (int32, error) {
 }
 
 const QueryTransactions = `-- name: QueryTransactions :many
-SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at, t.no_cdr, t.token_group_id,
+SELECT t.id, t.charge_station_id, t.token_uid, t.token_type, t.meter_start, t.meter_stop, t.start_timestamp, t.stop_timestamp, t.stopped_reason, t.updated_seq_no, t.offline, t.created_at, t.updated_at, t.last_cost, t.evse_id, t.connector_id, t.energy_wh, t.id_token_group, t.reservation_id, t.org_id, t.tariff_id, t.tariff_version, t.tariff_source, t.idle_started_at, t.idle_s, t.charging_s, t.average_power_w, t.analysed_at, t.cost_currency, t.cost_excl_vat, t.cost_incl_vat, t.cost_final, t.cost_rated_at, t.no_cdr, t.token_group_id, t.remote_start_id, t.charging_state, t.last_seq_no,
        e.location_id,
        (SELECT c.id FROM cdrs c
         WHERE c.station_key = t.charge_station_id AND c.transaction_id = t.id AND c.financial_type = 'DEBIT'
@@ -714,6 +820,9 @@ func (q *Queries) QueryTransactions(ctx context.Context, arg QueryTransactionsPa
 			&i.Transaction.CostRatedAt,
 			&i.Transaction.NoCdr,
 			&i.Transaction.TokenGroupID,
+			&i.Transaction.RemoteStartID,
+			&i.Transaction.ChargingState,
+			&i.Transaction.LastSeqNo,
 			&i.LocationID,
 			&i.CdrID,
 		); err != nil {
@@ -841,6 +950,22 @@ func (q *Queries) SetTransactionTariff(ctx context.Context, arg SetTransactionTa
 	return result.RowsAffected(), nil
 }
 
+const TransactionExists = `-- name: TransactionExists :one
+SELECT EXISTS (SELECT 1 FROM transactions WHERE charge_station_id = $1 AND id = $2)
+`
+
+type TransactionExistsParams struct {
+	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	ID              string `db:"id" json:"id"`
+}
+
+func (q *Queries) TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, TransactionExists, arg.ChargeStationID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const UpdateTransaction = `-- name: UpdateTransaction :one
 UPDATE transactions
 SET meter_stop = $3,
@@ -849,7 +974,7 @@ SET meter_stop = $3,
     updated_seq_no = $6,
     updated_at = NOW()
 WHERE charge_station_id = $1 AND id = $2
-RETURNING id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id
+RETURNING id, charge_station_id, token_uid, token_type, meter_start, meter_stop, start_timestamp, stop_timestamp, stopped_reason, updated_seq_no, offline, created_at, updated_at, last_cost, evse_id, connector_id, energy_wh, id_token_group, reservation_id, org_id, tariff_id, tariff_version, tariff_source, idle_started_at, idle_s, charging_s, average_power_w, analysed_at, cost_currency, cost_excl_vat, cost_incl_vat, cost_final, cost_rated_at, no_cdr, token_group_id, remote_start_id, charging_state, last_seq_no
 `
 
 type UpdateTransactionParams struct {
@@ -907,6 +1032,9 @@ func (q *Queries) UpdateTransaction(ctx context.Context, arg UpdateTransactionPa
 		&i.CostRatedAt,
 		&i.NoCdr,
 		&i.TokenGroupID,
+		&i.RemoteStartID,
+		&i.ChargingState,
+		&i.LastSeqNo,
 	)
 	return i, err
 }
@@ -924,8 +1052,12 @@ UPDATE transactions SET
     id_token_group  = COALESCE($9, id_token_group),
     reservation_id  = COALESCE($10, reservation_id),
     token_group_id  = COALESCE($11, token_group_id),
+    token_uid       = COALESCE($12, token_uid),
+    token_type      = COALESCE($13, token_type),
+    remote_start_id = COALESCE($14, remote_start_id),
+    charging_state  = COALESCE($15, charging_state),
     updated_at      = NOW()
-WHERE charge_station_id = $12 AND id = $13
+WHERE charge_station_id = $16 AND id = $17
 `
 
 type UpdateTransactionDetailsParams struct {
@@ -940,6 +1072,10 @@ type UpdateTransactionDetailsParams struct {
 	IDTokenGroup    pgtype.Text      `db:"id_token_group" json:"id_token_group"`
 	ReservationID   pgtype.Int4      `db:"reservation_id" json:"reservation_id"`
 	TokenGroupID    pgtype.UUID      `db:"token_group_id" json:"token_group_id"`
+	TokenUid        pgtype.Text      `db:"token_uid" json:"token_uid"`
+	TokenType       pgtype.Text      `db:"token_type" json:"token_type"`
+	RemoteStartID   pgtype.Int4      `db:"remote_start_id" json:"remote_start_id"`
+	ChargingState   pgtype.Text      `db:"charging_state" json:"charging_state"`
 	ChargeStationID string           `db:"charge_station_id" json:"charge_station_id"`
 	ID              string           `db:"id" json:"id"`
 }
@@ -957,6 +1093,10 @@ func (q *Queries) UpdateTransactionDetails(ctx context.Context, arg UpdateTransa
 		arg.IDTokenGroup,
 		arg.ReservationID,
 		arg.TokenGroupID,
+		arg.TokenUid,
+		arg.TokenType,
+		arg.RemoteStartID,
+		arg.ChargingState,
 		arg.ChargeStationID,
 		arg.ID,
 	)

@@ -21,6 +21,10 @@ func (s *Store) GetCommand(context.Context, string) (*store.Command, error) {
 	return nil, fmt.Errorf("GetCommand: %w", store.ErrNotImplemented)
 }
 
+func (s *Store) FindCommandByRequestId(context.Context, string, string, int) (*store.Command, error) {
+	return nil, fmt.Errorf("FindCommandByRequestId: %w", store.ErrNotImplemented)
+}
+
 func (s *Store) ListCommands(context.Context, store.CommandFilter) ([]*store.Command, int, error) {
 	return nil, 0, fmt.Errorf("ListCommands: %w", store.ErrNotImplemented)
 }

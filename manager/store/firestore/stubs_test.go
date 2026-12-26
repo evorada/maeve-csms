@@ -71,6 +71,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		"UpdateTransactionDetails": func() error {
 			return s.UpdateTransactionDetails(ctx, "cs001", "tx001", &store.TransactionDetails{})
 		},
+		"FindActiveTransactionForEvse": func() error {
+			_, err := s.FindActiveTransactionForEvse(ctx, "cs001", 1)
+			return err
+		},
 		"NextOcpp16TransactionId": func() error {
 			_, err := s.NextOcpp16TransactionId(ctx)
 			return err
@@ -407,6 +411,10 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 			_, err := s.ListOpenTransactions(ctx, "", "", 10)
 			return err
 		},
+		"AdvanceTransactionSeqNo": func() error {
+			_, err := s.AdvanceTransactionSeqNo(ctx, "cs001", "tx001", 1)
+			return err
+		},
 		"CreateSessionRule": func() error {
 			return s.CreateSessionRule(ctx, &store.SessionRule{})
 		},
@@ -578,6 +586,40 @@ func TestStubsReturnErrNotImplemented(t *testing.T) {
 		},
 		"DeleteConnectorPresenceForOrg": func() error {
 			_, err := s.DeleteConnectorPresenceForOrg(ctx, "org001")
+			return err
+		},
+		"UpsertDeviceModelVariables": func() error {
+			return s.UpsertDeviceModelVariables(ctx, "org001", "cs001", nil)
+		},
+		"ListDeviceModelVariables": func() error {
+			_, _, err := s.ListDeviceModelVariables(ctx, "cs001", store.DeviceModelFilter{})
+			return err
+		},
+		"GetDeviceModelVariable": func() error {
+			_, err := s.GetDeviceModelVariable(ctx, "cs001", store.DeviceModelKey{})
+			return err
+		},
+		"DeleteDeviceModelVariablesNotInReport": func() error {
+			_, err := s.DeleteDeviceModelVariablesNotInReport(ctx, "cs001", 1)
+			return err
+		},
+		"PutDeviceModelReportRequest": func() error {
+			return s.PutDeviceModelReportRequest(ctx, &store.DeviceModelReportRequest{})
+		},
+		"GetDeviceModelReportRequest": func() error {
+			_, err := s.GetDeviceModelReportRequest(ctx, "cs001", 1)
+			return err
+		},
+		"FindOpenDeviceModelReportRequest": func() error {
+			_, err := s.FindOpenDeviceModelReportRequest(ctx, "cs001", time.Now())
+			return err
+		},
+		"FindCompleteFullInventoryReportRequest": func() error {
+			_, err := s.FindCompleteFullInventoryReportRequest(ctx, "cs001")
+			return err
+		},
+		"DeleteDeviceModelForOrg": func() error {
+			_, err := s.DeleteDeviceModelForOrg(ctx, "org001")
 			return err
 		},
 		"ListConnectedStationKeys": func() error {

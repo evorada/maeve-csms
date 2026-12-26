@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/render"
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"github.com/thoughtworks/maeve-csms/manager/commands"
 	"github.com/thoughtworks/maeve-csms/manager/files"
 	"github.com/thoughtworks/maeve-csms/manager/stations"
 	"github.com/thoughtworks/maeve-csms/manager/store"
@@ -23,18 +23,118 @@ import (
 )
 
 // queueFor reports whether the commands to the charge station go through the command
-// queue: the manager keeps commands (its storage engine is not Firestore) and the charge
-// station booted as an OCPP 1.6 station. For any other charge station, including one
-// that never booted, the operations write their requests to the stores as before.
+// queue for the operations that only map their requests for OCPP 1.6: the manager keeps
+// commands (its storage engine is not Firestore) and the charge station booted as an
+// OCPP 1.6 station. For any other charge station, including one that never booted, the
+// operations write their requests to the stores as before.
 func (s *Server) queueFor(ctx context.Context, stationKey string) (bool, error) {
+	version, err := s.queueVersion(ctx, stationKey)
+	return version == transport.OcppVersion16, err
+}
+
+// queueVersion returns the OCPP version of the charge station when the commands to it go
+// through the command queue: the manager keeps commands and the charge station booted as
+// an OCPP 1.6 or 2.0.1 station. It returns "" for any other charge station, including
+// one that never booted.
+func (s *Server) queueVersion(ctx context.Context, stationKey string) (transport.OcppVersion, error) {
 	if s.commands == nil {
-		return false, nil
+		return "", nil
 	}
+	return s.bootedVersion(ctx, stationKey)
+}
+
+// bootedVersion returns the OCPP version that the charge station booted with, "" for one
+// that never booted.
+func (s *Server) bootedVersion(ctx context.Context, stationKey string) (transport.OcppVersion, error) {
 	details, err := s.store.LookupChargeStationRuntimeDetails(ctx, stationKey)
 	if err != nil {
-		return false, fmt.Errorf("looking up the OCPP version of %s: %w", stationKey, err)
+		return "", fmt.Errorf("looking up the OCPP version of %s: %w", stationKey, err)
 	}
-	return details != nil && details.OcppVersion == "1.6", nil
+	if details == nil {
+		return "", nil
+	}
+	version, ok := commands.VersionFromRuntime(details.OcppVersion)
+	if !ok {
+		return "", nil
+	}
+	return version, nil
+}
+
+// versionedCommand builds the action and the payload of the command of an operation for
+// the OCPP version of the charge station. A request that cannot be made a command for
+// the version is an invalidRequest error.
+type versionedCommand func(version transport.OcppVersion) (action string, payload any, err error)
+
+// requestError is the error of a request that cannot be made a command for the charge
+// station: it is answered 400.
+type requestError struct {
+	err error
+}
+
+func (e requestError) Error() string { return e.err.Error() }
+func (e requestError) Unwrap() error { return e.err }
+
+// invalidRequest is a requestError answered 400.
+func invalidRequest(format string, args ...any) error {
+	return requestError{err: fmt.Errorf(format, args...)}
+}
+
+// answerThroughVersionQueue answers an operation that sends one command to the charge
+// station when the commands to the charge station go through the queue (queueVersion):
+// it queues the action and the payload that build gives for the OCPP version of the
+// charge station on behalf of a caller with the permission cpms.connector.command, and
+// answers the command with the status code. It reports whether it answered the request;
+// when it did not, the operation answers in its own way.
+func (s *Server) answerThroughVersionQueue(w http.ResponseWriter, r *http.Request, csId string, code int, build versionedCommand) bool {
+	return s.answerThroughVersionQueueWithPermission(w, r, csId, tenancy.PermConnectorCommand, code, build)
+}
+
+// answerThroughVersionQueueWithPermission is answerThroughVersionQueue for an operation
+// whose caller needs another permission (see enqueueWithPermission).
+func (s *Server) answerThroughVersionQueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission string, code int,
+	build versionedCommand) bool {
+	cmd, answered := s.enqueueForVersion(w, r, csId, permission, build)
+	if cmd != nil {
+		s.renderQueued(w, r, code, cmd)
+	}
+	return answered
+}
+
+// enqueueForVersion queues the command that build gives for the OCPP version of the
+// charge station when the commands to the charge station go through the queue
+// (queueVersion), and returns it. It reports whether it answered the request or queued
+// the command: when it did not, the operation answers in its own way. When it answered
+// the request (an error) the command is nil.
+func (s *Server) enqueueForVersion(w http.ResponseWriter, r *http.Request, csId, permission string,
+	build versionedCommand) (*store.Command, bool) {
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return nil, true
+	}
+	if version == "" {
+		return nil, false
+	}
+	return s.enqueueBuilt(w, r, csId, permission, version, build), true
+}
+
+// enqueueBuilt queues the command that build gives for the OCPP version of the charge
+// station, whose commands go through the queue, and returns it. When the request cannot
+// be made a command, or the command cannot be queued, the request is answered and nil is
+// returned.
+func (s *Server) enqueueBuilt(w http.ResponseWriter, r *http.Request, csId, permission string, version transport.OcppVersion,
+	build versionedCommand) *store.Command {
+	action, payload, err := build(version)
+	var invalid requestError
+	switch {
+	case errors.As(err, &invalid):
+		_ = render.Render(w, r, ErrInvalidRequest(err))
+		return nil
+	case err != nil:
+		renderInternalError(w, r, "building the payload of a command", err)
+		return nil
+	}
+	return s.enqueueWithPermission(w, r, csId, permission, action, payload)
 }
 
 // useQueue is queueFor for an operation: when it cannot be found out the request is
@@ -64,8 +164,23 @@ func (s *Server) enqueueFor(w http.ResponseWriter, r *http.Request, csId, action
 //
 // Like the command API it never refuses a command because the tenant is suspended.
 func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
-	orgId, p, ok := s.commandOrg(w, r, csId, permission)
-	if !ok {
+	cmd := s.newCommand(w, r, csId, permission, action, payload)
+	if cmd == nil {
+		return nil
+	}
+	queued, err := s.commands.Enqueue(r.Context(), cmd)
+	if err != nil {
+		renderEnqueueError(w, r, err)
+		return nil
+	}
+	return queued
+}
+
+// newCommand builds the command of enqueueWithPermission without queueing it. When the
+// caller may not queue it the request is answered and nil is returned.
+func (s *Server) newCommand(w http.ResponseWriter, r *http.Request, csId, permission, action string, payload any) *store.Command {
+	cmd := s.commandFor(w, r, csId, permission)
+	if cmd == nil {
 		return nil
 	}
 	raw, err := json.Marshal(payload)
@@ -77,24 +192,29 @@ func (s *Server) enqueueWithPermission(w http.ResponseWriter, r *http.Request, c
 		renderFilesDisabled(w, r)
 		return nil
 	}
+	cmd.Action, cmd.Payload = action, raw
+	return cmd
+}
 
+// commandFor is a command for the charge station, in the org that owns it, on behalf of
+// the caller, who needs the permission: it records who queues it (actor and jti of the
+// caller) and has no action and no payload yet. When the caller may not queue it the
+// request is answered and nil is returned.
+func (s *Server) commandFor(w http.ResponseWriter, r *http.Request, csId, permission string) *store.Command {
+	orgId, p, ok := s.commandOrg(w, r, csId, permission)
+	if !ok {
+		return nil
+	}
 	cmd := &store.Command{
 		OrgId:      orgId,
 		StationKey: csId,
-		Action:     action,
-		Payload:    raw,
 		Actor:      commandActor(p),
 	}
 	if p.Jti != "" {
 		jti := p.Jti
 		cmd.Jti = &jti
 	}
-	queued, err := s.commands.Enqueue(r.Context(), cmd)
-	if err != nil {
-		renderEnqueueError(w, r, err)
-		return nil
-	}
-	return queued
+	return cmd
 }
 
 // commandOrg returns the org that owns the charge station and the caller, who needs the
@@ -120,29 +240,44 @@ func renderFilesDisabled(w http.ResponseWriter, r *http.Request) {
 		": the manager keeps no files ([files] is not enabled): give the URL of the transfer")))
 }
 
-// fileTransferQueue reports whether a command that moves a file of the file store can be
-// queued for the charge station: the manager keeps files and the commands to the charge
-// station go through the queue (queueFor: an OCPP 1.6 charge station). When it cannot,
-// the request is answered (400 files_disabled, 409 station_version_unsupported) and false
-// is reported.
-func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId string) bool {
+// fileTransferQueue returns the OCPP version of the charge station when a command that
+// moves a file of the file store can be queued for it: the manager keeps files and the
+// commands to the charge station go through the queue (queueVersion: an OCPP 1.6 or 2.0.1
+// charge station that booted). When it cannot, the request is answered (400
+// files_disabled, 409 station_version_unsupported) and false is reported.
+func (s *Server) fileTransferQueue(w http.ResponseWriter, r *http.Request, csId string) (transport.OcppVersion, bool) {
 	if s.files == nil {
 		renderFilesDisabled(w, r)
-		return false
+		return "", false
 	}
-	return s.ocpp16Queue(w, r, csId, "only an OCPP 1.6 charge station downloads from or uploads into the file store; give the URL of the transfer")
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return "", false
+	}
+	if version == "" {
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+
+			": only an OCPP 1.6 or 2.0.1 charge station that booted downloads from or uploads into the file store; give the URL of the transfer"))
+		return "", false
+	}
+	return version, true
 }
 
-// ocpp16Queue reports whether the commands to the charge station go through the queue
-// (queueFor: an OCPP 1.6 charge station), for an operation that has no other way to the
-// charge station. When they do not, the request is answered (409
-// station_version_unsupported, followed by why) and false is reported.
-func (s *Server) ocpp16Queue(w http.ResponseWriter, r *http.Request, csId, why string) bool {
-	queue, ok := s.useQueue(w, r, csId)
-	if ok && !queue {
-		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
+// versionQueue returns the OCPP version of the charge station when its commands go
+// through the queue (queueVersion: an OCPP 1.6 or 2.0.1 charge station that booted), for
+// an operation that has no other way to the charge station. When they do not, the request
+// is answered (409 station_version_unsupported, followed by why) and false is reported.
+func (s *Server) versionQueue(w http.ResponseWriter, r *http.Request, csId, why string) (transport.OcppVersion, bool) {
+	version, err := s.queueVersion(r.Context(), csId)
+	if err != nil {
+		renderInternalError(w, r, "finding out how to send a command", err)
+		return "", false
 	}
-	return ok && queue
+	if version == "" {
+		_ = render.Render(w, r, ErrConflict(errorStationVersionUnsupported+": "+why))
+		return "", false
+	}
+	return version, true
 }
 
 // transferProtocol is the protocol of a request, "" when it names none.
@@ -161,32 +296,6 @@ func (s *Server) checkCommandPayload(version transport.OcppVersion, action strin
 		return fmt.Errorf("building the payload of a command: %w", err)
 	}
 	return s.commands.CheckPayload(version, action, raw)
-}
-
-// answerThroughQueue answers an operation that sends one command to the charge station
-// when the commands to the charge station go through the queue (queueFor): it queues
-// the action with the payload on behalf of a caller with the permission
-// cpms.connector.command and answers the command with the status code. It reports
-// whether it answered the request; when it did not, the operation answers in its own
-// way.
-func (s *Server) answerThroughQueue(w http.ResponseWriter, r *http.Request, csId string, code int, action string, payload any) bool {
-	return s.answerThroughQueueWithPermission(w, r, csId, tenancy.PermConnectorCommand, code, action, payload)
-}
-
-// answerThroughQueueWithPermission is answerThroughQueue for an operation whose caller
-// needs another permission (see enqueueWithPermission).
-func (s *Server) answerThroughQueueWithPermission(w http.ResponseWriter, r *http.Request, csId, permission string, code int, action string, payload any) bool {
-	queue, ok := s.useQueue(w, r, csId)
-	if !ok {
-		return true
-	}
-	if !queue {
-		return false
-	}
-	if cmd := s.enqueueWithPermission(w, r, csId, permission, action, payload); cmd != nil {
-		s.renderQueued(w, r, code, cmd)
-	}
-	return true
 }
 
 // refusedUnlessChargingAllowed answers an operation that starts charging, or reserves a
@@ -215,14 +324,6 @@ func renderQueuedOperation(w http.ResponseWriter, r *http.Request, cmd *store.Co
 	status := OperationResponseStatusPending
 	render.Status(r, http.StatusAccepted)
 	render.JSON(w, r, &OperationResponse{OperationId: &id, Status: &status})
-}
-
-// randomRequestId returns a request id for a command whose caller gave none: a
-// non-negative 31-bit number, like the transaction ids that the manager gives OCPP 1.6
-// charge stations.
-func randomRequestId() int {
-	//#nosec G404 - a request id does not require a secure random number generator
-	return int(rand.Int31())
 }
 
 // ocppDateTime is a time of a request as OCPP sends it: RFC 3339, in the offset that

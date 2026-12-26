@@ -5,6 +5,7 @@ package sessionrules
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -333,16 +334,29 @@ func (e *Evaluator) OnSessionEnergy(ctx context.Context, s SessionRef, sessionEn
 }
 
 // requestStop asks the charge station to stop the session: a command that waits in the
-// queue for Config.StopCommandTTL at most. Only OCPP 1.6 sessions can be stopped yet.
+// queue for Config.StopCommandTTL at most, RemoteStopTransaction for an OCPP 1.6 session
+// and RequestStopTransaction for an OCPP 2.0.1 one.
 func (e *Evaluator) requestStop(ctx context.Context, s SessionRef, rule *store.SessionRule) (*store.Command, error) {
-	if s.OcppVersion != transport.OcppVersion16 {
+	var action string
+	var payload []byte
+	var err error
+	switch s.OcppVersion {
+	case transport.OcppVersion16:
+		transactionId, convErr := strconv.Atoi(s.OcppTransactionId)
+		if convErr != nil {
+			return nil, fmt.Errorf("OCPP 1.6 transaction id %q: %w", s.OcppTransactionId, convErr)
+		}
+		action = "RemoteStopTransaction"
+		payload, err = json.Marshal(map[string]int{"transactionId": transactionId})
+	case transport.OcppVersion201:
+		if s.OcppTransactionId == "" {
+			return nil, errors.New("an OCPP 2.0.1 session without a transaction id cannot be stopped")
+		}
+		action = "RequestStopTransaction"
+		payload, err = json.Marshal(map[string]string{"transactionId": s.OcppTransactionId})
+	default:
 		return nil, fmt.Errorf("a session of %q cannot be stopped by session rule %s", s.OcppVersion, rule.Id)
 	}
-	transactionId, err := strconv.Atoi(s.OcppTransactionId)
-	if err != nil {
-		return nil, fmt.Errorf("OCPP 1.6 transaction id %q: %w", s.OcppTransactionId, err)
-	}
-	payload, err := json.Marshal(map[string]int{"transactionId": transactionId})
 	if err != nil {
 		return nil, err
 	}
@@ -350,8 +364,8 @@ func (e *Evaluator) requestStop(ctx context.Context, s SessionRef, rule *store.S
 	cmd := &store.Command{
 		OrgId:       s.OrgId,
 		StationKey:  s.StationKey,
-		OcppVersion: string(transport.OcppVersion16),
-		Action:      "RemoteStopTransaction",
+		OcppVersion: string(s.OcppVersion),
+		Action:      action,
 		Payload:     payload,
 		Actor:       &actor,
 	}

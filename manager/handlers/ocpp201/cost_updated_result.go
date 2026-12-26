@@ -33,6 +33,17 @@ func (h CostUpdatedResultHandler) HandleCallResult(ctx context.Context, chargeSt
 		slog.String("transactionId", req.TransactionId),
 		slog.Float64("totalCost", req.TotalCost))
 
+	// an answer that comes after the transaction got its final cost does not replace it
+	// with the cost so far
+	transaction, err := h.Store.FindTransactionSummary(ctx, chargeStationId, req.TransactionId)
+	if err != nil {
+		slog.Warn("failed to read the transaction of an acknowledged cost update, the cost is stored",
+			slog.String("chargeStationId", chargeStationId), slog.String("transactionId", req.TransactionId), "err", err)
+	} else if transaction != nil && transaction.Cost != nil && transaction.Cost.Final {
+		span.SetAttributes(attribute.Bool("cost_updated.after_final_cost", true))
+		return nil
+	}
+
 	if err := h.Store.UpdateTransactionCost(ctx, chargeStationId, req.TransactionId, req.TotalCost); err != nil {
 		return err
 	}

@@ -13,6 +13,10 @@ import (
 type Querier interface {
 	AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error)
 	AddMeterValues(ctx context.Context, arg AddMeterValuesParams) error
+	// The last seqNo of a transaction only goes up: no row is changed when the transaction
+	// has the seqNo or a higher one already. The row that is changed stays locked until the
+	// database transaction ends.
+	AdvanceTransactionSeqNo(ctx context.Context, arg AdvanceTransactionSeqNoParams) (int64, error)
 	// The enabled rules of a kind that an org has for itself and for what a session is
 	// matched by: its location, the token group and the token. A ref that is empty matches no
 	// rule. The rule of the narrowest scope comes first.
@@ -36,11 +40,13 @@ type Querier interface {
 	// password and its onboarding are cleared.
 	CompleteChargeStationApproval(ctx context.Context, arg CompleteChargeStationApprovalParams) error
 	CountAssetEvsesForLocation(ctx context.Context, locationID pgtype.UUID) (int64, error)
-	CountChargeStationEvents(ctx context.Context, chargeStationID string) (int64, error)
+	CountChargeStationEvents(ctx context.Context, arg CountChargeStationEventsParams) (int64, error)
 	CountChargeStationRecords(ctx context.Context, arg CountChargeStationRecordsParams) (int64, error)
 	// The same conditions as ListCommands.
 	CountCommands(ctx context.Context, arg CountCommandsParams) (int64, error)
+	// A row is one connector: (charge station, EVSE, connector) is the primary key.
 	CountConnectorsForOrgs(ctx context.Context, orgIds []pgtype.UUID) (int64, error)
+	CountDeviceModelVariables(ctx context.Context, arg CountDeviceModelVariablesParams) (int64, error)
 	CountDeviceReports(ctx context.Context, chargeStationID string) (int64, error)
 	CountInventoryConnectors(ctx context.Context, arg CountInventoryConnectorsParams) (int64, error)
 	CountInventoryLocations(ctx context.Context, orgID pgtype.UUID) (int64, error)
@@ -63,6 +69,8 @@ type Querier interface {
 	// transaction, the credit CDR of a CDR) inserts nothing and returns no row, instead of
 	// raising a unique violation that would abort an enclosing database transaction.
 	CreateCdr(ctx context.Context, arg CreateCdrParams) (Cdr, error)
+	// The org of a row is the org of its charge station when the row is written, or the
+	// legacy org when the charge station is not registered.
 	CreateOrUpdateDisplayMessage(ctx context.Context, arg CreateOrUpdateDisplayMessageParams) error
 	// A station that was registered at the same moment is left as it is (no row).
 	CreatePendingChargeStation(ctx context.Context, arg CreatePendingChargeStationParams) (int64, error)
@@ -93,6 +101,9 @@ type Querier interface {
 	DeleteChargeStationChangeAvailability(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationClearCache(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationDataTransfer(ctx context.Context, chargeStationID string) error
+	// Removes the keys from the settings of a charge station and keeps the others. Settings that
+	// are not a JSON object are left alone.
+	DeleteChargeStationSettingKeys(ctx context.Context, arg DeleteChargeStationSettingKeysParams) error
 	DeleteChargeStationSettings(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationTrigger(ctx context.Context, chargeStationID string) error
 	DeleteChargingProfileById(ctx context.Context, arg DeleteChargingProfileByIdParams) (int64, error)
@@ -105,6 +116,9 @@ type Querier interface {
 	// ambiguous without it.
 	DeleteCompletedCommandsBefore(ctx context.Context, arg DeleteCompletedCommandsBeforeParams) (int64, error)
 	DeleteConnectorPresenceForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	// Both tables in one statement.
+	DeleteDeviceModelForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
+	DeleteDeviceModelVariablesNotInReport(ctx context.Context, arg DeleteDeviceModelVariablesNotInReportParams) (int64, error)
 	DeleteDiagnosticsRequest(ctx context.Context, chargeStationID string) error
 	DeleteDisplayMessage(ctx context.Context, arg DeleteDisplayMessageParams) error
 	// The credentials of every org that expired first go first. The subquery has an alias only
@@ -116,6 +130,7 @@ type Querier interface {
 	DeleteLogRequest(ctx context.Context, chargeStationID string) error
 	DeleteMessageLogForOrg(ctx context.Context, orgID pgtype.UUID) (int64, error)
 	DeleteOcpiRegistration(ctx context.Context, token string) error
+	DeletePendingVariableMonitoring(ctx context.Context, arg DeletePendingVariableMonitoringParams) error
 	// The hostnames of a purged tenant go, unless a charge station that has the org key of
 	// the tenant in its station key is in another org now: it was transferred, and still
 	// connects through a hostname of this tenant.
@@ -135,6 +150,7 @@ type Querier interface {
 	// The tokens of the group leave it (ON DELETE SET NULL).
 	DeleteTokenGroup(ctx context.Context, id pgtype.UUID) error
 	DeleteUnlockConnectorRequest(ctx context.Context, chargeStationID string) error
+	DeleteUnreportedStationDisplayMessages(ctx context.Context, arg DeleteUnreportedStationDisplayMessagesParams) error
 	// Only a CA certificate that the org uploaded is deleted: an intermediate stays.
 	DeleteUploadedTrustAnchor(ctx context.Context, arg DeleteUploadedTrustAnchorParams) (int64, error)
 	DeleteVariableMonitoring(ctx context.Context, arg DeleteVariableMonitoringParams) error
@@ -145,8 +161,14 @@ type Querier interface {
 	// failed.
 	FailStaleTenantDataJobs(ctx context.Context, arg FailStaleTenantDataJobsParams) ([]TenantDataJob, error)
 	FindActiveTransaction(ctx context.Context, chargeStationID string) (Transaction, error)
+	// The transaction that runs on an EVSE of a charge station: the one that started last of
+	// those with the EVSE that have not stopped (one without a start time last, then by id).
+	FindActiveTransactionForEvse(ctx context.Context, arg FindActiveTransactionForEvseParams) (Transaction, error)
+	FindCommandByRequestId(ctx context.Context, arg FindCommandByRequestIdParams) (Command, error)
+	FindCompleteFullInventoryReportRequest(ctx context.Context, stationKey string) (DeviceModelReportRequest, error)
 	// The group of the token of the org with exactly the UID.
 	FindExactTokenGroup(ctx context.Context, arg FindExactTokenGroupParams) (TokenGroup, error)
+	FindOpenDeviceModelReportRequest(ctx context.Context, arg FindOpenDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
 	// The group with prefix_match that has the token with the longest UID that the presented
 	// UID starts with, ignoring case. The UID of the token is matched as plain text: %, _ and
 	// \ in it have no meaning. The C collation makes the order of two UIDs of the same length
@@ -196,10 +218,12 @@ type Querier interface {
 	GetChargingProfilesByStation(ctx context.Context, chargeStationID string) ([]ChargingProfile, error)
 	GetChargingProfilesByStationAndConnector(ctx context.Context, arg GetChargingProfilesByStationAndConnectorParams) ([]ChargingProfile, error)
 	GetCommand(ctx context.Context, id pgtype.UUID) (Command, error)
-	GetConnectorStatus(ctx context.Context, arg GetConnectorStatusParams) (ConnectorStatus, error)
+	GetDeviceModelReportRequest(ctx context.Context, arg GetDeviceModelReportRequestParams) (DeviceModelReportRequest, error)
+	GetDeviceModelVariable(ctx context.Context, arg GetDeviceModelVariableParams) (DeviceModelVariable, error)
 	GetDiagnosticsRequest(ctx context.Context, chargeStationID string) (DiagnosticsRequest, error)
 	GetDiagnosticsStatus(ctx context.Context, chargeStationID string) (DiagnosticsStatus, error)
 	GetDisplayMessage(ctx context.Context, arg GetDisplayMessageParams) (DisplayMessage, error)
+	GetEvseConnectorStatus(ctx context.Context, arg GetEvseConnectorStatusParams) (GetEvseConnectorStatusRow, error)
 	GetFile(ctx context.Context, id pgtype.UUID) (File, error)
 	GetFileCredential(ctx context.Context, id pgtype.UUID) (FileCredential, error)
 	GetFileCredentialByUsername(ctx context.Context, username string) (FileCredential, error)
@@ -257,10 +281,11 @@ type Querier interface {
 	GetTrustAnchorByFingerprintForShare(ctx context.Context, arg GetTrustAnchorByFingerprintForShareParams) (TenantTrustAnchor, error)
 	GetUnlockConnectorRequest(ctx context.Context, chargeStationID string) (UnlockConnectorRequest, error)
 	GetVariableMonitoring(ctx context.Context, arg GetVariableMonitoringParams) (VariableMonitoring, error)
+	GetVariableMonitoringByMonitorId(ctx context.Context, arg GetVariableMonitoringByMonitorIdParams) (VariableMonitoring, error)
 	HasSentCommand(ctx context.Context, stationKey string) (bool, error)
 	// The heartbeat finds the job only while it is running in the attempt of the caller.
 	HeartbeatTenantDataJob(ctx context.Context, arg HeartbeatTenantDataJobParams) (int64, error)
-	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error)
+	InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (InsertChargeStationEventRow, error)
 	InsertCommand(ctx context.Context, arg InsertCommandParams) error
 	InsertDeviceReport(ctx context.Context, arg InsertDeviceReportParams) (int32, error)
 	// The insert stores nothing, and returns no row, when the id or the object key is taken:
@@ -292,6 +317,8 @@ type Querier interface {
 	InsertTenantDataJob(ctx context.Context, arg InsertTenantDataJobParams) (TenantDataJob, error)
 	InsertTenantHostname(ctx context.Context, arg InsertTenantHostnameParams) error
 	InsertTrustAnchor(ctx context.Context, arg InsertTrustAnchorParams) (TenantTrustAnchor, error)
+	// The org of a row is the org of its charge station when the row is written.
+	InsertVariableMonitoring(ctx context.Context, arg InsertVariableMonitoringParams) (InsertVariableMonitoringRow, error)
 	// The last change of one timeline before a time.
 	LastStatusBefore(ctx context.Context, arg LastStatusBeforeParams) (ConnectorStatusHistory, error)
 	LatestTenantDataJob(ctx context.Context, arg LatestTenantDataJobParams) (TenantDataJob, error)
@@ -317,6 +344,9 @@ type Querier interface {
 	ListChargeStationChangeAvailabilities(ctx context.Context, arg ListChargeStationChangeAvailabilitiesParams) ([]ChargeStationChangeAvailability, error)
 	ListChargeStationClearCaches(ctx context.Context, arg ListChargeStationClearCachesParams) ([]ChargeStationClearCache, error)
 	ListChargeStationDataTransfers(ctx context.Context, arg ListChargeStationDataTransfersParams) ([]ChargeStationDataTransfer, error)
+	// The events of a charge station that the filter takes: a filter that is NULL takes every
+	// event. max_severity takes the events with a severity of at most that number (0 is the
+	// most severe): an event without a severity is left out.
 	ListChargeStationEvents(ctx context.Context, arg ListChargeStationEventsParams) ([]ChargeStationEvent, error)
 	// The state and status lists are never NULL: an empty list selects every state or
 	// status. A station without a status row has never connected.
@@ -329,7 +359,11 @@ type Querier interface {
 	// The rows of an org for a day, ordered byte by byte (COLLATE "C", as the other backends
 	// compare) so that the same rows always come in the same order.
 	ListConnectorPresence(ctx context.Context, arg ListConnectorPresenceParams) ([]ConnectorPresenceDay, error)
-	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ConnectorStatus, error)
+	ListConnectorStatuses(ctx context.Context, chargeStationID string) ([]ListConnectorStatusesRow, error)
+	// The variables of a charge station that the filter selects, ordered byte by byte (COLLATE
+	// "C", as the other backends compare) by their key; what is missing comes first. A
+	// max_rows of null is every row.
+	ListDeviceModelVariables(ctx context.Context, arg ListDeviceModelVariablesParams) ([]DeviceModelVariable, error)
 	ListDeviceReports(ctx context.Context, arg ListDeviceReportsParams) ([]DeviceReport, error)
 	ListDiagnosticsRequests(ctx context.Context, arg ListDiagnosticsRequestsParams) ([]DiagnosticsRequest, error)
 	ListDisplayMessages(ctx context.Context, chargeStationID string) ([]DisplayMessage, error)
@@ -419,6 +453,7 @@ type Querier interface {
 	// The intermediates of every org that an issuing CA signed, by id.
 	ListTrustAnchorsByIssuingCA(ctx context.Context, arg ListTrustAnchorsByIssuingCAParams) ([]TenantTrustAnchor, error)
 	ListVariableMonitoring(ctx context.Context, arg ListVariableMonitoringParams) ([]VariableMonitoring, error)
+	ListVariableMonitoringByCommand(ctx context.Context, arg ListVariableMonitoringByCommandParams) ([]VariableMonitoring, error)
 	// The default tariff of a location, with the row locked until the transaction ends.
 	LockAssetLocationDefaultTariff(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	// A charge station that moves to another org, with its EVSEs, their connectors, its
@@ -446,14 +481,18 @@ type Querier interface {
 	LookupChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) (ChargeStationCertificateDeletion, error)
 	LookupChargeStationCertificateQuery(ctx context.Context, chargeStationID string) (ChargeStationCertificateQuery, error)
 	MarkCommandSent(ctx context.Context, arg MarkCommandSentParams) (Command, error)
+	// A message of the CSMS that a report of the charge station names keeps what the CSMS set.
+	MarkCsmsDisplayMessageReported(ctx context.Context, arg MarkCsmsDisplayMessageReportedParams) error
 	// A credential is taken out of use in one statement that only finds it when it still has
 	// its hash, was not used and has not expired at used_at: of two callers the second one
 	// waits for the first and updates nothing.
 	MarkFileCredentialUsed(ctx context.Context, arg MarkFileCredentialUsedParams) (int64, error)
 	MarkOutboxEventPublished(ctx context.Context, arg MarkOutboxEventPublishedParams) error
+	MarkUnreportedCsmsDisplayMessagesMissing(ctx context.Context, arg MarkUnreportedCsmsDisplayMessagesMissingParams) error
 	// The EVSEs of a charge station that is moved or decommissioned. An EVSE that is already
 	// where the change would put it keeps its version.
 	MoveStationEvses(ctx context.Context, arg MoveStationEvsesParams) error
+	NextDisplayMessageId(ctx context.Context, chargeStationID string) (int32, error)
 	// The ids of a batch, taken from the sequence of the table before the batch is copied, so
 	// that the store can give each entry its id (COPY returns none).
 	NextMessageLogIds(ctx context.Context, count int32) ([]int64, error)
@@ -465,6 +504,7 @@ type Querier interface {
 	// not lock the whole table. The subquery has an alias only for sqlc, which would find
 	// published_at ambiguous without it.
 	PurgePublishedOutboxEventsBatch(ctx context.Context, publishedAt pgtype.Timestamptz) (int64, error)
+	PutDeviceModelReportRequest(ctx context.Context, arg PutDeviceModelReportRequestParams) error
 	// The frames of a station in a time range, the newest first, after the cursor when there
 	// is one. An empty array of actions or message types selects all of them. The paired form
 	// (only the Calls, each with its reply) is written by hand in message_log.go: sqlc types
@@ -581,7 +621,10 @@ type Querier interface {
 	// instances can write the same row in any order.
 	TouchConnectorPresence(ctx context.Context, arg TouchConnectorPresenceParams) error
 	TouchStationLastSeen(ctx context.Context, arg TouchStationLastSeenParams) error
+	TransactionExists(ctx context.Context, arg TransactionExistsParams) (bool, error)
+	TransferChargeStationEvents(ctx context.Context, arg TransferChargeStationEventsParams) error
 	TransferChargingProfiles(ctx context.Context, arg TransferChargingProfilesParams) error
+	TransferDisplayMessages(ctx context.Context, arg TransferDisplayMessagesParams) error
 	// A location only moves to another org when no other station and no EVSE of another
 	// station is at it: no row is changed otherwise. It loses its default tariff, which
 	// belongs to the old org.
@@ -591,6 +634,8 @@ type Querier interface {
 	TransferStationConnectors(ctx context.Context, arg TransferStationConnectorsParams) (int64, error)
 	TransferStationEvses(ctx context.Context, arg TransferStationEvsesParams) (int64, error)
 	TransferStationRow(ctx context.Context, arg TransferStationRowParams) error
+	// The monitors, the events and the display messages of a charge station go with it to its new org.
+	TransferVariableMonitoring(ctx context.Context, arg TransferVariableMonitoringParams) error
 	TransitionCommand(ctx context.Context, arg TransitionCommandParams) (Command, error)
 	// The key of the lock is a constant of the store (outboxRelayLockKey): a transaction
 	// that holds it is the only relay batch of every manager that shares the database.
@@ -623,11 +668,17 @@ type Querier interface {
 	UpdateTokenGroup(ctx context.Context, arg UpdateTokenGroupParams) (TokenGroup, error)
 	UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (Transaction, error)
 	UpdateTransactionDetails(ctx context.Context, arg UpdateTransactionDetailsParams) (int64, error)
+	UpdateVariableMonitoring(ctx context.Context, arg UpdateVariableMonitoringParams) (UpdateVariableMonitoringRow, error)
 	UpsertChargeStationStatus(ctx context.Context, arg UpsertChargeStationStatusParams) error
 	// The charging profile belongs to the org of its charge station, or to the legacy org
 	// when the charge station is not registered.
 	UpsertChargingProfile(ctx context.Context, arg UpsertChargingProfileParams) error
 	UpsertConnectorStatus(ctx context.Context, arg UpsertConnectorStatusParams) error
+	// The rows come as one JSON array of objects (the columns below, without the org and the
+	// charge station), so that a part of a report is stored in one statement. A field that is
+	// null does not replace what is stored; the report of a row is only replaced by a report;
+	// a WriteOnly attribute never keeps a value. Each key comes at most once in rows.
+	UpsertDeviceModelVariables(ctx context.Context, arg UpsertDeviceModelVariablesParams) error
 	UpsertDiagnosticsRequest(ctx context.Context, arg UpsertDiagnosticsRequestParams) error
 	UpsertDiagnosticsStatus(ctx context.Context, arg UpsertDiagnosticsStatusParams) error
 	UpsertFirmwareUpdateRequest(ctx context.Context, arg UpsertFirmwareUpdateRequestParams) error
@@ -637,9 +688,11 @@ type Querier interface {
 	UpsertLogRequest(ctx context.Context, arg UpsertLogRequestParams) error
 	UpsertLogStatus(ctx context.Context, arg UpsertLogStatusParams) error
 	UpsertPublishFirmwareStatus(ctx context.Context, arg UpsertPublishFirmwareStatusParams) error
+	UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error)
+	// Any other message that a report names is stored as the charge station has it; a
+	// message of the CSMS is left alone.
+	UpsertStationDisplayMessage(ctx context.Context, arg UpsertStationDisplayMessageParams) error
 	UpsertToken(ctx context.Context, arg UpsertTokenParams) (Token, error)
-	UpsertVariableMonitoring(ctx context.Context, arg UpsertVariableMonitoringParams) (int32, error)
-	UpsertVariableMonitoringWithId(ctx context.Context, arg UpsertVariableMonitoringWithIdParams) error
 }
 
 var _ Querier = (*Queries)(nil)

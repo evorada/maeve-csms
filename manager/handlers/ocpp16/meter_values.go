@@ -163,47 +163,27 @@ func (m MeterValuesHandler) findTransaction(ctx context.Context, chargeStationId
 }
 
 // sessionUpdatedEvent is the session.updated event of the meter values of a known
-// transaction, in the org of the transaction (sessionOrgId). cost is the cost so far
-// that was worked out with the message; nil when there is none.
+// transaction, in the org of the transaction (sessions.EventOrgId). cost is the cost so
+// far that was worked out with the message; nil when there is none.
 func sessionUpdatedEvent(chargeStationId string, ocppTransactionId, connectorId int, transaction *store.Transaction,
 	meterValues []store.MeterValue, cost *rating.Result) events.Event {
 	readings := newestReadings(meterValues)
-	data := events.SessionUpdatedData{
+	updated := sessions.Updated{
 		StationKey:        chargeStationId,
-		StationId:         events.StationId(chargeStationId),
-		TransactionId:     transaction.TransactionId,
 		OcppTransactionId: strconv.Itoa(ocppTransactionId),
+		Transaction:       transaction,
 		EvseId:            transaction.EvseId,
 		ConnectorId:       transaction.ConnectorId,
-		SampledAt:         readings.sampledAt.UTC(),
-		MeterWh:           readings.meterWh,
-		PowerW:            readings.powerW,
-		SocPercent:        readings.socPercent,
-		Cost:              sessions.EventCost(cost),
+		Readings:          readings,
+		EnergyWh:          sessionEnergyWh(transaction, readings.MeterWh),
+		Cost:              cost,
 	}
 	// OCPP 1.6 has no EVSEs: the connector id is used for both
-	if data.ConnectorId == nil && connectorId > 0 {
-		data.ConnectorId = &connectorId
-		data.EvseId = &connectorId
+	if updated.ConnectorId == nil && connectorId > 0 {
+		updated.ConnectorId = &connectorId
+		updated.EvseId = &connectorId
 	}
-	data.EnergyWh = sessionEnergyWh(transaction, readings.meterWh)
-	return events.Event{
-		Type:         events.TypeSessionUpdated,
-		OrgId:        sessionOrgId(transaction),
-		StationKey:   chargeStationId,
-		ResourceType: events.ResourceSession,
-		ResourceId:   transaction.TransactionId,
-		Actor:        events.StationActor(chargeStationId),
-		Data:         data,
-	}
-}
-
-// sessionReadings are the newest readings of a connector in a MeterValues.req.
-type sessionReadings struct {
-	sampledAt  time.Time // time of the newest meter value
-	meterWh    *int64    // energy register (Wh)
-	powerW     *float64  // active power imported (W)
-	socPercent *float64  // state of charge of the EV (%)
+	return sessions.UpdatedEvent(updated)
 }
 
 // newestReadings returns, for each reading, the value of the newest meter value that
@@ -211,8 +191,8 @@ type sessionReadings struct {
 // The energy register and the power are the totals of the connector: samples at
 // another location than the outlet or of one phase are not used. A reading that no
 // meter value has, or not in a unit that can be converted, stays nil.
-func newestReadings(meterValues []store.MeterValue) sessionReadings {
-	var readings sessionReadings
+func newestReadings(meterValues []store.MeterValue) sessions.Readings {
+	var readings sessions.Readings
 	var meterAt, powerAt, socAt time.Time
 	for _, mv := range meterValues {
 		// convertMeterValue only keeps meter values whose time parses
@@ -220,18 +200,18 @@ func newestReadings(meterValues []store.MeterValue) sessionReadings {
 		if err != nil {
 			continue
 		}
-		if !at.Before(readings.sampledAt) {
-			readings.sampledAt = at
+		if !at.Before(readings.SampledAt) {
+			readings.SampledAt = at
 		}
 		for _, sv := range mv.SampledValues {
 			if wh, ok := connectorEnergyRegisterWh(sv); ok && !at.Before(meterAt) {
-				meterAt, readings.meterWh = at, &wh
+				meterAt, readings.MeterWh = at, &wh
 			}
 			if w, ok := connectorPowerW(sv); ok && !at.Before(powerAt) {
-				powerAt, readings.powerW = at, &w
+				powerAt, readings.PowerW = at, &w
 			}
 			if percent, ok := stateOfChargePercent(sv); ok && !at.Before(socAt) {
-				socAt, readings.socPercent = at, &percent
+				socAt, readings.SocPercent = at, &percent
 			}
 		}
 	}

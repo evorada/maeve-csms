@@ -14,6 +14,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/config"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/status"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 )
@@ -46,6 +47,10 @@ func TestConfigureStatusHistory(t *testing.T) {
 		handler, ok := routerOf(t, settings.Ocpp16Handler).CallRoutes["StatusNotification"].Handler.(ocpp16.StatusNotificationHandler)
 		require.True(t, ok)
 		assert.Same(t, recorder, handler.Recorder)
+		// and so does the one of OCPP 2.0.1
+		handler201, ok := routerOf(t, settings.Ocpp201Handler).CallRoutes["StatusNotification"].Handler.(ocpp201.StatusNotificationHandler)
+		require.True(t, ok)
+		assert.Same(t, recorder, handler201.Recorder)
 		// and so does what tracks the connections of the stations
 		require.NotNil(t, settings.Connectivity)
 		assert.Same(t, recorder, settings.Connectivity.History)

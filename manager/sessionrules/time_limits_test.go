@@ -576,25 +576,46 @@ func TestEnforceTimeLimitsGoesOnAfterASessionFails(t *testing.T) {
 	})
 }
 
-// An OCPP 2.0.1 session cannot be stopped yet: its stop is recorded and published, and
-// the pass goes on.
+// An OCPP 2.0.1 session over its time limit is stopped with a RequestStopTransaction of
+// the id that the charge station gave the transaction. Whether it charges is told by the
+// charging state that the charge station reported for it, else by its connector.
 func TestEnforceTimeLimitsOfAnOcpp201Session(t *testing.T) {
 	f, _ := newTimeFixture(t)
 	f.ocppVersion(testStation, "2.0.1")
 	f.timeRule(testOrg, store.SessionRuleScopeOrg, "", `{"max_duration_s": 3600, "dry_run": false}`)
-	require.NoError(t, f.store.CreateTransaction(f.ctx, testStation, "tx-201", "TAG1", "ISO14443", nil, 0, false))
 	start := sessionStart
-	require.NoError(t, f.store.UpdateTransactionDetails(f.ctx, testStation, "tx-201",
-		&store.TransactionDetails{StartedAt: &start, ConnectorId: ptr(1)}))
+	for id, state := range map[string]*string{"tx-201": nil, "tx-202": ptr("Charging"), "tx-203": ptr("SuspendedEV"),
+		"tx-204": ptr("EVConnected")} {
+		require.NoError(t, f.store.CreateTransaction(f.ctx, testStation, id, "TAG1", "ISO14443", nil, 0, false))
+		require.NoError(t, f.store.UpdateTransactionDetails(f.ctx, testStation, id,
+			&store.TransactionDetails{StartedAt: &start, ConnectorId: ptr(1), ChargingState: state}))
+	}
+	// the connector tells only for the session without a charging state
 	f.connector(testStation, 1, store.ConnectorStatusCharging)
 
 	f.enforce(utc(2026, 12, 10, 12, 0))
-	assert.Empty(t, f.commands())
+	stopped := map[string]string{}
+	for _, cmd := range f.commands() {
+		assert.Equal(t, "RequestStopTransaction", cmd.Action)
+		assert.Equal(t, "ocpp2.0.1", cmd.OcppVersion)
+		var payload struct {
+			TransactionId string `json:"transactionId"`
+		}
+		require.NoError(t, json.Unmarshal(cmd.Payload, &payload))
+		stopped[payload.TransactionId] = cmd.Id
+	}
+	assert.Len(t, stopped, 2)
+	assert.Contains(t, stopped, "tx-201", "charging by its connector")
+	assert.Contains(t, stopped, "tx-202", "charging by its charging state")
 	recorded := f.ruleEvents()
-	require.Len(t, recorded, 1)
-	assert.Equal(t, store.SessionRuleStageStop, recorded[0].Stage)
-	assert.Nil(t, recorded[0].CommandId)
-	assert.Len(t, f.events.Take(t), 1)
+	require.Len(t, recorded, 2, "the idle sessions are left alone")
+	for _, evt := range recorded {
+		assert.Equal(t, store.SessionRuleStageStop, evt.Stage)
+		require.NotNil(t, evt.TransactionId)
+		require.NotNil(t, evt.CommandId)
+		assert.Equal(t, stopped[*evt.TransactionId], *evt.CommandId)
+	}
+	assert.Len(t, f.events.Take(t), 2)
 
 	t.Run("a charge station that has not booted", func(t *testing.T) {
 		f, _ := newTimeFixture(t)

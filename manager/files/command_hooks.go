@@ -35,7 +35,7 @@ const (
 	newUploadHost = "new"
 )
 
-// The OCPP 1.6 actions that move a file.
+// The actions that move a file.
 const (
 	actionUpdateFirmware       = "UpdateFirmware"
 	actionSignedUpdateFirmware = "SignedUpdateFirmware"
@@ -44,11 +44,11 @@ const (
 )
 
 // maxOcppLocation is the most characters of the location of SignedUpdateFirmware and of
-// GetLog (string[0..512] in OCPP 1.6).
+// GetLog in OCPP 1.6, and of UpdateFirmware and GetLog in OCPP 2.0.1 (string[0..512]).
 const maxOcppLocation = 512
 
-// transfer says where the payload of a command of an OCPP 1.6 action names the file that
-// the command moves.
+// transfer says where the payload of a command of an action names the file that the
+// command moves.
 type transfer struct {
 	// location is the path of the URL in the payload
 	location []string
@@ -61,15 +61,28 @@ type transfer struct {
 	retrieve []string
 }
 
-var transfers = map[string]transfer{
-	actionUpdateFirmware:       {location: []string{"location"}, retrieve: []string{"retrieveDate"}},
-	actionSignedUpdateFirmware: {location: []string{"firmware", "location"}, maxLen: maxOcppLocation, retrieve: []string{"firmware", "retrieveDateTime"}},
-	actionGetDiagnostics:       {location: []string{"location"}, upload: store.FileKindDiagnostics},
-	actionGetLog:               {location: []string{"log", "remoteLocation"}, upload: store.FileKindLog, maxLen: maxOcppLocation},
+// transfers are the transfers of the actions that move a file, by OCPP version.
+var transfers = map[transport.OcppVersion]map[string]transfer{
+	transport.OcppVersion16: {
+		actionUpdateFirmware:       {location: []string{"location"}, retrieve: []string{"retrieveDate"}},
+		actionSignedUpdateFirmware: {location: []string{"firmware", "location"}, maxLen: maxOcppLocation, retrieve: []string{"firmware", "retrieveDateTime"}},
+		actionGetDiagnostics:       {location: []string{"location"}, upload: store.FileKindDiagnostics},
+		actionGetLog:               {location: []string{"log", "remoteLocation"}, upload: store.FileKindLog, maxLen: maxOcppLocation},
+	},
+	transport.OcppVersion201: {
+		actionUpdateFirmware: {location: []string{"firmware", "location"}, maxLen: maxOcppLocation, retrieve: []string{"firmware", "retrieveDateTime"}},
+		actionGetLog:         {location: []string{"log", "remoteLocation"}, upload: store.FileKindLog, maxLen: maxOcppLocation},
+	},
+}
+
+// transferOf returns the transfer of the command, and whether its action moves a file.
+func transferOf(cmd *store.Command) (transfer, bool) {
+	t, ok := transfers[transport.OcppVersion(cmd.OcppVersion)][cmd.Action]
+	return t, ok
 }
 
 // referenceFields says where a reference is taken, for the errors.
-const referenceFields = "the location of an OCPP 1.6 UpdateFirmware (location), SignedUpdateFirmware (firmware.location), GetDiagnostics (location) or GetLog (log.remoteLocation)"
+const referenceFields = "the location of an OCPP 1.6 UpdateFirmware (location), SignedUpdateFirmware (firmware.location), GetDiagnostics (location) or GetLog (log.remoteLocation), and of an OCPP 2.0.1 UpdateFirmware (firmware.location) or GetLog (log.remoteLocation)"
 
 // FileReference returns the reference to a firmware image for the payload of a command;
 // protocol "" names none.
@@ -322,8 +335,9 @@ func (s *Service) checkNotPurged(ctx context.Context, orgId string) error {
 	return nil
 }
 
-// CommandHooks turn the references to files in the payloads of the OCPP 1.6 commands that
-// move a file (UpdateFirmware, SignedUpdateFirmware, GetDiagnostics, GetLog) into URLs:
+// CommandHooks turn the references to files in the payloads of the commands that move a
+// file (OCPP 1.6 UpdateFirmware, SignedUpdateFirmware, GetDiagnostics and GetLog, OCPP
+// 2.0.1 UpdateFirmware and GetLog) into URLs:
 // Preprocess checks them when a command is queued, Resolve makes the URL when it is sent.
 // They take the file service from Files for each command and never keep it. The station
 // of a command belongs to the org of the command.
@@ -345,16 +359,16 @@ type CommandHooks struct {
 // default protocol of its action; ftp and ftps need the FTP ingress
 // (ErrProtocolNotAvailable).
 //
-// A reference anywhere else, or in a command of another OCPP version, is
-// ErrInvalidReference; while there is no file service it is ErrNotReady.
+// A reference anywhere else is ErrInvalidReference; while there is no file service it is
+// ErrNotReady.
 func (h *CommandHooks) Preprocess(ctx context.Context, cmd *store.Command) error {
 	paths, err := referencePaths(cmd.Payload)
 	if err != nil || len(paths) == 0 {
 		// a payload that is not JSON is refused by the check of its schema
 		return nil
 	}
-	t, ok := transfers[cmd.Action]
-	if !ok || cmd.OcppVersion != string(transport.OcppVersion16) || len(paths) != 1 || paths[0] != strings.Join(t.location, ".") {
+	t, ok := transferOf(cmd)
+	if !ok || len(paths) != 1 || paths[0] != strings.Join(t.location, ".") {
 		return fmt.Errorf("%w: a reference to a file is taken in %s only", ErrInvalidReference, referenceFields)
 	}
 	text, _ := stringAt(cmd.Payload, t.location)
@@ -432,8 +446,8 @@ func (h *CommandHooks) Preprocess(ctx context.Context, cmd *store.Command) error
 // take. A lifetime longer than MaxURLLifetime is cut to it. Each send makes a new FTP
 // credential, and the one of the send before stops working.
 func (h *CommandHooks) Resolve(ctx context.Context, cmd *store.Command) (json.RawMessage, error) {
-	t, ok := transfers[cmd.Action]
-	if !ok || cmd.OcppVersion != string(transport.OcppVersion16) {
+	t, ok := transferOf(cmd)
+	if !ok {
 		return cmd.Payload, nil
 	}
 	text, ok := stringAt(cmd.Payload, t.location)

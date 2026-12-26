@@ -3,24 +3,29 @@ paths:
     post:
       summary: Request diagnostics from charge station
       description: |
-        Initiates a diagnostics upload from the specified charge station (OCPP 1.6).
-        The charge station will collect diagnostics and upload them to the provided
-        location.
+        Initiates a diagnostics upload from the specified charge station (OCPP 1.6
+        GetDiagnostics, OCPP 2.0.1 GetLog of the DiagnosticsLog). The charge station will
+        collect diagnostics and upload them to the provided location.
 
         For an OCPP 1.6 charge station the request becomes a `GetDiagnostics` command of the
         command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station (the name of the file it uploads) is
         the result of the command. The diagnostics status says `Uploading` once the charge
-        station answered; for other charge stations it says so at once.
+        station answered; for other charge stations it says so at once. An OCPP 2.0.1 charge
+        station gets a `GetLog` command of `logType` `DiagnosticsLog` with a random
+        `requestId`: `log.remoteLocation` is `location`, `log.oldestTimestamp` `startTime` and
+        `log.latestTimestamp` `stopTime`.
 
-        Without `location` an OCPP 1.6 charge station uploads into the file store: a pending
-        file of kind `diagnostics` of the org of the charge station is made for the command
-        (`progress.fileId`), and the command names it by the reference
-        `cpms-upload://{fileId}`. The URL that the charge station gets, over `uploadProtocol`
-        or the default of the manager for the action, with its credential, is made each time
-        the command is sent and is never stored. `progress.state` follows the
-        `DiagnosticsStatusNotification`s of the charge station, and becomes `Uploaded` when
-        the upload arrives; the file is then available through `GET /files/{fileId}`.
+        Without `location` an OCPP 1.6 or 2.0.1 charge station uploads into the file store: a
+        pending file of the org of the charge station is made for the command
+        (`progress.fileId`), of kind `diagnostics` for `GetDiagnostics` and `log` for
+        `GetLog`, and the command names it by the reference `cpms-upload://{fileId}`. The URL
+        that the charge station gets, over `uploadProtocol` or the default of the manager for
+        the action, with its credential, is made each time the command is sent and is never
+        stored. `progress.state` follows the `DiagnosticsStatusNotification`s of the charge
+        station (OCPP 2.0.1: the `LogStatusNotification`s with the request id of the command,
+        which `progress.notifications` keeps as they came), and becomes `Uploaded` when the
+        upload arrives; the file is then available through `GET /files/{fileId}`.
       operationId: requestChargeStationDiagnostics
       x-permission: cpms.connector.command
       parameters:
@@ -41,12 +46,12 @@ paths:
         '202':
           description: |
             Accepted - diagnostics request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
-            the body, and `Location` names it. For other charge stations, and when the
-            storage engine of the manager does not keep commands, the body is empty.
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command,
+            which is the body, and `Location` names it. For other charge stations, and when
+            the storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -55,9 +60,9 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
-            `invalid_payload` (followed by the schema error) when the request does not make
-            a valid OCPP call. A protocol of the upload goes without a location only. For an upload into
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error
+            starts with `invalid_payload` (followed by the schema error) when the request
+            does not make a valid OCPP call. A protocol of the upload goes without a location only. For an upload into
             the file store the error starts with `files_disabled` when the manager keeps no
             files, and with `protocol_unavailable` for `ftp` or `ftps` while the FTP ingress
             of the manager is off.
@@ -87,8 +92,8 @@ paths:
           description: |
             The OCPP version of the charge station could not be found when the command
             was queued (error `station_version_unknown`), or an upload into the file store
-            is asked of a charge station that is not an OCPP 1.6 charge station (error
-            `station_version_unsupported`)
+            is asked of a charge station that is not an OCPP 1.6 or 2.0.1 charge station that
+            booted (error `station_version_unsupported`)
           content:
             application/json:
               schema:
@@ -155,16 +160,17 @@ paths:
         Initiates a log upload from the specified charge station (OCPP 1.6 security
         extension and OCPP 2.0.1 GetLog).
 
-        For an OCPP 1.6 charge station the request becomes a `GetLog` command of the command
-        queue (`GET /commands/{commandId}`): it is sent when the charge station is connected,
-        and the answer of the charge station is the result of the command. The log status
-        changes when the charge station reports it (`LogStatusNotification`); for other
-        charge stations it says `Uploading` at once.
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `GetLog` command of the
+        command queue (`GET /commands/{commandId}`): it is sent when the charge station is
+        connected, and the answer of the charge station is the result of the command. The
+        `LogStatusNotification`s with the `requestId` of the command become its progress
+        (OCPP 2.0.1: `progress.notifications` keeps them as they came). The log status
+        changes when the charge station reports it; for other charge stations it says
+        `Uploading` at once.
 
-        Without `log.remoteLocation` an OCPP 1.6 charge station uploads into the file store,
-        as for `POST /cs/{csId}/diagnostics`, into a file of kind `log`; the
-        `LogStatusNotification`s with the `requestId` of the command become its progress.
-        Without `requestId` the command gets a random one.
+        Without `log.remoteLocation` an OCPP 1.6 or 2.0.1 charge station uploads into the file
+        store, as for `POST /cs/{csId}/diagnostics`, into a file of kind `log`. Without
+        `requestId` the command gets a random one.
       operationId: requestChargeStationLogs
       x-permission: cpms.connector.command
       parameters:
@@ -185,12 +191,12 @@ paths:
         '202':
           description: |
             Accepted - log request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
-            the body, and `Location` names it. For other charge stations, and when the
-            storage engine of the manager does not keep commands, the body is empty.
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command,
+            which is the body, and `Location` names it. For other charge stations, and when
+            the storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -199,9 +205,9 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
-            `invalid_payload` (followed by the schema error) when the request does not make
-            a valid OCPP call. A protocol of the upload goes without a location only. For an upload into
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error
+            starts with `invalid_payload` (followed by the schema error) when the request
+            does not make a valid OCPP call. A protocol of the upload goes without a location only. For an upload into
             the file store the error starts with `files_disabled` when the manager keeps no
             files, and with `protocol_unavailable` for `ftp` or `ftps` while the FTP ingress
             of the manager is off.
@@ -231,8 +237,8 @@ paths:
           description: |
             The OCPP version of the charge station could not be found when the command
             was queued (error `station_version_unknown`), or an upload into the file store
-            is asked of a charge station that is not an OCPP 1.6 charge station (error
-            `station_version_unsupported`)
+            is asked of a charge station that is not an OCPP 1.6 or 2.0.1 charge station that
+            booted (error `station_version_unsupported`)
           content:
             application/json:
               schema:

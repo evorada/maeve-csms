@@ -434,6 +434,8 @@ func (s *Server) UpdateAssetLocation(w http.ResponseWriter, r *http.Request, loc
 	}
 
 	var loc *store.AssetLocation
+	// the org whose tariffs the update changed; "" when it changed none
+	var tariffsOf string
 	err := s.store.RunInTx(r.Context(), func(ctx context.Context) error {
 		current, err := s.lookupLocation(ctx, p, locationId.String())
 		if err != nil {
@@ -458,6 +460,9 @@ func (s *Server) UpdateAssetLocation(w http.ResponseWriter, r *http.Request, loc
 		if err := s.checkLocation(ctx, loc, in.OrgId); err != nil {
 			return err
 		}
+		if !sameRef(loc.DefaultTariffRef, current.DefaultTariffRef) {
+			tariffsOf = current.OrgId
+		}
 		if err := s.store.UpdateAssetLocation(ctx, loc); err != nil {
 			if errors.Is(err, store.ErrAlreadyExists) {
 				return answerWith(ErrConflict(errorAlreadyExists + ": the party already has another location with this ocpi_id"))
@@ -470,6 +475,9 @@ func (s *Server) UpdateAssetLocation(w http.ResponseWriter, r *http.Request, loc
 		renderAssetError(w, r, "location", err)
 		return
 	}
+	// shortcut: all the OCPP 2.0.1 stations of the org are configured, not only those at
+	// the location; narrow it down when an org has many stations
+	s.syncOrg(r.Context(), tariffsOf)
 	s.renderLocation(w, r, http.StatusOK, loc, nil)
 }
 

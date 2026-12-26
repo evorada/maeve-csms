@@ -200,6 +200,26 @@ func (q *Queries) DeleteChargeStationDataTransfer(ctx context.Context, chargeSta
 	return err
 }
 
+const DeleteChargeStationSettingKeys = `-- name: DeleteChargeStationSettingKeys :exec
+UPDATE charge_station_settings
+SET settings = settings - $1::text[], updated_at = NOW()
+WHERE charge_station_id = $2
+  AND jsonb_typeof(settings) = 'object'
+  AND settings ?| $1::text[]
+`
+
+type DeleteChargeStationSettingKeysParams struct {
+	SettingKeys     []string `db:"setting_keys" json:"setting_keys"`
+	ChargeStationID string   `db:"charge_station_id" json:"charge_station_id"`
+}
+
+// Removes the keys from the settings of a charge station and keeps the others. Settings that
+// are not a JSON object are left alone.
+func (q *Queries) DeleteChargeStationSettingKeys(ctx context.Context, arg DeleteChargeStationSettingKeysParams) error {
+	_, err := q.db.Exec(ctx, DeleteChargeStationSettingKeys, arg.SettingKeys, arg.ChargeStationID)
+	return err
+}
+
 const DeleteChargeStationSettings = `-- name: DeleteChargeStationSettings :exec
 DELETE FROM charge_station_settings WHERE charge_station_id = $1
 `

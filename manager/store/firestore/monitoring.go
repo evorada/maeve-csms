@@ -147,6 +147,20 @@ func (s *Store) ListVariableMonitoring(ctx context.Context, chargeStationId stri
 	return results, nil
 }
 
+// GetVariableMonitoringByMonitorId is not implemented: the monitors of a charge station
+// are not kept by the id that the charge station gave them.
+func (s *Store) GetVariableMonitoringByMonitorId(context.Context, string, int) (*store.VariableMonitoringConfig, error) {
+	return nil, store.ErrNotImplemented
+}
+
+func (s *Store) UpsertReportedVariableMonitoring(context.Context, string, []*store.VariableMonitoringConfig) error {
+	return store.ErrNotImplemented
+}
+
+func (s *Store) ListVariableMonitoringByCommand(context.Context, string, string) ([]*store.VariableMonitoringConfig, error) {
+	return nil, store.ErrNotImplemented
+}
+
 // Charge Station Events
 
 type firestoreChargeStationEvent struct {
@@ -160,6 +174,16 @@ type firestoreChargeStationEvent struct {
 	VariableId      *string `firestore:"variableId,omitempty"`
 	Cleared         bool    `firestore:"cleared"`
 	CreatedAt       string  `firestore:"createdAt"`
+	// what an OCPP 2.0.1 NotifyEvent adds; documents stored before have none of it
+	EventId              *int    `firestore:"eventId,omitempty"`
+	Trigger              *string `firestore:"trigger,omitempty"`
+	NotificationType     *string `firestore:"notificationType,omitempty"`
+	ActualValue          *string `firestore:"actualValue,omitempty"`
+	Severity             *int    `firestore:"severity,omitempty"`
+	EvseId               *int    `firestore:"evseId,omitempty"`
+	ConnectorId          *int    `firestore:"connectorId,omitempty"`
+	TransactionId        *string `firestore:"transactionId,omitempty"`
+	VariableMonitoringId *int    `firestore:"variableMonitoringId,omitempty"`
 }
 
 func (s *Store) AddChargeStationEvent(ctx context.Context, chargeStationId string, event *store.ChargeStationEvent) error {
@@ -176,6 +200,16 @@ func (s *Store) AddChargeStationEvent(ctx context.Context, chargeStationId strin
 		VariableId:      event.VariableId,
 		Cleared:         event.Cleared,
 		CreatedAt:       time.Now().Format(time.RFC3339),
+
+		EventId:              event.EventId,
+		Trigger:              event.Trigger,
+		NotificationType:     event.NotificationType,
+		ActualValue:          event.ActualValue,
+		Severity:             event.Severity,
+		EvseId:               event.EvseId,
+		ConnectorId:          event.ConnectorId,
+		TransactionId:        event.TransactionId,
+		VariableMonitoringId: event.VariableMonitoringId,
 	}
 
 	_, _, err := collection.Add(ctx, doc)
@@ -185,7 +219,12 @@ func (s *Store) AddChargeStationEvent(ctx context.Context, chargeStationId strin
 	return nil
 }
 
-func (s *Store) ListChargeStationEvents(ctx context.Context, chargeStationId string, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+// ListChargeStationEvents cannot filter the events: a filter that is not empty is
+// ErrNotImplemented.
+func (s *Store) ListChargeStationEvents(ctx context.Context, chargeStationId string, filter store.ChargeStationEventFilter, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+	if !filter.Empty() {
+		return nil, 0, store.ErrNotImplemented
+	}
 	collection := s.client.Collection("ChargeStations").Doc(chargeStationId).Collection("Events")
 
 	// Get total count
@@ -236,6 +275,16 @@ func (s *Store) ListChargeStationEvents(ctx context.Context, chargeStationId str
 			ComponentId:     doc.ComponentId,
 			VariableId:      doc.VariableId,
 			Cleared:         doc.Cleared,
+
+			EventId:              doc.EventId,
+			Trigger:              doc.Trigger,
+			NotificationType:     doc.NotificationType,
+			ActualValue:          doc.ActualValue,
+			Severity:             doc.Severity,
+			EvseId:               doc.EvseId,
+			ConnectorId:          doc.ConnectorId,
+			TransactionId:        doc.TransactionId,
+			VariableMonitoringId: doc.VariableMonitoringId,
 		}
 
 		if ts, err := time.Parse(time.RFC3339, doc.Timestamp); err == nil {

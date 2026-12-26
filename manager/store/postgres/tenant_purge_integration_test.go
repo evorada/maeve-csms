@@ -154,7 +154,6 @@ var (
 		`INSERT INTO connector_status (charge_station_id, connector_id, status) VALUES ($1, 1, 'Available')`,
 		`INSERT INTO diagnostics_request (charge_station_id, location) VALUES ($1, 'ftp://diagnostics.example.com')`,
 		`INSERT INTO diagnostics_status (charge_station_id) VALUES ($1)`,
-		`INSERT INTO display_messages (charge_station_id, message_id, priority, content, format) VALUES ($1, 1, 'NormalCycle', 'Hello', 'ASCII')`,
 		`INSERT INTO firmware_update_request (charge_station_id, location) VALUES ($1, 'ftp://firmware.example.com')`,
 		`INSERT INTO firmware_update_status (charge_station_id) VALUES ($1)`,
 		`INSERT INTO log_request (charge_station_id, log_type, request_id, remote_location) VALUES ($1, 'DiagnosticsLog', 1, 'ftp://log.example.com')`,
@@ -169,11 +168,15 @@ var (
 	purgeTestRegisteredStationRows = []string{
 		`INSERT INTO charge_station_certificates (charge_station_id, certificate_type, certificate, certificate_id, certificate_installation_status, send_after)
 			VALUES ($1, 'V2GRootCertificate', 'PEM', 'certificate', 'Pending', NOW())`,
-		`INSERT INTO charge_station_event (charge_station_id, timestamp, event_type) VALUES ($1, NOW(), 'Alerting')`,
+		`INSERT INTO charge_station_event (org_id, charge_station_id, timestamp, event_type)
+			SELECT cs.org_id, cs.charge_station_id, NOW(), 'Alerting' FROM charge_stations cs WHERE cs.charge_station_id = $1`,
 		`INSERT INTO charge_station_runtime (charge_station_id, ocpp_version) VALUES ($1, '1.6')`,
 		`INSERT INTO charge_station_triggers (charge_station_id, message_type, trigger_status, send_after) VALUES ($1, 'Heartbeat', 'Pending', NOW())`,
 		`INSERT INTO device_report (charge_station_id, request_id, generated_at) VALUES ($1, 1, NOW())`,
-		`INSERT INTO variable_monitoring (charge_station_id, component_name, variable_name, monitor_type, value) VALUES ($1, 'EVSE', 'Power', 'UpperThreshold', 1.5)`,
+		`INSERT INTO display_messages (org_id, charge_station_id, message_id, priority, content, format)
+			SELECT cs.org_id, cs.charge_station_id, 900, 'NormalCycle', 'Hello', 'ASCII' FROM charge_stations cs WHERE cs.charge_station_id = $1`,
+		`INSERT INTO variable_monitoring (org_id, charge_station_id, component_name, variable_name, monitor_type, value)
+			SELECT cs.org_id, cs.charge_station_id, 'EVSE', 'Power', 'UpperThreshold', 1.5 FROM charge_stations cs WHERE cs.charge_station_id = $1`,
 	}
 	// the meter values of a session, of both kinds. $1 is the station key, $2 the
 	// transaction and $3 the org of the session
@@ -503,7 +506,7 @@ func TestEveryForeignKeyIsDecidedForThePurge(t *testing.T) {
 		"asset_locations(default_tariff_ref) -> tariffs(id) ON DELETE RESTRICT":                                                                "a reference of another org: the purge is refused",
 		"cdrs(credit_reference_id) -> cdrs(id) ON DELETE NO ACTION":                                                                            "a credit CDR of another org for a CDR of the org is a reference of another org; the CDRs of the org go in one statement",
 		"charge_station_certificates(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                               "deleted by the station before the charge stations: the rows of a station belong to the org that has it now, as the cascade does",
-		"charge_station_event(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                      "as charge_station_certificates",
+		"charge_station_event(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                      "the rows of a station have the org of the station (a transfer moves them) and go first, by their org: never across orgs (row 11-57)",
 		"charge_station_runtime(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                    "as charge_station_certificates",
 		"charge_station_settings(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                   "as charge_station_certificates",
 		"charge_station_triggers(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                   "as charge_station_certificates",
@@ -517,7 +520,7 @@ func TestEveryForeignKeyIsDecidedForThePurge(t *testing.T) {
 		"token_groups(override_tariff_ref) -> tariffs(id) ON DELETE RESTRICT":                                                                  "a reference of another org: the purge is refused",
 		"tokens(token_group_id) -> token_groups(id) ON DELETE SET NULL":                                                                        "the tokens go before the groups; a group that a token of another org is in is a reference of another org and is not deleted",
 		"transaction_meter_values(charge_station_id,transaction_id) -> transactions(charge_station_id,id) ON DELETE CASCADE":                   "the meter values belong to the org of their session, wherever the station is now: never across orgs; deleted before the sessions",
-		"variable_monitoring(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                       "as charge_station_certificates",
+		"variable_monitoring(charge_station_id) -> charge_stations(charge_station_id) ON DELETE CASCADE":                                       "the rows of a station have the org of the station (a transfer moves them) and go first, by their org: never across orgs (row 11-57)",
 	}
 	var inSchema []string
 	for _, k := range schemaForeignKeys(t) {

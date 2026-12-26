@@ -30,6 +30,9 @@ var (
 	// ErrStationNotActive is the error of a command that would start charging (see
 	// StartsCharging) for a station that may not charge: a pending or decommissioned one.
 	ErrStationNotActive = errors.New("station is not active")
+	// ErrInternalAction is the error of a command that a caller of the API asked for
+	// (EnqueueRequested) of an action that only the manager sends (ActionSpec.Internal).
+	ErrInternalAction = errors.New("only the manager sends this action")
 )
 
 // chargingActions are the actions that start charging or keep a connector for it.
@@ -84,6 +87,16 @@ type Service struct {
 // Enqueue must not be called inside a store transaction: the command is sent before
 // that transaction would commit.
 func (s *Service) Enqueue(ctx context.Context, cmd *store.Command) (*store.Command, error) {
+	return s.enqueue(ctx, cmd, false)
+}
+
+// EnqueueRequested is Enqueue of a command that a caller of the API asked for by its
+// action: it refuses an action that only the manager sends (ErrInternalAction).
+func (s *Service) EnqueueRequested(ctx context.Context, cmd *store.Command) (*store.Command, error) {
+	return s.enqueue(ctx, cmd, true)
+}
+
+func (s *Service) enqueue(ctx context.Context, cmd *store.Command, requested bool) (*store.Command, error) {
 	if cmd == nil {
 		return nil, fmt.Errorf("%w: no command", ErrMissingField)
 	}
@@ -117,6 +130,9 @@ func (s *Service) Enqueue(ctx context.Context, cmd *store.Command) (*store.Comma
 	spec, ok := Lookup(transport.OcppVersion(c.OcppVersion), c.Action)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s for %s", ErrUnknownAction, c.Action, c.OcppVersion)
+	}
+	if requested && spec.Internal {
+		return nil, fmt.Errorf("%w: %s for %s", ErrInternalAction, c.Action, c.OcppVersion)
 	}
 
 	if StartsCharging(c.Action) {

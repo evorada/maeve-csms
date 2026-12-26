@@ -453,6 +453,11 @@ func TestStationActorAndConnectorResourceId(t *testing.T) {
 	assert.Equal(t, "station:k7f2.CP001", events.StationActor("k7f2.CP001"))
 	assert.Equal(t, "k7f2.CP001#0", events.ConnectorResourceId("k7f2.CP001", 0))
 	assert.Equal(t, "k7f2.CP001#12", events.ConnectorResourceId("k7f2.CP001", 12))
+	// OCPP 2.0.1: connector 1 is named by its EVSE, as the subject key of a connector of an
+	// EVSE with one connector; the others by both
+	assert.Equal(t, "k7f2.CP001#2", events.EvseConnectorResourceId("k7f2.CP001", 2, 1))
+	assert.Equal(t, "k7f2.CP001#2.3", events.EvseConnectorResourceId("k7f2.CP001", 2, 3))
+	assert.Equal(t, "k7f2.CP001#2.0", events.EvseConnectorResourceId("k7f2.CP001", 2, 0))
 }
 
 // Every type of the catalogue is one that the emitter accepts.

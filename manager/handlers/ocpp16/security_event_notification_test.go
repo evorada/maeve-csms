@@ -92,7 +92,7 @@ func TestSecurityEventNotificationHandlerStoresEvent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &ocpp16.SecurityEventNotificationResponseJson{}, resp)
 
-	events, total, err := engine.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, total, err := engine.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
 	require.Len(t, events, 1)
@@ -106,7 +106,7 @@ func TestSecurityEventNotificationHandlerStoresEvent(t *testing.T) {
 	assert.Nil(t, got.EventData)
 
 	// events of other stations are not touched
-	_, total, err = engine.ListChargeStationEvents(ctx, "cs002", 0, 10)
+	_, total, err = engine.ListChargeStationEvents(ctx, "cs002", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, 0, total)
 }
@@ -123,7 +123,7 @@ func TestSecurityEventNotificationHandlerUsesCurrentTimeForInvalidTimestamp(t *t
 	require.NoError(t, err)
 	assert.Equal(t, &ocpp16.SecurityEventNotificationResponseJson{}, resp)
 
-	events, _, err := engine.ListChargeStationEvents(ctx, "cs001", 0, 10)
+	events, _, err := engine.ListChargeStationEvents(ctx, "cs001", store.ChargeStationEventFilter{}, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.Equal(t, "SettingSystemTime", events[0].EventType)

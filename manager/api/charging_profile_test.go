@@ -22,13 +22,20 @@ func compositeSchedulePath(csId, query string) string {
 	return "/cs/" + csId + "/composite-schedule?connectorId=1" + query
 }
 
-// askCompositeSchedule asks for the composite schedule in the background and returns
-// the call that the charge station got, and where the answer arrives.
+// askCompositeSchedule asks for the composite schedule of the OCPP 1.6 charge station in
+// the background and returns the call that the charge station got, and where the answer
+// arrives.
 func askCompositeSchedule(t *testing.T, f *commandsFixture, query string) (*transport.Message, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	return askCompositeScheduleOf(t, f, stationOfA, query)
+}
+
+// askCompositeScheduleOf is askCompositeSchedule of the charge station.
+func askCompositeScheduleOf(t *testing.T, f *commandsFixture, csId, query string) (*transport.Message, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- f.call(commandCaller(), http.MethodGet, compositeSchedulePath(stationOfA, query), "")
+		answered <- f.call(commandCaller(), http.MethodGet, compositeSchedulePath(csId, query), "")
 	}()
 	var calls []*transport.Message
 	require.Eventually(t, func() bool { calls = f.sentCalls(); return len(calls) == 1 }, 2*time.Second, 5*time.Millisecond)
@@ -119,13 +126,52 @@ func TestGetCompositeScheduleWithoutAnAnswer(t *testing.T) {
 	})
 }
 
-func TestGetCompositeScheduleOfAChargeStationThatIsNotOcpp16(t *testing.T) {
+func TestGetCompositeScheduleOfAnOcpp201ChargeStation(t *testing.T) {
+	t.Run("with a schedule", func(t *testing.T) {
+		f := newWrappersFixture(t)
+		call, answered := askCompositeScheduleOf(t, f, stationOfA201, "&duration=600&chargingRateUnit=A")
+		assert.Equal(t, "GetCompositeSchedule", call.Action)
+		// the connector is the EVSE
+		assert.JSONEq(t, `{"evseId":1,"duration":600,"chargingRateUnit":"A"}`, string(call.RequestPayload))
+		f.router201().Handle(context.Background(), stationOfA201, answer(f.stored(t, call.MessageId), `{"status":"Accepted",`+
+			`"schedule":{"evseId":1,"duration":600,"scheduleStart":"2026-01-02T03:04:05Z","chargingRateUnit":"A",`+
+			`"chargingSchedulePeriod":[{"startPeriod":0,"limit":16,"numberPhases":3},{"startPeriod":300,"limit":10.5,"numberPhases":1,"phaseToUse":2}]}}`))
+
+		rr := received(t, answered)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"connectorId":1,"scheduleStart":"2026-01-02T03:04:05Z","chargingSchedule":{"duration":600,`+
+			`"chargingRateUnit":"A","chargingSchedulePeriod":[{"startPeriod":0,"limit":16,"numberPhases":3},`+
+			`{"startPeriod":300,"limit":10.5,"numberPhases":1}]}}`, rr.Body.String())
+		assert.Equal(t, store.CommandStatusAccepted, f.stored(t, call.MessageId).Status)
+	})
+
+	t.Run("without a schedule", func(t *testing.T) {
+		f := newWrappersFixture(t)
+		call, answered := askCompositeScheduleOf(t, f, stationOfA201, "")
+		assert.JSONEq(t, `{"evseId":1,"duration":3600}`, string(call.RequestPayload))
+		f.router201().Handle(context.Background(), stationOfA201, answer(f.stored(t, call.MessageId), `{"status":"Accepted"}`))
+
+		rr := received(t, answered)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.JSONEq(t, `{"connectorId":1}`, rr.Body.String())
+	})
+
+	t.Run("rejected", func(t *testing.T) {
+		f := newWrappersFixture(t)
+		call, answered := askCompositeScheduleOf(t, f, stationOfA201, "")
+		f.router201().Handle(context.Background(), stationOfA201, answer(f.stored(t, call.MessageId), `{"status":"Rejected"}`))
+
+		rr := received(t, answered)
+		require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "command_not_accepted: command "+call.MessageId+" is rejected")
+	})
+}
+
+func TestGetCompositeScheduleOfAChargeStationThatNeverBooted(t *testing.T) {
 	f := newWrappersFixture(t)
 
-	for _, csId := range []string{stationOfA201, stationOfAWithoutBoot} {
-		rr := f.call(commandCaller(), http.MethodGet, compositeSchedulePath(csId, ""), "")
-		require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
-		assert.Contains(t, rr.Body.String(), "station_version_unsupported")
-	}
+	rr := f.call(commandCaller(), http.MethodGet, compositeSchedulePath(stationOfAWithoutBoot, ""), "")
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "station_version_unsupported")
 	assert.Zero(t, f.storedCommands(t))
 }

@@ -18,6 +18,12 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 )
 
+func TestConnectorStatusStore(t *testing.T) {
+	storetest.TestConnectorStatusStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}
+
 func TestStatusHistoryStore(t *testing.T) {
 	storetest.TestStatusHistoryStore(t, func(t *testing.T) store.Engine {
 		return inmemory.NewStore(clock.RealClock{})

@@ -55,6 +55,10 @@ type Command struct {
 	// dispatcher replaces them with "***" in the stored payload once the command is sent
 	// (or ends without being sent), and the API never shows them.
 	RedactPaths []string
+	// RequestId is the id by which the station names the command in what it reports
+	// later: the requestId of an OCPP 2.0.1 request that has one, the remoteStartId of a
+	// RequestStartTransaction, the id of a ReserveNow. nil for the other commands.
+	RequestId *int
 }
 
 // CommandUpdate is what TransitionCommand writes. Every field but Result and Event is
@@ -127,6 +131,10 @@ type CommandStore interface {
 	CreateCommand(ctx context.Context, cmd *Command) error
 	// GetCommand returns nil, nil when not found.
 	GetCommand(ctx context.Context, id string) (*Command, error)
+	// FindCommandByRequestId returns the newest command of the station and the action
+	// with the request id (Command.RequestId), whatever its status; nil, nil when there is
+	// none.
+	FindCommandByRequestId(ctx context.Context, stationKey, action string, requestId int) (*Command, error)
 	// ListCommands returns a page ordered by created_at DESC, id DESC, plus the total count.
 	ListCommands(ctx context.Context, filter CommandFilter) ([]*Command, int, error)
 	// ClaimNextCommand atomically moves the oldest non-expired queued command of the station

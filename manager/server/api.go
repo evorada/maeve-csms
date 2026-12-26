@@ -16,6 +16,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpi"
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/unrolled/secure"
 	"k8s.io/utils/clock"
@@ -56,6 +57,9 @@ type ApiDeps struct {
 	Files *files.Provider
 	// SessionLimitStackLevel is the stack level of the TxProfile that limits a session.
 	SessionLimitStackLevel int
+	// TariffSync configures the OCPP 2.0.1 charge stations whose tariffs a change through
+	// /api/v0 made. Without it none is configured.
+	TariffSync *tariffdisplay.Service
 }
 
 // apiBasePath is where the API is mounted.
@@ -77,10 +81,15 @@ func NewApiHandler(d ApiDeps) http.Handler {
 		panic("server: the api handler needs an emitter of domain events")
 	}
 
-	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, api.WithScoper(d.Scoper),
+	opts := []api.ServerOption{api.WithScoper(d.Scoper),
 		api.WithEntitlements(d.Entitlements), api.WithCommands(d.Commands), api.WithCdrs(d.Cdrs),
 		api.WithSessionRules(d.SessionRules), api.WithTenantCAs(d.TenantCAs), api.WithFiles(d.Files),
-		api.WithSessionLimitStackLevel(d.SessionLimitStackLevel))
+		api.WithSessionLimitStackLevel(d.SessionLimitStackLevel)}
+	// a nil service is no syncer at all, not a syncer that is nil
+	if d.TariffSync != nil {
+		opts = append(opts, api.WithTariffSync(d.TariffSync))
+	}
+	apiServer, err := api.NewServer(d.Engine, clock.RealClock{}, d.Ocpi, d.Events, opts...)
 	if err != nil {
 		panic(err)
 	}

@@ -6,7 +6,7 @@ paths:
         Returns the current version number of the local authorization list
         stored on the charge station, as the manager knows it.
 
-        With `refresh=true` an OCPP 1.6 charge station is asked for the version instead:
+        With `refresh=true` an OCPP 1.6 or 2.0.1 charge station is asked for the version instead:
         the request queues a `GetLocalListVersion` command and answers 202 with the command;
         the version is the result of the command. Refreshing needs the permission
         `cpms.connector.command` as well. Other charge stations, and a manager whose storage
@@ -22,7 +22,7 @@ paths:
           maxLength: 80
       - name: refresh
         in: query
-        description: Ask an OCPP 1.6 charge station for the version of its list
+        description: Ask an OCPP 1.6 or 2.0.1 charge station for the version of its list
         required: false
         schema:
           type: boolean
@@ -36,11 +36,11 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/LocalListVersionResponse'
         '202':
           description: |
-            With `refresh=true`, for an OCPP 1.6 charge station: the `GetLocalListVersion`
+            With `refresh=true`, for an OCPP 1.6 or 2.0.1 charge station: the `GetLocalListVersion`
             command that asks the charge station
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:

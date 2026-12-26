@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -14,50 +15,61 @@ import (
 // Variable Monitoring
 
 func (s *Store) SetVariableMonitoring(ctx context.Context, chargeStationId string, config *store.VariableMonitoringConfig) error {
-	var componentInstance pgtype.Text
-	if config.ComponentInstance != nil {
-		componentInstance = pgtype.Text{String: *config.ComponentInstance, Valid: true}
+	c := config.Normalized()
+	commandId, err := optionalCommandId(c.CommandId)
+	if err != nil {
+		return fmt.Errorf("failed to set variable monitoring: %w", err)
 	}
-
-	var variableInstance pgtype.Text
-	if config.VariableInstance != nil {
-		variableInstance = pgtype.Text{String: *config.VariableInstance, Valid: true}
-	}
-
-	if config.Id != 0 {
-		err := s.writeQueries(ctx).UpsertVariableMonitoringWithId(ctx, UpsertVariableMonitoringWithIdParams{
-			ID:                int32(config.Id),
+	if c.Id != 0 {
+		row, err := s.writeQueries(ctx).UpdateVariableMonitoring(ctx, UpdateVariableMonitoringParams{
 			ChargeStationID:   chargeStationId,
-			ComponentName:     config.ComponentName,
-			ComponentInstance: componentInstance,
-			VariableName:      config.VariableName,
-			VariableInstance:  variableInstance,
-			MonitorType:       string(config.MonitorType),
-			Value:             config.Value,
-			Severity:          int32(config.Severity),
-			Transaction:       config.Transaction,
+			ID:                int32(c.Id),
+			MonitorID:         toNullInt32(c.MonitorId),
+			ComponentName:     c.ComponentName,
+			ComponentInstance: toPgText(c.ComponentInstance),
+			EvseID:            toNullInt32(c.EvseId),
+			ConnectorID:       toNullInt32(c.ConnectorId),
+			VariableName:      c.VariableName,
+			VariableInstance:  toPgText(c.VariableInstance),
+			MonitorType:       string(c.MonitorType),
+			Value:             c.Value,
+			Severity:          int32(c.Severity),
+			Transaction:       c.Transaction,
+			Status:            c.Status,
+			Source:            c.Source,
+			CommandID:         commandId,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("variable monitoring %d of %s: %w", c.Id, chargeStationId, store.ErrNotFound)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to set variable monitoring: %w", err)
 		}
+		config.CreatedAt, config.UpdatedAt = row.CreatedAt.Time, row.UpdatedAt.Time
 		return nil
 	}
 
-	id, err := s.writeQueries(ctx).UpsertVariableMonitoring(ctx, UpsertVariableMonitoringParams{
+	row, err := s.writeQueries(ctx).InsertVariableMonitoring(ctx, InsertVariableMonitoringParams{
 		ChargeStationID:   chargeStationId,
-		ComponentName:     config.ComponentName,
-		ComponentInstance: componentInstance,
-		VariableName:      config.VariableName,
-		VariableInstance:  variableInstance,
-		MonitorType:       string(config.MonitorType),
-		Value:             config.Value,
-		Severity:          int32(config.Severity),
-		Transaction:       config.Transaction,
+		MonitorID:         toNullInt32(c.MonitorId),
+		ComponentName:     c.ComponentName,
+		ComponentInstance: toPgText(c.ComponentInstance),
+		EvseID:            toNullInt32(c.EvseId),
+		ConnectorID:       toNullInt32(c.ConnectorId),
+		VariableName:      c.VariableName,
+		VariableInstance:  toPgText(c.VariableInstance),
+		MonitorType:       string(c.MonitorType),
+		Value:             c.Value,
+		Severity:          int32(c.Severity),
+		Transaction:       c.Transaction,
+		Status:            c.Status,
+		Source:            c.Source,
+		CommandID:         commandId,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to set variable monitoring: %w", err)
 	}
-	config.Id = int(id)
+	config.Id, config.CreatedAt, config.UpdatedAt = int(row.ID), row.CreatedAt.Time, row.UpdatedAt.Time
 	return nil
 }
 
@@ -67,34 +79,131 @@ func (s *Store) GetVariableMonitoring(ctx context.Context, chargeStationId strin
 		ID:              int32(monitorId),
 	})
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get variable monitoring: %w", err)
 	}
+	return variableMonitoringFromRow(row), nil
+}
 
+func (s *Store) GetVariableMonitoringByMonitorId(ctx context.Context, stationKey string, monitorId int) (*store.VariableMonitoringConfig, error) {
+	row, err := s.readQueries(ctx).GetVariableMonitoringByMonitorId(ctx, GetVariableMonitoringByMonitorIdParams{
+		ChargeStationID: stationKey,
+		MonitorID:       pgtype.Int4{Int32: int32(monitorId), Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("monitor %d of %s: %w", monitorId, stationKey, store.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get monitor %d of %s: %w", monitorId, stationKey, err)
+	}
+	return variableMonitoringFromRow(row), nil
+}
+
+func (s *Store) UpsertReportedVariableMonitoring(ctx context.Context, stationKey string, configs []*store.VariableMonitoringConfig) error {
+	for _, config := range configs {
+		if config.MonitorId == nil {
+			return fmt.Errorf("upsert monitors of %s: a monitor without a monitor id", stationKey)
+		}
+		if _, err := optionalCommandId(config.CommandId); err != nil {
+			return fmt.Errorf("upsert monitors of %s: %w", stationKey, err)
+		}
+	}
+	return s.RunInTx(ctx, func(ctx context.Context) error {
+		q := s.writeQueries(ctx)
+		for _, config := range configs {
+			c := config.Normalized()
+			if c.Id != 0 {
+				if err := q.DeletePendingVariableMonitoring(ctx, DeletePendingVariableMonitoringParams{
+					ChargeStationID: stationKey, ID: int32(c.Id),
+				}); err != nil {
+					return fmt.Errorf("upsert monitors of %s: removing the pending monitor %d: %w", stationKey, c.Id, err)
+				}
+			}
+			commandId, _ := optionalCommandId(c.CommandId)
+			row, err := q.UpsertReportedVariableMonitoring(ctx, UpsertReportedVariableMonitoringParams{
+				ChargeStationID:   stationKey,
+				MonitorID:         toNullInt32(c.MonitorId),
+				ComponentName:     c.ComponentName,
+				ComponentInstance: toPgText(c.ComponentInstance),
+				EvseID:            toNullInt32(c.EvseId),
+				ConnectorID:       toNullInt32(c.ConnectorId),
+				VariableName:      c.VariableName,
+				VariableInstance:  toPgText(c.VariableInstance),
+				MonitorType:       string(c.MonitorType),
+				Value:             c.Value,
+				Severity:          int32(c.Severity),
+				Transaction:       c.Transaction,
+				Status:            c.Status,
+				Source:            c.Source,
+				CommandID:         commandId,
+			})
+			if err != nil {
+				return fmt.Errorf("upsert monitor %d of %s: %w", *c.MonitorId, stationKey, err)
+			}
+			config.Id, config.CreatedAt, config.UpdatedAt = int(row.ID), row.CreatedAt.Time, row.UpdatedAt.Time
+		}
+		return nil
+	})
+}
+
+func (s *Store) ListVariableMonitoringByCommand(ctx context.Context, stationKey, command string) ([]*store.VariableMonitoringConfig, error) {
+	id, ok := commandId(command)
+	if !ok {
+		return []*store.VariableMonitoringConfig{}, nil
+	}
+	rows, err := s.readQueries(ctx).ListVariableMonitoringByCommand(ctx, ListVariableMonitoringByCommandParams{
+		ChargeStationID: stationKey, CommandID: id,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list monitors of command %s of %s: %w", command, stationKey, err)
+	}
+	results := make([]*store.VariableMonitoringConfig, 0, len(rows))
+	for _, row := range rows {
+		results = append(results, variableMonitoringFromRow(row))
+	}
+	return results, nil
+}
+
+// optionalCommandId converts the id of a command to pgtype.UUID; nil is NULL.
+func optionalCommandId(id *string) (pgtype.UUID, error) {
+	if id == nil {
+		return pgtype.UUID{}, nil
+	}
+	u, ok := commandId(*id)
+	if !ok {
+		return pgtype.UUID{}, fmt.Errorf("the command id %q is not a UUID", *id)
+	}
+	return u, nil
+}
+
+func variableMonitoringFromRow(row VariableMonitoring) *store.VariableMonitoringConfig {
 	result := &store.VariableMonitoringConfig{
-		Id:              int(row.ID),
-		ChargeStationId: row.ChargeStationID,
-		ComponentName:   row.ComponentName,
-		VariableName:    row.VariableName,
-		MonitorType:     store.MonitoringType(row.MonitorType),
-		Value:           row.Value,
-		Severity:        int(row.Severity),
-		Transaction:     row.Transaction,
+		Id:                int(row.ID),
+		OrgId:             uuidString(row.OrgID),
+		ChargeStationId:   row.ChargeStationID,
+		MonitorId:         fromNullInt32(row.MonitorID),
+		ComponentName:     row.ComponentName,
+		ComponentInstance: fromPgText(row.ComponentInstance),
+		EvseId:            fromNullInt32(row.EvseID),
+		ConnectorId:       fromNullInt32(row.ConnectorID),
+		VariableName:      row.VariableName,
+		VariableInstance:  fromPgText(row.VariableInstance),
+		MonitorType:       store.MonitoringType(row.MonitorType),
+		Value:             row.Value,
+		Severity:          int(row.Severity),
+		Transaction:       row.Transaction,
+		Status:            row.Status,
+		Source:            row.Source,
+		CreatedAt:         row.CreatedAt.Time,
+		UpdatedAt:         row.UpdatedAt.Time,
 	}
-
-	if row.ComponentInstance.Valid {
-		result.ComponentInstance = &row.ComponentInstance.String
+	if row.CommandID.Valid {
+		id := uuidString(row.CommandID)
+		result.CommandId = &id
 	}
-	if row.VariableInstance.Valid {
-		result.VariableInstance = &row.VariableInstance.String
-	}
-	if row.CreatedAt.Valid {
-		result.CreatedAt = row.CreatedAt.Time
-	}
-
-	return result, nil
+	return result
 }
 
 func (s *Store) DeleteVariableMonitoring(ctx context.Context, chargeStationId string, monitorId int) error {
@@ -117,33 +226,9 @@ func (s *Store) ListVariableMonitoring(ctx context.Context, chargeStationId stri
 	if err != nil {
 		return nil, fmt.Errorf("failed to list variable monitoring: %w", err)
 	}
-
-	var results []*store.VariableMonitoringConfig
+	results := make([]*store.VariableMonitoringConfig, 0, len(rows))
 	for _, row := range rows {
-		result := &store.VariableMonitoringConfig{
-			Id:              int(row.ID),
-			ChargeStationId: row.ChargeStationID,
-			ComponentName:   row.ComponentName,
-			VariableName:    row.VariableName,
-			MonitorType:     store.MonitoringType(row.MonitorType),
-			Value:           row.Value,
-			Severity:        int(row.Severity),
-			Transaction:     row.Transaction,
-		}
-		if row.ComponentInstance.Valid {
-			result.ComponentInstance = &row.ComponentInstance.String
-		}
-		if row.VariableInstance.Valid {
-			result.VariableInstance = &row.VariableInstance.String
-		}
-		if row.CreatedAt.Valid {
-			result.CreatedAt = row.CreatedAt.Time
-		}
-		results = append(results, result)
-	}
-
-	if results == nil {
-		return []*store.VariableMonitoringConfig{}, nil
+		results = append(results, variableMonitoringFromRow(row))
 	}
 	return results, nil
 }
@@ -151,96 +236,91 @@ func (s *Store) ListVariableMonitoring(ctx context.Context, chargeStationId stri
 // Charge Station Events
 
 func (s *Store) AddChargeStationEvent(ctx context.Context, chargeStationId string, event *store.ChargeStationEvent) error {
-	var techCode, techInfo, eventData, componentId, variableId pgtype.Text
-	if event.TechCode != nil {
-		techCode = pgtype.Text{String: *event.TechCode, Valid: true}
-	}
-	if event.TechInfo != nil {
-		techInfo = pgtype.Text{String: *event.TechInfo, Valid: true}
-	}
-	if event.EventData != nil {
-		eventData = pgtype.Text{String: *event.EventData, Valid: true}
-	}
-	if event.ComponentId != nil {
-		componentId = pgtype.Text{String: *event.ComponentId, Valid: true}
-	}
-	if event.VariableId != nil {
-		variableId = pgtype.Text{String: *event.VariableId, Valid: true}
-	}
 	category := event.Category
 	if category == "" {
 		category = store.ChargeStationEventCategoryDevice
 	}
-
-	id, err := s.writeQueries(ctx).InsertChargeStationEvent(ctx, InsertChargeStationEventParams{
-		ChargeStationID: chargeStationId,
-		Timestamp:       pgtype.Timestamptz{Time: event.Timestamp, Valid: true},
-		EventType:       event.EventType,
-		TechCode:        techCode,
-		TechInfo:        techInfo,
-		EventData:       eventData,
-		ComponentID:     componentId,
-		VariableID:      variableId,
-		Cleared:         event.Cleared,
-		Category:        string(category),
+	row, err := s.writeQueries(ctx).InsertChargeStationEvent(ctx, InsertChargeStationEventParams{
+		ChargeStationID:      chargeStationId,
+		Timestamp:            pgtype.Timestamptz{Time: event.Timestamp, Valid: true},
+		EventType:            event.EventType,
+		TechCode:             toPgText(event.TechCode),
+		TechInfo:             toPgText(event.TechInfo),
+		EventData:            toPgText(event.EventData),
+		ComponentID:          toPgText(event.ComponentId),
+		VariableID:           toPgText(event.VariableId),
+		Cleared:              event.Cleared,
+		Category:             string(category),
+		EventID:              toNullInt32(event.EventId),
+		Trigger:              toPgText(event.Trigger),
+		NotificationType:     toPgText(event.NotificationType),
+		ActualValue:          toPgText(event.ActualValue),
+		Severity:             toNullInt32(event.Severity),
+		EvseID:               toNullInt32(event.EvseId),
+		ConnectorID:          toNullInt32(event.ConnectorId),
+		TransactionID:        toPgText(event.TransactionId),
+		VariableMonitoringID: toNullInt32(event.VariableMonitoringId),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to insert charge station event: %w", err)
 	}
-	event.Id = int(id)
+	event.Id = int(row.ID)
 	return nil
 }
 
-func (s *Store) ListChargeStationEvents(ctx context.Context, chargeStationId string, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
-	count, err := s.readQueries(ctx).CountChargeStationEvents(ctx, chargeStationId)
+func (s *Store) ListChargeStationEvents(ctx context.Context, chargeStationId string, filter store.ChargeStationEventFilter, offset int, limit int) ([]*store.ChargeStationEvent, int, error) {
+	count, err := s.readQueries(ctx).CountChargeStationEvents(ctx, CountChargeStationEventsParams{
+		ChargeStationID: chargeStationId,
+		EventType:       toPgText(filter.EventType),
+		Trigger:         toPgText(filter.Trigger),
+		FromTime:        toNullTimestamptz(filter.From),
+		ToTime:          toNullTimestamptz(filter.To),
+		MaxSeverity:     toNullInt32(filter.MaxSeverity),
+	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count events: %w", err)
 	}
 
 	rows, err := s.readQueries(ctx).ListChargeStationEvents(ctx, ListChargeStationEventsParams{
 		ChargeStationID: chargeStationId,
-		Limit:           int32(limit),
-		Offset:          int32(offset),
+		EventType:       toPgText(filter.EventType),
+		Trigger:         toPgText(filter.Trigger),
+		FromTime:        toNullTimestamptz(filter.From),
+		ToTime:          toNullTimestamptz(filter.To),
+		MaxSeverity:     toNullInt32(filter.MaxSeverity),
+		Lim:             int32(limit),
+		Off:             int32(offset),
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list events: %w", err)
 	}
 
-	var results []*store.ChargeStationEvent
+	results := make([]*store.ChargeStationEvent, 0, len(rows))
 	for _, row := range rows {
-		result := &store.ChargeStationEvent{
-			Id:              int(row.ID),
-			ChargeStationId: row.ChargeStationID,
-			EventType:       row.EventType,
-			Cleared:         row.Cleared,
-			Category:        store.ChargeStationEventCategory(row.Category),
-		}
-		if row.Timestamp.Valid {
-			result.Timestamp = row.Timestamp.Time
-		}
-		if row.TechCode.Valid {
-			result.TechCode = &row.TechCode.String
-		}
-		if row.TechInfo.Valid {
-			result.TechInfo = &row.TechInfo.String
-		}
-		if row.EventData.Valid {
-			result.EventData = &row.EventData.String
-		}
-		if row.ComponentID.Valid {
-			result.ComponentId = &row.ComponentID.String
-		}
-		if row.VariableID.Valid {
-			result.VariableId = &row.VariableID.String
-		}
-		if row.CreatedAt.Valid {
-			result.CreatedAt = row.CreatedAt.Time
-		}
-		results = append(results, result)
-	}
-
-	if results == nil {
-		return []*store.ChargeStationEvent{}, int(count), nil
+		results = append(results, &store.ChargeStationEvent{
+			Id:                   int(row.ID),
+			OrgId:                uuidString(row.OrgID),
+			ChargeStationId:      row.ChargeStationID,
+			Timestamp:            row.Timestamp.Time,
+			EventType:            row.EventType,
+			TechCode:             fromPgText(row.TechCode),
+			TechInfo:             fromPgText(row.TechInfo),
+			EventData:            fromPgText(row.EventData),
+			ComponentId:          fromPgText(row.ComponentID),
+			VariableId:           fromPgText(row.VariableID),
+			Cleared:              row.Cleared,
+			Category:             store.ChargeStationEventCategory(row.Category),
+			EventId:              fromNullInt32(row.EventID),
+			Trigger:              fromPgText(row.Trigger),
+			NotificationType:     fromPgText(row.NotificationType),
+			ActualValue:          fromPgText(row.ActualValue),
+			Severity:             fromNullInt32(row.Severity),
+			EvseId:               fromNullInt32(row.EvseID),
+			ConnectorId:          fromNullInt32(row.ConnectorID),
+			TransactionId:        fromPgText(row.TransactionID),
+			VariableMonitoringId: fromNullInt32(row.VariableMonitoringID),
+			CreatedAt:            row.CreatedAt.Time,
+		})
 	}
 	return results, int(count), nil
 }

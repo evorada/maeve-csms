@@ -4,6 +4,7 @@ package ocpp201
 
 import (
 	"context"
+	"errors"
 
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
@@ -17,12 +18,16 @@ type meterValuesStore interface {
 	StoreMeterValues(ctx context.Context, chargeStationId string, evseId int, transactionId string, meterValues []store.MeterValue) error
 }
 
-type activeTransactionStore interface {
-	FindActiveTransaction(ctx context.Context, chargeStationId string) (*store.Transaction, error)
-}
-
+// MeterValuesHandler stores the meter values that a charge station sends with the
+// transaction that runs on their EVSE, or without a transaction when none runs there or
+// the values are of the main meter (EVSE 0). A transaction that cannot be looked up, and
+// meter values that cannot be stored, are logged and traced; the answer is the same.
 type MeterValuesHandler struct {
 	Store meterValuesStore
+	// Transactions finds the transaction of an EVSE; nil stores every value without one.
+	Transactions interface {
+		FindActiveTransactionForEvse(ctx context.Context, stationKey string, evseId int) (*store.Transaction, error)
+	}
 }
 
 func (h MeterValuesHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -34,24 +39,24 @@ func (h MeterValuesHandler) HandleCall(ctx context.Context, chargeStationId stri
 		attribute.Int("meter_values.sample_count", len(req.MeterValue)),
 	)
 
-	meterValues := toStoreMeterValues(req.MeterValue)
-	if h.Store != nil {
-		transactionId := ""
-		if activeStore, ok := h.Store.(activeTransactionStore); ok {
-			transaction, findErr := activeStore.FindActiveTransaction(ctx, chargeStationId)
-			if findErr != nil {
-				slog.Warn("failed to resolve active transaction for meter values", "charge_station_id", chargeStationId, "evse_id", req.EvseId, "error", findErr)
-				span.AddEvent("failed to resolve active transaction", trace.WithAttributes(attribute.String("error", findErr.Error())))
-			} else if transaction != nil {
-				transactionId = transaction.TransactionId
-				span.SetAttributes(attribute.String("meter_values.transaction_id", transactionId))
-			}
+	transactionId := ""
+	if h.Transactions != nil && req.EvseId > 0 {
+		transaction, findErr := h.Transactions.FindActiveTransactionForEvse(ctx, chargeStationId, req.EvseId)
+		switch {
+		case errors.Is(findErr, store.ErrNotImplemented):
+			// the storage cannot tell: the values are stored without a transaction
+		case findErr != nil:
+			slog.Warn("failed to resolve active transaction for meter values", "charge_station_id", chargeStationId, "evse_id", req.EvseId, "error", findErr)
+			span.AddEvent("failed to resolve active transaction", trace.WithAttributes(attribute.String("error", findErr.Error())))
+		case transaction != nil:
+			transactionId = transaction.TransactionId
+			span.SetAttributes(attribute.String("meter_values.transaction_id", transactionId))
 		}
+	}
 
-		if err := h.Store.StoreMeterValues(ctx, chargeStationId, req.EvseId, transactionId, meterValues); err != nil {
-			slog.Error("failed to store meter values", "charge_station_id", chargeStationId, "evse_id", req.EvseId, "error", err)
-			span.AddEvent("failed to store meter values", trace.WithAttributes(attribute.String("error", err.Error())))
-		}
+	if err := h.Store.StoreMeterValues(ctx, chargeStationId, req.EvseId, transactionId, toStoreMeterValues(req.MeterValue)); err != nil {
+		slog.Error("failed to store meter values", "charge_station_id", chargeStationId, "evse_id", req.EvseId, "error", err)
+		span.AddEvent("failed to store meter values", trace.WithAttributes(attribute.String("error", err.Error())))
 	}
 
 	return &ocpp201.MeterValuesResponseJson{}, nil

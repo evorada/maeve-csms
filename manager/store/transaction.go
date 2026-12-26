@@ -84,6 +84,22 @@ type Transaction struct {
 	// TransactionStore.SetTransactionCost. Firestore does not store it.
 	Cost *TransactionCost `firestore:"-"`
 
+	// RemoteStartId is the id of the remote start that an OCPP 2.0.1 charge station says
+	// started the transaction (TransactionType.remoteStartId); nil for a transaction that
+	// was not started remotely, and for OCPP 1.6. ChargingState is the charging state that
+	// an OCPP 2.0.1 charge station last reported for the transaction (ChargingStateEnumType:
+	// Charging, EVConnected, SuspendedEV, SuspendedEVSE, Idle); nil when it reported none.
+	// Both are written with TransactionStore.UpdateTransactionDetails. Firestore does not
+	// store them.
+	RemoteStartId *int    `firestore:"-"`
+	ChargingState *string `firestore:"-"`
+
+	// LastSeqNo is the highest seqNo of the TransactionEvents of an OCPP 2.0.1 charge
+	// station that was applied to the transaction (TransactionStore.AdvanceTransactionSeqNo):
+	// an event with that seqNo or a lower one was seen before. It is nil for a transaction
+	// without such an event, and for OCPP 1.6. Firestore does not store it.
+	LastSeqNo *int `firestore:"-"`
+
 	// NoCdr marks a transaction that gets no CDR: it had already ended when the storage
 	// was upgraded to keep CDRs, and CDRs are made for the transactions that end after
 	// that. It is read-only: no method of the store sets it, and a transaction that is
@@ -148,6 +164,14 @@ type TransactionDetails struct {
 	ReservationId *int
 	// TokenGroupId is the id of a token group, a UUID (Transaction.TokenGroupId).
 	TokenGroupId *string
+	// IdToken and TokenType replace the token of the transaction: for a token that an
+	// OCPP 2.0.1 charge station gives after the transaction started.
+	IdToken   *string
+	TokenType *string
+	// RemoteStartId and ChargingState are Transaction.RemoteStartId and
+	// Transaction.ChargingState.
+	RemoteStartId *int
+	ChargingState *string
 }
 
 type MeterValue struct {
@@ -357,6 +381,12 @@ type TransactionStore interface {
 	// transaction (MeterValues is nil): for a caller that does not need them, which is
 	// spared reading every meter value of a transaction that may run for hours.
 	FindTransactionSummary(ctx context.Context, chargeStationId, transactionId string) (*Transaction, error)
+	// FindActiveTransactionForEvse returns the transaction that runs on an EVSE of the
+	// charge station (Transaction.EvseId), without its meter values: of the transactions
+	// of the EVSE that have not stopped, the one that started last. It returns nil, nil
+	// when there is none, also for a transaction whose EVSE is not recorded. Firestore
+	// returns ErrNotImplemented.
+	FindActiveTransactionForEvse(ctx context.Context, chargeStationId string, evseId int) (*Transaction, error)
 	CreateTransaction(ctx context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValue []MeterValue, seqNo int, offline bool) error
 	UpdateTransaction(ctx context.Context, chargeStationId, transactionId string, meterValue []MeterValue) error
 	EndTransaction(ctx context.Context, chargeStationId, transactionId, idToken, tokenType string, meterValue []MeterValue, seqNo int) error
@@ -412,6 +442,14 @@ type TransactionStore interface {
 	// is not one of a previous page is an error wrapping ErrInvalidCursor; a query that
 	// CheckTransactionQuery refuses is an error. Firestore returns ErrNotImplemented.
 	QueryTransactions(ctx context.Context, q TransactionQuery) ([]*TransactionRecord, string, error)
+	// AdvanceTransactionSeqNo stores seqNo as the last seqNo of the transaction
+	// (Transaction.LastSeqNo) when the transaction has none or a lower one, and returns
+	// true. It returns false, and writes nothing, when the transaction has that seqNo or a
+	// higher one already: the event with seqNo was applied before. In a database
+	// transaction the row stays locked until it ends, so that of two managers that handle
+	// the same event one applies it. A transaction that does not exist is ErrNotFound; a
+	// negative seqNo is an error. Firestore returns ErrNotImplemented.
+	AdvanceTransactionSeqNo(ctx context.Context, chargeStationId, transactionId string, seqNo int) (bool, error)
 	// ListOpenTransactions returns a page of the transactions that have not ended, of
 	// every org and every charge station, without their meter values, ordered by charge
 	// station and id (by their bytes): at most limit of them, after the transaction with

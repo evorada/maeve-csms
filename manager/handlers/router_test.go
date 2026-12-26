@@ -13,6 +13,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	handlers201 "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
+	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
 	"go.opentelemetry.io/otel/attribute"
@@ -50,7 +51,8 @@ func TestRouterHandlesCall(t *testing.T) {
 				RequestSchema:  "ocpp201/HeartbeatRequest.json",
 				ResponseSchema: "ocpp201/HeartbeatResponse.json",
 				Handler: handlers201.HeartbeatHandler{
-					Clock: clock.RealClock{},
+					Clock:       clock.RealClock{},
+					StatusStore: inmemory.NewStore(clock.RealClock{}),
 				},
 			},
 		},
@@ -97,7 +99,8 @@ func TestRouterErrorWhenCallRequestPayloadIsInvalid(t *testing.T) {
 				RequestSchema:  "ocpp201/HeartbeatRequest.json",
 				ResponseSchema: "ocpp201/HeartbeatResponse.json",
 				Handler: handlers201.HeartbeatHandler{
-					Clock: clock.RealClock{},
+					Clock:       clock.RealClock{},
+					StatusStore: inmemory.NewStore(clock.RealClock{}),
 				},
 			},
 		},
@@ -184,7 +187,8 @@ func TestRouterErrorWhenCantUnmarshallCallRequestPayload(t *testing.T) {
 				RequestSchema:  "schemas/EmptySchema.json",
 				ResponseSchema: "schemas/EmptySchema.json",
 				Handler: handlers201.HeartbeatHandler{
-					Clock: clock.RealClock{},
+					Clock:       clock.RealClock{},
+					StatusStore: inmemory.NewStore(clock.RealClock{}),
 				},
 			},
 		},

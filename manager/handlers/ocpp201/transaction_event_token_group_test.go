@@ -58,8 +58,9 @@ func TestStartedEventOfTheLegacyOrgRecordsTheGroupOfTheOrgOfTheStation(t *testin
 	assert.Equal(t, &groupId, transaction.TokenGroupId)
 }
 
-// Recording the token group does not read the transaction: it is read once, for its
-// tariff, and not at all without an EVSE.
+// Recording the token group does not read the transaction: a transaction that an event
+// creates is read before (whether it exists) and after (for its org), with or without an
+// EVSE, and not again for its token group.
 func TestRecordingTheTokenGroupDoesNotReadTheTransaction(t *testing.T) {
 	f := newTariffFixture(t)
 	fixture := eventstest.New(f.engine, tariffOrgA, f.handler.Clock)
@@ -68,11 +69,11 @@ func TestRecordingTheTokenGroupDoesNotReadTheTransaction(t *testing.T) {
 
 	_, err := f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-1", "EMP00001", 1, 1))
 	require.NoError(t, err)
-	assert.Equal(t, 1, backend.finds)
+	assert.Equal(t, 2, backend.finds)
 
 	_, err = f.handler.HandleCall(context.Background(), tariffStation, transactionEvent(types.TransactionEventEnumTypeStarted, "tx-2", "EMP00001"))
 	require.NoError(t, err)
-	assert.Equal(t, 1, backend.finds, "no EVSE")
+	assert.Equal(t, 4, backend.finds, "no EVSE")
 
 	groupId := employeesGroup(t, f)
 	for _, transactionId := range []string{"tx-1", "tx-2"} {

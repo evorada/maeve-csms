@@ -22,6 +22,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/internalapi"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tariffdisplay"
 	"github.com/thoughtworks/maeve-csms/manager/templates"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/tenantdata"
@@ -68,6 +69,9 @@ type InternalDeps struct {
 	// through the control plane. Without it (a storage engine that keeps no jobs) a
 	// request for one is answered with 501.
 	TenantData *tenantdata.Service
+	// TariffSync configures the OCPP 2.0.1 charge stations of a tenant whose default
+	// tariff the platform changed. Without it none is configured.
+	TariffSync *tariffdisplay.Service
 }
 
 // NewInternalHandler creates the handler of the internal listener. It serves the
@@ -120,6 +124,10 @@ func NewInternalHandler(d InternalDeps) http.Handler {
 	}
 	if d.Resolver != nil {
 		controlPlane.Mode = d.Resolver.Mode
+	}
+	// a nil service is no syncer at all, not a syncer that is nil
+	if d.TariffSync != nil {
+		controlPlane.TariffSync = d.TariffSync
 	}
 	// not every storage engine can say whether it works
 	if checker, ok := d.Engine.(controlplane.HealthChecker); ok {

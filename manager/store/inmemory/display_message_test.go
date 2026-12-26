@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/store/storetest"
 	"k8s.io/utils/clock"
 	clockTest "k8s.io/utils/clock/testing"
 )
@@ -179,3 +180,9 @@ func TestDisplayMessageStore_DeleteAll(t *testing.T) {
 
 var _ store.Engine = (*inmemory.Store)(nil)
 var _ clock.PassiveClock = (*clockTest.FakeClock)(nil)
+
+func TestDisplayMessageStore(t *testing.T) {
+	storetest.TestDisplayMessageStore(t, func(t *testing.T) store.Engine {
+		return inmemory.NewStore(clock.RealClock{})
+	})
+}

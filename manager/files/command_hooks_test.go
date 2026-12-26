@@ -58,7 +58,8 @@ func getLog(location string) string {
 	return `{"logType":"DiagnosticsLog","requestId":7,"log":{"remoteLocation":"` + location + `"}}`
 }
 
-// locationOf returns the location of the payload of a command of the action.
+// locationOf returns the location of the payload of a command of the action: the one of
+// its firmware or of its log, or its location.
 func locationOf(t *testing.T, action string, payload json.RawMessage) string {
 	t.Helper()
 	var body struct {
@@ -70,14 +71,25 @@ func locationOf(t *testing.T, action string, payload json.RawMessage) string {
 			RemoteLocation string `json:"remoteLocation"`
 		} `json:"log"`
 	}
-	require.NoError(t, json.Unmarshal(payload, &body))
-	switch action {
-	case "SignedUpdateFirmware":
+	require.NoError(t, json.Unmarshal(payload, &body), action)
+	switch {
+	case body.Firmware.Location != "":
 		return body.Firmware.Location
-	case "GetLog":
+	case body.Log.RemoteLocation != "":
 		return body.Log.RemoteLocation
 	}
 	return body.Location
+}
+
+// ocpp201Command returns command for a charge station of OCPP 2.0.1.
+func ocpp201Command(orgId, action, payload string) *store.Command {
+	cmd := command(orgId, action, payload)
+	cmd.OcppVersion = string(transport.OcppVersion201)
+	return cmd
+}
+
+func updateFirmware201(location, retrieve string) string {
+	return `{"requestId":7,"firmware":{"location":"` + location + `","retrieveDateTime":"` + retrieve + `"}}`
 }
 
 // preprocessed runs Preprocess and expects it to work.
@@ -432,6 +444,45 @@ func TestCommandHooksResolveTheFourLocations(t *testing.T) {
 	})
 }
 
+// The OCPP 2.0.1 UpdateFirmware and GetLog take their references where OCPP 1.6
+// SignedUpdateFirmware and GetLog do, with the same rules.
+func TestCommandHooksTakeTheReferencesOfOcpp201Commands(t *testing.T) {
+	f, hooks := newHooks(t, withObjects(func(memory *files.MemoryObjectStore) files.ObjectStore {
+		return &tokenPresigningStore{presigningStore: presigningStore{MemoryObjectStore: memory}}
+	}), withConfig(func(cfg *files.Config) { cfg.FirmwareURLTTL = 2 * time.Hour }))
+	image := f.firmware(t, orgP, "fw.bin", "image")
+	longName := f.firmware(t, orgP, "with-session-token.bin", "image")
+
+	t.Run("UpdateFirmware, pre-signed when it fits", func(t *testing.T) {
+		cmd := preprocessed(t, hooks, ocpp201Command(orgC1, "UpdateFirmware", updateFirmware201(files.FileReference(image.Id, ""), "2026-03-01T12:00:00Z")))
+		assert.Equal(t, "cpms-file://"+image.Id+"?protocol=https", locationOf(t, cmd.Action, cmd.Payload))
+		assert.JSONEq(t, `{"state":"queued","fileId":"`+image.Id+`","protocol":"https"}`, string(cmd.Progress))
+		location := resolved(t, hooks, cmd)
+		assert.True(t, strings.HasPrefix(location, "https://s3.example.com/bucket/"), location)
+		assert.LessOrEqual(t, len(location), 512)
+	})
+
+	t.Run("UpdateFirmware, through the manager until after its retrieve time when the pre-signed URL is too long", func(t *testing.T) {
+		cmd := preprocessed(t, hooks, ocpp201Command(orgC1, "UpdateFirmware", updateFirmware201(files.FileReference(longName.Id, ""), "2026-03-04T12:00:00Z")))
+		location := resolved(t, hooks, cmd)
+		assert.LessOrEqual(t, len(location), 512)
+		assert.Equal(t, longName.Id, tokenOf(t, location, files.PurposeDownload, serviceStart.Add(74*time.Hour-time.Second)))
+		_, err := files.VerifyToken([]byte(serviceSigningKey), strings.TrimPrefix(location, publicBaseURL+"/d/"), files.PurposeDownload, serviceStart.Add(74*time.Hour+time.Second))
+		assert.Error(t, err)
+	})
+
+	t.Run("GetLog, into a log file of the command", func(t *testing.T) {
+		cmd := preprocessed(t, hooks, ocpp201Command(orgC1, "GetLog", getLog(files.NewUploadReference(""))))
+		fileId := strings.TrimPrefix(locationOf(t, cmd.Action, cmd.Payload), "cpms-upload://")
+		file := f.file(t, fileId)
+		assert.Equal(t, store.FileKindLog, file.Kind)
+		assert.Equal(t, commandOne, *file.CommandId)
+		location := resolved(t, hooks, cmd)
+		assert.LessOrEqual(t, len(location), 512)
+		assert.Equal(t, fileId, tokenOf(t, location, files.PurposeUpload, serviceStart))
+	})
+}
+
 func TestCommandHooksGiveTheFirmwareURLUntilAfterTheRetrieveTime(t *testing.T) {
 	f, hooks := newHooks(t, withConfig(func(cfg *files.Config) { cfg.FirmwareURLTTL = 2 * time.Hour }))
 	image := f.firmware(t, orgC1, "fw.bin", "image")
@@ -462,22 +513,21 @@ func TestCommandHooksRefuseAReferenceThatIsNotForThem(t *testing.T) {
 	image := f.firmware(t, orgC1, "fw.bin", "image")
 	ref := files.FileReference(image.Id, "")
 	for name, cmd := range map[string]*store.Command{
-		"in another field":          command(orgC1, "DataTransfer", `{"vendorId":"v","data":"`+ref+`"}`),
-		"twice":                     command(orgC1, "UpdateFirmware", `{"location":"`+ref+`","retrieveDate":"2026-03-01T12:00:00Z","x":["`+ref+`"]}`),
-		"a file for an upload":      command(orgC1, "GetDiagnostics", getDiagnostics(ref)),
-		"an upload for firmware":    command(orgC1, "UpdateFirmware", updateFirmware(files.NewUploadReference(""))),
-		"an upload that is not new": command(orgC1, "GetDiagnostics", getDiagnostics("cpms-upload://"+image.Id)),
-		"no file id":                command(orgC1, "UpdateFirmware", updateFirmware("cpms-file://fw.bin")),
-		"a path":                    command(orgC1, "UpdateFirmware", updateFirmware(ref+"/x")),
-		"credentials":               command(orgC1, "UpdateFirmware", updateFirmware("cpms-file://u:p@"+image.Id)),
-		"another parameter":         command(orgC1, "UpdateFirmware", updateFirmware(ref+"?mode=x")),
-		"a protocol that is none":   command(orgC1, "UpdateFirmware", updateFirmware(ref+"?protocol=scp")),
-		"the protocol twice":        command(orgC1, "UpdateFirmware", updateFirmware(ref+"?protocol=ftp&protocol=https")),
-		"in a command of OCPP 2.0.1": func() *store.Command {
-			cmd := command(orgC1, "UpdateFirmware", `{"requestId":1,"firmware":{"location":"`+ref+`","retrieveDateTime":"2026-03-01T12:00:00Z"}}`)
-			cmd.OcppVersion = string(transport.OcppVersion201)
-			return cmd
-		}(),
+		"in another field":                    command(orgC1, "DataTransfer", `{"vendorId":"v","data":"`+ref+`"}`),
+		"twice":                               command(orgC1, "UpdateFirmware", `{"location":"`+ref+`","retrieveDate":"2026-03-01T12:00:00Z","x":["`+ref+`"]}`),
+		"a file for an upload":                command(orgC1, "GetDiagnostics", getDiagnostics(ref)),
+		"an upload for firmware":              command(orgC1, "UpdateFirmware", updateFirmware(files.NewUploadReference(""))),
+		"an upload that is not new":           command(orgC1, "GetDiagnostics", getDiagnostics("cpms-upload://"+image.Id)),
+		"no file id":                          command(orgC1, "UpdateFirmware", updateFirmware("cpms-file://fw.bin")),
+		"a path":                              command(orgC1, "UpdateFirmware", updateFirmware(ref+"/x")),
+		"credentials":                         command(orgC1, "UpdateFirmware", updateFirmware("cpms-file://u:p@"+image.Id)),
+		"another parameter":                   command(orgC1, "UpdateFirmware", updateFirmware(ref+"?mode=x")),
+		"a protocol that is none":             command(orgC1, "UpdateFirmware", updateFirmware(ref+"?protocol=scp")),
+		"the protocol twice":                  command(orgC1, "UpdateFirmware", updateFirmware(ref+"?protocol=ftp&protocol=https")),
+		"in OCPP 2.0.1 where OCPP 1.6 has it": ocpp201Command(orgC1, "UpdateFirmware", updateFirmware(ref)),
+		"in OCPP 1.6 where OCPP 2.0.1 has it": command(orgC1, "UpdateFirmware", updateFirmware201(ref, "2026-03-01T12:00:00Z")),
+		"in an action of OCPP 1.6 only":       ocpp201Command(orgC1, "GetDiagnostics", getDiagnostics(files.NewUploadReference(""))),
+		"an upload for OCPP 2.0.1 firmware":   ocpp201Command(orgC1, "UpdateFirmware", updateFirmware201(files.NewUploadReference(""), "2026-03-01T12:00:00Z")),
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := hooks.Preprocess(context.Background(), cmd)

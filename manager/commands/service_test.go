@@ -92,16 +92,17 @@ func TestEnqueueRefusesWhatCannotBeSent(t *testing.T) {
 		cmd  *store.Command
 		want error
 	}{
-		"unknown action":            {newCommand("Teleport", `{}`), commands.ErrUnknownAction},
-		"call of the station":       {newCommand("BootNotification", `{}`), commands.ErrUnknownAction},
-		"invalid payload":           {newCommand("Reset", `{"type":"Warm"}`), commands.ErrInvalidPayload},
-		"missing field":             {newCommand("UnlockConnector", `{}`), commands.ErrInvalidPayload},
-		"payload that is not json":  {newCommand("Reset", `type=Soft`), commands.ErrInvalidPayload},
-		"station that never booted": {&store.Command{OrgId: testOrgId, StationKey: "k7f2.NEW", Action: "Reset", Payload: json.RawMessage(`{"type":"Soft"}`)}, commands.ErrUnknownOcppVersion},
-		"version without catalogue": {&store.Command{OrgId: testOrgId, StationKey: testStation, OcppVersion: "ocpp2.0.1", Action: "Reset", Payload: json.RawMessage(`{"type":"Soft"}`)}, commands.ErrUnknownAction},
-		"expiry in the past":        {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart.Add(-time.Second)), commands.ErrInvalidExpiry},
-		"expiry now":                {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart), commands.ErrInvalidExpiry},
-		"expiry beyond the max ttl": {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart.Add(168*time.Hour+time.Second)), commands.ErrInvalidExpiry},
+		"unknown action":             {newCommand("Teleport", `{}`), commands.ErrUnknownAction},
+		"call of the station":        {newCommand("BootNotification", `{}`), commands.ErrUnknownAction},
+		"invalid payload":            {newCommand("Reset", `{"type":"Warm"}`), commands.ErrInvalidPayload},
+		"missing field":              {newCommand("UnlockConnector", `{}`), commands.ErrInvalidPayload},
+		"payload that is not json":   {newCommand("Reset", `type=Soft`), commands.ErrInvalidPayload},
+		"station that never booted":  {&store.Command{OrgId: testOrgId, StationKey: "k7f2.NEW", Action: "Reset", Payload: json.RawMessage(`{"type":"Soft"}`)}, commands.ErrUnknownOcppVersion},
+		"action of another version":  {&store.Command{OrgId: testOrgId, StationKey: testStation, OcppVersion: "ocpp2.0.1", Action: "RemoteStartTransaction", Payload: json.RawMessage(`{"idTag":"DEADBEEF"}`)}, commands.ErrUnknownAction},
+		"payload of another version": {&store.Command{OrgId: testOrgId, StationKey: testStation, OcppVersion: "ocpp2.0.1", Action: "Reset", Payload: json.RawMessage(`{"type":"Soft"}`)}, commands.ErrInvalidPayload},
+		"expiry in the past":         {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart.Add(-time.Second)), commands.ErrInvalidExpiry},
+		"expiry now":                 {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart), commands.ErrInvalidExpiry},
+		"expiry beyond the max ttl":  {withExpiry(newCommand("Reset", `{"type":"Soft"}`), testStart.Add(168*time.Hour+time.Second)), commands.ErrInvalidExpiry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -125,8 +126,10 @@ func TestEnqueueRefusesWhatCannotBeSent(t *testing.T) {
 		f := newFixture(t)
 		require.NoError(t, f.store.SetChargeStationRuntimeDetails(context.Background(), testStation,
 			&store.ChargeStationRuntimeDetails{OcppVersion: "2.0.1"}))
-		_, err := f.service.Enqueue(context.Background(), newCommand("Reset", `{"type":"Soft"}`))
-		assert.ErrorIs(t, err, commands.ErrUnknownAction, "no 2.0.1 actions yet")
+		_, err := f.service.Enqueue(context.Background(), newCommand("RemoteStartTransaction", `{"idTag":"DEADBEEF"}`))
+		assert.ErrorIs(t, err, commands.ErrUnknownAction, "an action of OCPP 1.6 only")
+		_, err = f.service.Enqueue(context.Background(), newCommand("Reset", `{"type":"Soft"}`))
+		assert.ErrorIs(t, err, commands.ErrInvalidPayload, "checked against the schema of 2.0.1")
 
 		require.NoError(t, f.store.SetChargeStationRuntimeDetails(context.Background(), testStation,
 			&store.ChargeStationRuntimeDetails{OcppVersion: "1.5"}))
@@ -303,7 +306,9 @@ func TestCheckPayloadChecksAsEnqueueDoes(t *testing.T) {
 	assert.ErrorIs(t, f.service.CheckPayload(transport.OcppVersion16, "ChangeConfiguration", json.RawMessage(`{"key":"HeartbeatInterval"}`)),
 		commands.ErrInvalidPayload)
 	assert.ErrorIs(t, f.service.CheckPayload(transport.OcppVersion16, "SetVariables", json.RawMessage(`{}`)), commands.ErrUnknownAction)
-	assert.ErrorIs(t, f.service.CheckPayload(transport.OcppVersion201, "Reset", json.RawMessage(`{"type":"Soft"}`)), commands.ErrUnknownAction)
+	assert.ErrorIs(t, f.service.CheckPayload(transport.OcppVersion201, "Reset", json.RawMessage(`{"type":"Soft"}`)), commands.ErrInvalidPayload)
+	assert.NoError(t, f.service.CheckPayload(transport.OcppVersion201, "Reset", json.RawMessage(`{"type":"Immediate"}`)))
+	assert.ErrorIs(t, f.service.CheckPayload(transport.OcppVersion201, "RemoteStartTransaction", json.RawMessage(`{"idTag":"DEADBEEF"}`)), commands.ErrUnknownAction)
 
 	// nothing is stored or sent
 	_, total, err := f.store.ListCommands(context.Background(), store.CommandFilter{})

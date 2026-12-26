@@ -631,13 +631,43 @@ func TestOnSessionEnergyOfASessionWhoseStationMovedToAnotherOrg(t *testing.T) {
 	assert.Equal(t, testOrg, published[0].OrgId)
 }
 
+// An OCPP 2.0.1 session over its energy limit is stopped with a RequestStopTransaction
+// of the id that the charge station gave the transaction.
+func TestOnSessionEnergyStopsAnOcpp201Session(t *testing.T) {
+	f := newFixture(t)
+	f.token(testOrg, "TAG1")
+	f.rule(store.SessionRuleScopeToken, "TAG1", `{"limit_kwh": 1}`)
+	s := session("TAG1", "")
+	s.OcppVersion, s.TransactionId, s.OcppTransactionId = transport.OcppVersion201, "tx-201", "tx-201"
+
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, s, 999))
+	assert.Empty(t, f.commands(), "below the limit")
+
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, s, 1_000))
+	found := f.commands()
+	require.Len(t, found, 1)
+	assert.Equal(t, "RequestStopTransaction", found[0].Action)
+	assert.Equal(t, "ocpp2.0.1", found[0].OcppVersion)
+	assert.JSONEq(t, `{"transactionId":"tx-201"}`, string(found[0].Payload))
+	assert.Equal(t, testOrg, found[0].OrgId)
+	assert.Equal(t, testStation, found[0].StationKey)
+	require.NotNil(t, found[0].Actor)
+	assert.Equal(t, sessionrules.Actor, *found[0].Actor)
+	recorded := f.ruleEvents()
+	require.Len(t, recorded, 1)
+	assert.Equal(t, &found[0].Id, recorded[0].CommandId)
+
+	require.NoError(t, f.evaluator.OnSessionEnergy(f.ctx, s, 1_100))
+	assert.Len(t, f.commands(), 1, "stopped once")
+}
+
 func TestOnSessionEnergyOfASessionThatCannotBeStopped(t *testing.T) {
-	t.Run("an OCPP 2.0.1 session is recorded, not stopped", func(t *testing.T) {
+	t.Run("a session of another OCPP version is recorded, not stopped", func(t *testing.T) {
 		f := newFixture(t)
 		f.token(testOrg, "TAG1")
 		f.rule(store.SessionRuleScopeToken, "TAG1", `{"limit_kwh": 1}`)
 		s := session("TAG1", "")
-		s.OcppVersion, s.OcppTransactionId = transport.OcppVersion201, "tx-201"
+		s.OcppVersion, s.OcppTransactionId = "ocpp2.1", "tx-21"
 
 		err := f.evaluator.OnSessionEnergy(f.ctx, s, 1_000)
 		assert.ErrorContains(t, err, "cannot be stopped")
@@ -645,6 +675,19 @@ func TestOnSessionEnergyOfASessionThatCannotBeStopped(t *testing.T) {
 		recorded := f.ruleEvents()
 		require.Len(t, recorded, 1)
 		assert.Nil(t, recorded[0].CommandId)
+	})
+
+	t.Run("an OCPP 2.0.1 session without a transaction id is recorded, not stopped", func(t *testing.T) {
+		f := newFixture(t)
+		f.token(testOrg, "TAG1")
+		f.rule(store.SessionRuleScopeToken, "TAG1", `{"limit_kwh": 1}`)
+		s := session("TAG1", "")
+		s.OcppVersion, s.OcppTransactionId = transport.OcppVersion201, ""
+
+		err := f.evaluator.OnSessionEnergy(f.ctx, s, 1_000)
+		assert.ErrorContains(t, err, "cannot be stopped")
+		assert.Empty(t, f.commands())
+		require.Len(t, f.ruleEvents(), 1)
 	})
 
 	t.Run("a stop that cannot be queued is not sent again", func(t *testing.T) {

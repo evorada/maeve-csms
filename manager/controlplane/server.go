@@ -72,6 +72,9 @@ type Server struct {
 	// reads their jobs. Nil, with a storage that keeps no jobs, answers a request for
 	// them with 501.
 	TenantData *tenantdata.Service
+	// TariffSync configures the OCPP 2.0.1 charge stations of a tenant whose default
+	// tariff changed. Nil configures none.
+	TariffSync TariffSyncer
 }
 
 // TenantCARequester has the CA of an org created in the background when the org has
@@ -79,6 +82,13 @@ type Server struct {
 // CA is created says nothing about the request that asked for it.
 type TenantCARequester interface {
 	RequestTenantCA(orgId string)
+}
+
+// TariffSyncer configures the TariffCostCtrlr of the OCPP 2.0.1 charge stations of an org
+// with their tariffs in the background (*tariffdisplay.Service): the answer never waits
+// for it, and nothing of it fails the request.
+type TariffSyncer interface {
+	SyncOrgInBackground(ctx context.Context, orgId string)
 }
 
 var _ ServerInterface = (*Server)(nil)

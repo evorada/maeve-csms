@@ -1782,7 +1782,7 @@ func TestConfigureCommands(t *testing.T) {
 
 	t.Run("a short max_ttl with the long actions shortened", func(t *testing.T) {
 		settings, err := config.Configure(context.TODO(), newConfig(t, "[commands]\nmax_ttl = \"12h\"\n[commands.ttl]\n"+
-			"GetDiagnostics = \"12h\"\nGetLog = \"12h\"\nSignedUpdateFirmware = \"12h\"\nUpdateFirmware = \"12h\"\n"))
+			"GetDiagnostics = \"12h\"\nGetLog = \"12h\"\nPublishFirmware = \"12h\"\nSignedUpdateFirmware = \"12h\"\nUpdateFirmware = \"12h\"\n"))
 		require.NoError(t, err)
 		assert.Equal(t, 12*time.Hour, settings.Commands.Config.MaxTTL)
 	})

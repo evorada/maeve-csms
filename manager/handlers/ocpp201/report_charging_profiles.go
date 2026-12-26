@@ -17,9 +17,13 @@ import (
 // ReportChargingProfilesHandler handles the ReportChargingProfiles message sent from
 // a Charge Station to the CSMS. The CS sends this in response to a GetChargingProfiles
 // request to report its locally stored charging profiles. Multiple messages may be
-// sent when the tbc (To Be Continued) flag is true.
+// sent when the tbc (To Be Continued) flag is true. The reported profiles are stored,
+// then the CommandTracker appends the message to the GetChargingProfiles command with
+// its requestId.
 type ReportChargingProfilesHandler struct {
 	Store store.Engine
+	// CommandTracker records the reports on their commands. Nil: they are not recorded.
+	CommandTracker CommandTracker
 }
 
 func (h ReportChargingProfilesHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (ocpp.Response, error) {
@@ -64,5 +68,6 @@ func (h ReportChargingProfilesHandler) HandleCall(ctx context.Context, chargeSta
 		}
 	}
 
+	trackReport(ctx, h.CommandTracker, chargeStationId, "ReportChargingProfiles", req)
 	return &ocpp201.ReportChargingProfilesResponseJson{}, nil
 }

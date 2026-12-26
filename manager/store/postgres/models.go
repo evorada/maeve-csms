@@ -213,18 +213,28 @@ type ChargeStationDataTransfer struct {
 }
 
 type ChargeStationEvent struct {
-	ID              int32              `db:"id" json:"id"`
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	Timestamp       pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
-	EventType       string             `db:"event_type" json:"event_type"`
-	TechCode        pgtype.Text        `db:"tech_code" json:"tech_code"`
-	TechInfo        pgtype.Text        `db:"tech_info" json:"tech_info"`
-	EventData       pgtype.Text        `db:"event_data" json:"event_data"`
-	ComponentID     pgtype.Text        `db:"component_id" json:"component_id"`
-	VariableID      pgtype.Text        `db:"variable_id" json:"variable_id"`
-	Cleared         bool               `db:"cleared" json:"cleared"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	Category        string             `db:"category" json:"category"`
+	ID                   int32              `db:"id" json:"id"`
+	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	Timestamp            pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
+	EventType            string             `db:"event_type" json:"event_type"`
+	TechCode             pgtype.Text        `db:"tech_code" json:"tech_code"`
+	TechInfo             pgtype.Text        `db:"tech_info" json:"tech_info"`
+	EventData            pgtype.Text        `db:"event_data" json:"event_data"`
+	ComponentID          pgtype.Text        `db:"component_id" json:"component_id"`
+	VariableID           pgtype.Text        `db:"variable_id" json:"variable_id"`
+	Cleared              bool               `db:"cleared" json:"cleared"`
+	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	Category             string             `db:"category" json:"category"`
+	OrgID                pgtype.UUID        `db:"org_id" json:"org_id"`
+	EventID              pgtype.Int4        `db:"event_id" json:"event_id"`
+	Trigger              pgtype.Text        `db:"trigger" json:"trigger"`
+	NotificationType     pgtype.Text        `db:"notification_type" json:"notification_type"`
+	ActualValue          pgtype.Text        `db:"actual_value" json:"actual_value"`
+	Severity             pgtype.Int4        `db:"severity" json:"severity"`
+	EvseID               pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID          pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	TransactionID        pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	VariableMonitoringID pgtype.Int4        `db:"variable_monitoring_id" json:"variable_monitoring_id"`
 }
 
 type ChargeStationRuntime struct {
@@ -295,6 +305,7 @@ type ChargingProfile struct {
 	CreatedAt               pgtype.Timestamp `db:"created_at" json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `db:"updated_at" json:"updated_at"`
 	OrgID                   pgtype.UUID      `db:"org_id" json:"org_id"`
+	Ocpp201TransactionID    pgtype.Text      `db:"ocpp201_transaction_id" json:"ocpp201_transaction_id"`
 }
 
 type Command struct {
@@ -317,6 +328,7 @@ type Command struct {
 	CompletedAt      pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
 	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	RedactPaths      []string           `db:"redact_paths" json:"redact_paths"`
+	RequestID        pgtype.Int4        `db:"request_id" json:"request_id"`
 }
 
 type ConnectorPresenceDay struct {
@@ -341,6 +353,7 @@ type ConnectorStatus struct {
 	VendorID             pgtype.Text        `db:"vendor_id" json:"vendor_id"`
 	CurrentTransactionID pgtype.Text        `db:"current_transaction_id" json:"current_transaction_id"`
 	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	EvseID               int32              `db:"evse_id" json:"evse_id"`
 }
 
 type ConnectorStatusHistory struct {
@@ -358,6 +371,48 @@ type ConnectorStatusHistory struct {
 	StationTimestamp pgtype.Timestamptz `db:"station_timestamp" json:"station_timestamp"`
 	EffectiveAt      pgtype.Timestamptz `db:"effective_at" json:"effective_at"`
 	RecordedAt       pgtype.Timestamptz `db:"recorded_at" json:"recorded_at"`
+}
+
+type DeviceModelReportRequest struct {
+	OrgID       pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey  string             `db:"station_key" json:"station_key"`
+	RequestID   int32              `db:"request_id" json:"request_id"`
+	Kind        string             `db:"kind" json:"kind"`
+	ReportBase  pgtype.Text        `db:"report_base" json:"report_base"`
+	Status      string             `db:"status" json:"status"`
+	CommandID   pgtype.UUID        `db:"command_id" json:"command_id"`
+	RequestedAt pgtype.Timestamptz `db:"requested_at" json:"requested_at"`
+	GeneratedAt pgtype.Timestamptz `db:"generated_at" json:"generated_at"`
+	LastSeqNo   pgtype.Int4        `db:"last_seq_no" json:"last_seq_no"`
+	Frames      int32              `db:"frames" json:"frames"`
+	CompletedAt pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
+}
+
+type DeviceModelVariable struct {
+	ID                 int64              `db:"id" json:"id"`
+	OrgID              pgtype.UUID        `db:"org_id" json:"org_id"`
+	StationKey         string             `db:"station_key" json:"station_key"`
+	ComponentName      string             `db:"component_name" json:"component_name"`
+	ComponentInstance  pgtype.Text        `db:"component_instance" json:"component_instance"`
+	EvseID             pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID        pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	VariableName       string             `db:"variable_name" json:"variable_name"`
+	VariableInstance   pgtype.Text        `db:"variable_instance" json:"variable_instance"`
+	AttributeType      string             `db:"attribute_type" json:"attribute_type"`
+	Value              pgtype.Text        `db:"value" json:"value"`
+	Mutability         pgtype.Text        `db:"mutability" json:"mutability"`
+	Persistent         pgtype.Bool        `db:"persistent" json:"persistent"`
+	Constant           pgtype.Bool        `db:"constant" json:"constant"`
+	DataType           pgtype.Text        `db:"data_type" json:"data_type"`
+	Unit               pgtype.Text        `db:"unit" json:"unit"`
+	MinLimit           pgtype.Float8      `db:"min_limit" json:"min_limit"`
+	MaxLimit           pgtype.Float8      `db:"max_limit" json:"max_limit"`
+	ValuesList         pgtype.Text        `db:"values_list" json:"values_list"`
+	SupportsMonitoring pgtype.Bool        `db:"supports_monitoring" json:"supports_monitoring"`
+	Source             string             `db:"source" json:"source"`
+	ReportRequestID    pgtype.Int4        `db:"report_request_id" json:"report_request_id"`
+	ValueStatus        pgtype.Text        `db:"value_status" json:"value_status"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
 type DeviceReport struct {
@@ -389,18 +444,26 @@ type DiagnosticsStatus struct {
 }
 
 type DisplayMessage struct {
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	MessageID       int32              `db:"message_id" json:"message_id"`
-	Priority        string             `db:"priority" json:"priority"`
-	State           pgtype.Text        `db:"state" json:"state"`
-	StartDateTime   pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
-	EndDateTime     pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
-	TransactionID   pgtype.Text        `db:"transaction_id" json:"transaction_id"`
-	Content         string             `db:"content" json:"content"`
-	Language        pgtype.Text        `db:"language" json:"language"`
-	Format          string             `db:"format" json:"format"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	ChargeStationID   string             `db:"charge_station_id" json:"charge_station_id"`
+	MessageID         int32              `db:"message_id" json:"message_id"`
+	Priority          string             `db:"priority" json:"priority"`
+	State             pgtype.Text        `db:"state" json:"state"`
+	StartDateTime     pgtype.Timestamptz `db:"start_date_time" json:"start_date_time"`
+	EndDateTime       pgtype.Timestamptz `db:"end_date_time" json:"end_date_time"`
+	TransactionID     pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	Content           string             `db:"content" json:"content"`
+	Language          pgtype.Text        `db:"language" json:"language"`
+	Format            string             `db:"format" json:"format"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	SyncStatus        string             `db:"sync_status" json:"sync_status"`
+	SyncError         pgtype.Text        `db:"sync_error" json:"sync_error"`
+	CommandID         pgtype.UUID        `db:"command_id" json:"command_id"`
+	Display           []byte             `db:"display" json:"display"`
+	Source            string             `db:"source" json:"source"`
+	MissingOnStation  bool               `db:"missing_on_station" json:"missing_on_station"`
+	ReportedRequestID pgtype.Int4        `db:"reported_request_id" json:"reported_request_id"`
 }
 
 type File struct {
@@ -840,6 +903,9 @@ type Transaction struct {
 	CostRatedAt     pgtype.Timestamptz `db:"cost_rated_at" json:"cost_rated_at"`
 	NoCdr           bool               `db:"no_cdr" json:"no_cdr"`
 	TokenGroupID    pgtype.UUID        `db:"token_group_id" json:"token_group_id"`
+	RemoteStartID   pgtype.Int4        `db:"remote_start_id" json:"remote_start_id"`
+	ChargingState   pgtype.Text        `db:"charging_state" json:"charging_state"`
+	LastSeqNo       pgtype.Int4        `db:"last_seq_no" json:"last_seq_no"`
 }
 
 type TransactionMeterValue struct {
@@ -871,4 +937,12 @@ type VariableMonitoring struct {
 	Severity          int32              `db:"severity" json:"severity"`
 	Transaction       bool               `db:"transaction" json:"transaction"`
 	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	OrgID             pgtype.UUID        `db:"org_id" json:"org_id"`
+	MonitorID         pgtype.Int4        `db:"monitor_id" json:"monitor_id"`
+	EvseID            pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID       pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	Status            string             `db:"status" json:"status"`
+	Source            string             `db:"source" json:"source"`
+	CommandID         pgtype.UUID        `db:"command_id" json:"command_id"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }

@@ -3,9 +3,14 @@ paths:
     post:
       summary: Set display message on charge station
       description: 'Sends a message to be displayed on the charge station screen or
-        LED display.
+        LED display, through the command queue (SetDisplayMessage).
 
         Supports priority, scheduling, state-based display, and multiple content formats.
+
+        The message is stored as `pending` with its command before the command is queued;
+        the answer of the charge station makes it `accepted` or `rejected`. A message with
+        the id of a stored message replaces it. When the command cannot be queued the stored
+        message is as it was.
 
         OCPP 2.0.1 only.
 
@@ -27,7 +32,22 @@ paths:
               $ref: '../schemas/schemas.yaml#/components/schemas/SetDisplayMessageRequest'
       responses:
         '202':
-          description: Accepted - message request queued
+          description: Accepted - the message is pending and its command is queued
+          headers:
+            Location:
+              description: The command (GET /commands/{commandId})
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/SetDisplayMessageResponse'
+        '400':
+          description: The request is not valid, or the charge station is an OCPP 1.6 charge station (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -41,7 +61,13 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '404':
-          description: Unknown charge station or OCPP version not supported
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
           content:
             application/json:
               schema:
@@ -55,7 +81,12 @@ paths:
   /cs/{csId}/display-message/{messageId}:
     delete:
       summary: Clear display message from charge station
-      description: 'Removes a specific message from the charge station display.
+      description: 'Removes a specific message from the charge station display, through
+        the command queue (ClearDisplayMessage).
+
+        The message is `clearing` until the charge station answers; its answer removes it.
+        When the command cannot be queued, or the charge station answers with a CallError,
+        the message is as it was (a CallError makes it `accepted`).
 
         OCPP 2.0.1 only.
 
@@ -78,6 +109,21 @@ paths:
       responses:
         '202':
           description: Accepted - clear request queued
+          headers:
+            Location:
+              description: The command (GET /commands/{commandId})
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/DisplayMessageCommandResponse'
+        '400':
+          description: The charge station is an OCPP 1.6 charge station (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -91,7 +137,13 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '404':
-          description: Unknown charge station or OCPP version not supported
+          description: Unknown charge station, or the manager has no message with the id
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: The charge station has not booted, or the manager keeps no commands (error `station_version_unsupported`)
           content:
             application/json:
               schema:
@@ -105,10 +157,16 @@ paths:
   /cs/{csId}/display-messages:
     get:
       summary: Get display messages from charge station
-      description: 'Requests the list of currently configured display messages from
-        the charge station.
+      description: 'Lists the display messages that the manager knows of the charge station,
+        with what the charge station did with them.
 
-        Optionally filter by state or priority.
+        Optionally filter by state or priority. With `refresh=true` the manager also asks the
+        charge station for its messages (GetDisplayMessages, with the same filters); the
+        messages that it reports (NotifyDisplayMessages) update the list. A refresh without
+        a filter removes the messages that only the charge station had and that it no longer
+        reports, and marks the messages of the manager that it does not report
+        `missingOnStation`; a refresh with a filter changes only the messages that it
+        reports.
 
         OCPP 2.0.1 only.
 
@@ -132,9 +190,35 @@ paths:
         description: Filter messages by priority
         schema:
           $ref: '../schemas/schemas.yaml#/components/schemas/MessagePriorityEnum'
+      - name: refresh
+        in: query
+        description: Also ask the charge station for its messages (202)
+        schema:
+          type: boolean
       responses:
+        '200':
+          description: The stored messages
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/DisplayMessagesResponse'
         '202':
-          description: Accepted - get request queued
+          description: The stored messages, and the queued GetDisplayMessages command of the refresh (`commandId`, `requestId`)
+          headers:
+            Location:
+              description: The command (GET /commands/{commandId})
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/DisplayMessagesResponse'
+        '400':
+          description: The charge station is an OCPP 1.6 charge station (error `station_version_unsupported`)
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '401':
           description: Unauthorized
           content:
@@ -148,7 +232,13 @@ paths:
               schema:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Status'
         '404':
-          description: Unknown charge station or OCPP version not supported
+          description: Unknown charge station
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/schemas.yaml#/components/schemas/Status'
+        '409':
+          description: A refresh for a charge station that has not booted, or when the manager keeps no commands (error `station_version_unsupported`)
           content:
             application/json:
               schema:

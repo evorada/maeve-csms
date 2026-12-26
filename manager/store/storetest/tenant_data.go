@@ -555,7 +555,9 @@ func (f *tenantDataFixture) secret(name string) string {
 var seededTenantDatasets = []store.TenantDataset{
 	"tenant", "tenant_hostnames", "locations", "evses", "connectors", "stations", "station_settings", "token_groups", "tokens",
 	"tariffs", "tariff_versions", "transactions", "cdrs", "reservations", "charging_profiles", "local_auth_list",
-	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history", "trust_anchors",
+	"local_auth_list_versions", "session_rules", "session_rule_events", "commands", "status_history",
+	"device_model_variables", "device_model_report_requests", "variable_monitoring", "station_events", "display_messages",
+	"trust_anchors",
 	"files", "ocpi_locations", "ocpi_parties", "ocpi_registrations",
 }
 
@@ -649,6 +651,38 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		OrgId: orgId, StationKey: f.station, ConnectorId: 1, Kind: store.StatusHistoryKindConnector,
 		Status: "Available", Info: ptr("info " + mark), EffectiveAt: tenantDataT0,
 	}))
+
+	// the password of the charge station is WriteOnly: it is never stored, so never exported
+	require.NoError(t, s.UpsertDeviceModelVariables(ctx, orgId, f.station, []*store.DeviceModelVariable{
+		{
+			DeviceModelKey: store.DeviceModelKey{ComponentName: "OCPPCommCtrlr", VariableName: "HeartbeatInterval"},
+			Value:          ptr("300" + mark), Mutability: ptr("ReadWrite"), DataType: ptr("integer"),
+			Source: store.DeviceModelSourceReport, ReportRequestId: ptr(n), UpdatedAt: tenantDataT0,
+		},
+		{
+			DeviceModelKey: store.DeviceModelKey{ComponentName: "SecurityCtrlr", VariableName: "BasicAuthPassword"},
+			Value:          ptr(f.secret("DEVICE-MODEL-PASSWORD")), Mutability: ptr(store.DeviceModelWriteOnly),
+			Source: store.DeviceModelSourceReport, ReportRequestId: ptr(n), UpdatedAt: tenantDataT0,
+		},
+	}))
+	require.NoError(t, s.PutDeviceModelReportRequest(ctx, &store.DeviceModelReportRequest{
+		OrgId: orgId, StationKey: f.station, RequestId: n, Kind: store.DeviceModelReportBase,
+		ReportBase: ptr(store.DeviceModelFullInventory), Status: store.DeviceModelReportComplete,
+		RequestedAt: tenantDataT0, Frames: 1, LastSeqNo: ptr(0),
+	}))
+
+	require.NoError(t, s.UpsertReportedVariableMonitoring(ctx, f.station, []*store.VariableMonitoringConfig{{
+		ChargeStationId: f.station, MonitorId: ptr(n), ComponentName: "EVSE", VariableName: "Power" + mark,
+		MonitorType: store.MonitoringTypeUpperThreshold, Value: 22000, Severity: 2, Source: store.VariableMonitoringSourceReport,
+	}}))
+	require.NoError(t, s.AddChargeStationEvent(ctx, f.station, &store.ChargeStationEvent{
+		ChargeStationId: f.station, Timestamp: tenantDataT0, EventType: "Alerting", Category: store.ChargeStationEventCategoryDevice,
+		EventId: ptr(n), Trigger: ptr("Alerting"), NotificationType: ptr("CustomMonitor"), ActualValue: ptr("23000" + mark),
+		Severity: ptr(2), EvseId: ptr(1), VariableMonitoringId: ptr(n), ComponentId: ptr("EVSE"), VariableId: ptr("Power" + mark),
+	}))
+	shown := displayMessage(f.station, n, "Welcome "+mark)
+	shown.Display, shown.SyncStatus, shown.CommandId = json.RawMessage(`{"name":"Display"}`), store.DisplayMessagePending, ptr(displayCommand)
+	require.NoError(t, s.SetDisplayMessage(ctx, shown))
 
 	_, anchor := pki.newIntermediate(t, orgId, 1)
 	anchor.KeyRef = ptr("vault-transit://transit/" + f.secret("KEY-REF") + "?version=1")

@@ -35,6 +35,7 @@ type Engine interface {
 	VariableMonitoringStore
 	ChargeStationEventStore
 	DeviceReportStore
+	DeviceModelStore
 	TenantStore
 	Transactor
 	OutboxStore

@@ -68,3 +68,29 @@ func TestDataTransferResultHandlerForKnownVendorAndMessage(t *testing.T) {
 	require.Equal(t, "hello", result.requestValue)
 	require.Equal(t, "hello", result.responseEcho)
 }
+
+// The result of a DataTransfer of a vendor or message without a route, such as one that a
+// caller sent through the command queue, is left alone: its command has it already.
+func TestDataTransferResultHandlerLeavesAResultWithoutRouteAlone(t *testing.T) {
+	result := &vendorPingResultHandler{}
+	handler := ocpp201.DataTransferResultHandler{
+		CallResultRoutes: map[string]map[string]handlers.CallResultRoute{
+			"acme": {"Ping": {Handler: result}},
+		},
+	}
+	other := "Other"
+	for name, request := range map[string]*types.DataTransferRequestJson{
+		"unknown vendor":     {VendorId: "example"},
+		"unknown message id": {VendorId: "acme", MessageId: &other},
+		"no message id":      {VendorId: "acme"},
+	} {
+		err := handler.HandleCallResult(context.Background(), "cs001", request,
+			&types.DataTransferResponseJson{Status: types.DataTransferStatusEnumTypeUnknownVendorId}, nil)
+		require.NoError(t, err, name)
+	}
+	require.False(t, result.called)
+
+	require.NoError(t, ocpp201.DataTransferResultHandler{}.HandleCallResult(context.Background(), "cs001",
+		&types.DataTransferRequestJson{VendorId: "acme"},
+		&types.DataTransferResponseJson{Status: types.DataTransferStatusEnumTypeAccepted}, nil), "no routes at all")
+}

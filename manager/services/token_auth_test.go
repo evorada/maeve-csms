@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
@@ -632,4 +633,131 @@ func TestOcppTokenAuthServiceAcceptsNoTokenAtAStationThatMayNotCharge(t *testing
 	// a registry that cannot be read accepts nothing
 	service.Registry = registryFailure{}
 	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeUnknown}, service.Authorize(ctx, "aaaa.ACTIVE", tokens[0]))
+}
+
+// A token that the org does not know is accepted at a charge station that accepts any
+// token, when the service allows that, without a cache expiry. Elsewhere, and when the
+// registry cannot be read, it is Unknown.
+func TestOcppTokenAuthServiceAcceptsAnyTokenWhereTheStationDoes(t *testing.T) {
+	ctx := context.Background()
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	clock := fakeclock.NewFakePassiveClock(time.Now())
+	engine := inmemory.NewStore(clock)
+	for _, stationKey := range []string{"aaaa.ANY", "aaaa.KNOWN"} {
+		require.NoError(t, engine.SetChargeStationAuth(ctx, stationKey, &store.ChargeStationAuth{OrgId: orgId}))
+	}
+	record, err := engine.LookupChargeStation(ctx, "aaaa.ANY")
+	require.NoError(t, err)
+	record.AllowAnyToken = true
+	require.NoError(t, engine.UpdateChargeStation(ctx, record))
+	unknown := ocpp201.IdTokenType{Type: ocpp201.IdTokenEnumTypeISO14443, IdToken: "NOTKNOWN"}
+
+	service := services.OcppTokenAuthService{
+		TokenStore: engine, OrgResolver: &tenancy.Resolver{Stations: engine}, Clock: clock, Registry: engine, AllowAnyToken: true,
+	}
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeAccepted}, service.Authorize(ctx, "aaaa.ANY", unknown))
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeAccepted},
+		service.AuthorizeAt(ctx, "aaaa.ANY", unknown, "start_transaction", makePtr(1)))
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeUnknown}, service.Authorize(ctx, "aaaa.KNOWN", unknown))
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeUnknown}, service.Authorize(ctx, "aaaa.NEW", unknown),
+		"a station without a record")
+
+	service.Registry = registryFailure{}
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeUnknown}, service.Authorize(ctx, "aaaa.ANY", unknown))
+
+	service.Registry, service.AllowAnyToken = engine, false
+	assert.Equal(t, ocpp201.IdTokenInfoType{Status: ocpp201.AuthorizationStatusEnumTypeUnknown}, service.Authorize(ctx, "aaaa.ANY", unknown),
+		"a service that does not allow it")
+}
+
+// ruleChecker gives its decision, and remembers what it was asked.
+type ruleChecker struct {
+	decision sessionrules.AuthDecision
+	err      error
+	calls    []ruleCheck
+}
+
+type ruleCheck struct {
+	orgId, stationKey, tokenUid string
+	stage                       sessionrules.Stage
+	evseId                      *int
+}
+
+func (c *ruleChecker) CheckAuthorization(_ context.Context, orgId, stationKey string, tok *store.Token, stage sessionrules.Stage, evseId *int) (sessionrules.AuthDecision, error) {
+	c.calls = append(c.calls, ruleCheck{orgId: orgId, stationKey: stationKey, tokenUid: tok.Uid, stage: stage, evseId: evseId})
+	return c.decision, c.err
+}
+
+// The session rules of the org (the energy limit of a token) refuse a token that the
+// token store accepts: Blocked or Invalid, as the rule says, with the current time as
+// the cache expiry. They are not asked about a token that is refused already, nor at the
+// stage "".
+func TestOcppTokenAuthServiceAppliesTheSessionRules(t *testing.T) {
+	ctx := context.Background()
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	clock := fakeclock.NewFakePassiveClock(now)
+	engine := inmemory.NewStore(clock)
+	require.NoError(t, engine.SetChargeStationAuth(ctx, "aaaa.CS1", &store.ChargeStationAuth{OrgId: orgId}))
+	for uid, valid := range map[string]bool{"MYRFIDCARD": true, "BLOCKEDCARD": false} {
+		require.NoError(t, engine.SetToken(ctx, &store.Token{
+			OrgId: orgId, CountryCode: "GB", PartyId: "TWK", Type: "RFID", Uid: uid, ContractId: "GBTWK0" + uid,
+			Issuer: "Thoughtworks", Valid: valid, CacheMode: store.CacheModeAlways,
+		}))
+	}
+	token := ocpp201.IdTokenType{Type: ocpp201.IdTokenEnumTypeISO14443, IdToken: "MYRFIDCARD"}
+	expiry := now.Format(time.RFC3339)
+	newService := func(rules *ruleChecker) services.OcppTokenAuthService {
+		return services.OcppTokenAuthService{
+			TokenStore: engine, OrgResolver: &tenancy.Resolver{Stations: engine}, Clock: clock, Registry: engine, SessionRules: rules,
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		decision sessionrules.AuthDecision
+		err      error
+		want     ocpp201.AuthorizationStatusEnumType
+	}{
+		"over the energy limit": {decision: sessionrules.AuthDecision{Status: store.RejectStatusBlocked}, want: ocpp201.AuthorizationStatusEnumTypeBlocked},
+		"refused as Invalid":    {decision: sessionrules.AuthDecision{Status: store.RejectStatusInvalid}, want: ocpp201.AuthorizationStatusEnumTypeInvalid},
+		"the rules fail closed": {decision: sessionrules.AuthDecision{Status: store.RejectStatusInvalid}, err: errors.New("down"), want: ocpp201.AuthorizationStatusEnumTypeInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules := &ruleChecker{decision: tc.decision, err: tc.err}
+			service := newService(rules)
+
+			info := service.AuthorizeAt(ctx, "aaaa.CS1", token, sessionrules.StageStartTransaction, makePtr(2))
+
+			assert.Equal(t, tc.want, info.Status)
+			assert.Equal(t, &expiry, info.CacheExpiryDateTime, "the station does not keep the refusal")
+			assert.Equal(t, []ruleCheck{{orgId: orgId, stationKey: "aaaa.CS1", tokenUid: "MYRFIDCARD", stage: sessionrules.StageStartTransaction, evseId: makePtr(2)}}, rules.calls)
+
+			// Authorize is the stage of an Authorize request
+			assert.Equal(t, tc.want, service.Authorize(ctx, "aaaa.CS1", token).Status)
+			assert.Equal(t, sessionrules.StageAuthorize, rules.calls[1].stage)
+			assert.Nil(t, rules.calls[1].evseId)
+		})
+	}
+
+	t.Run("allowed", func(t *testing.T) {
+		rules := &ruleChecker{decision: sessionrules.AuthDecision{Allowed: true}}
+		service := newService(rules)
+		withoutRules := newService(nil)
+		withoutRules.SessionRules = nil
+		assert.Equal(t, withoutRules.Authorize(ctx, "aaaa.CS1", token), service.Authorize(ctx, "aaaa.CS1", token))
+		assert.Len(t, rules.calls, 1)
+	})
+
+	t.Run("not asked", func(t *testing.T) {
+		rules := &ruleChecker{decision: sessionrules.AuthDecision{Status: store.RejectStatusBlocked}}
+		service := newService(rules)
+		assert.Equal(t, ocpp201.AuthorizationStatusEnumTypeAccepted, service.AuthorizeAt(ctx, "aaaa.CS1", token, "", nil).Status, "at the stage \"\"")
+		assert.Equal(t, ocpp201.AuthorizationStatusEnumTypeInvalid,
+			service.Authorize(ctx, "aaaa.CS1", ocpp201.IdTokenType{Type: ocpp201.IdTokenEnumTypeISO14443, IdToken: "BLOCKEDCARD"}).Status,
+			"a token that is refused already")
+		assert.Equal(t, ocpp201.AuthorizationStatusEnumTypeUnknown,
+			service.Authorize(ctx, "aaaa.CS1", ocpp201.IdTokenType{Type: ocpp201.IdTokenEnumTypeISO14443, IdToken: "NOTKNOWN"}).Status,
+			"an unknown token")
+		assert.Empty(t, rules.calls)
+	})
 }

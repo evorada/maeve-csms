@@ -196,3 +196,31 @@ func TestReportChargingProfilesHandlerInterface(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
+
+// Each report goes to the command tracker, after its profiles are stored, and it is
+// answered also when the tracker fails.
+func TestReportChargingProfilesTellsTheCommandTracker(t *testing.T) {
+	engine := inmemory.NewStore(clock.RealClock{})
+	tracker := &recordingTracker{}
+	handler := ocpp201.ReportChargingProfilesHandler{Store: engine, CommandTracker: tracker}
+	tbc := true
+	req := makeReportChargingProfilesRequest(60, 1, types.ChargingLimitSourceEnumTypeCSO,
+		makeChargingProfileType(3, types.ChargingProfilePurposeEnumTypeTxDefaultProfile, 3700.0))
+	req.Tbc = &tbc
+
+	resp, err := handler.HandleCall(context.Background(), "cs001", req)
+	require.NoError(t, err)
+	assert.Equal(t, &types.ReportChargingProfilesResponseJson{}, resp)
+	require.Len(t, tracker.told, 1)
+	assert.Contains(t, tracker.told[0], "report ReportChargingProfiles cs001 ")
+	assert.Contains(t, tracker.told[0], `"requestId":60`)
+	assert.Contains(t, tracker.told[0], `"tbc":true`)
+	profiles, err := engine.GetChargingProfiles(context.Background(), "cs001", nil, nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, profiles, 1, "the reported profile is stored as ever")
+
+	tracker.panics = true
+	resp, err = handler.HandleCall(context.Background(), "cs001", req)
+	require.NoError(t, err)
+	assert.NotNil(t, resp)
+}

@@ -107,3 +107,15 @@ func (s *Store) DeleteAllDisplayMessages(ctx context.Context, chargeStationId st
 	bw.Flush()
 	return nil
 }
+
+func (s *Store) NextDisplayMessageId(context.Context, string) (int, error) {
+	return 0, fmt.Errorf("NextDisplayMessageId: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) UpsertStationReportedDisplayMessages(context.Context, string, int, []*store.DisplayMessage) error {
+	return fmt.Errorf("UpsertStationReportedDisplayMessages: %w", store.ErrNotImplemented)
+}
+
+func (s *Store) ReplaceStationReportedDisplayMessages(context.Context, string, []*store.DisplayMessage, int) error {
+	return fmt.Errorf("ReplaceStationReportedDisplayMessages: %w", store.ErrNotImplemented)
+}

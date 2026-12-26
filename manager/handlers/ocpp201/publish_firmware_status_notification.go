@@ -17,9 +17,12 @@ import (
 // PublishFirmwareStatusNotificationHandler handles PublishFirmwareStatusNotification
 // messages sent by a Local Controller to the CSMS to report progress of a firmware
 // publishing operation (making firmware available to co-located Charging Stations).
-// It persists the latest publish status so the CSMS can track ongoing operations.
+// It persists the latest publish status so the CSMS can track ongoing operations, and
+// tells CommandTracker (may be nil), which records it on the PublishFirmware command of
+// its requestId.
 type PublishFirmwareStatusNotificationHandler struct {
-	Store store.FirmwareStore
+	Store          store.FirmwareStore
+	CommandTracker CommandTracker
 }
 
 func (h PublishFirmwareStatusNotificationHandler) HandleCall(ctx context.Context, chargeStationId string, request ocpp.Request) (response ocpp.Response, err error) {
@@ -84,6 +87,7 @@ func (h PublishFirmwareStatusNotificationHandler) HandleCall(ctx context.Context
 		"chargeStationId", chargeStationId,
 		"status", string(req.Status),
 	)
+	trackTransfer(ctx, h.CommandTracker, chargeStationId, "PublishFirmwareStatusNotification", req)
 
 	return &ocpp201.PublishFirmwareStatusNotificationResponseJson{}, nil
 }

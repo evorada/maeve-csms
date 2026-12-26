@@ -4,6 +4,7 @@ package controlplane
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +78,7 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 		return
 	}
 
+	before := s.defaultTariff(r.Context(), id)
 	err = s.Tenants.PutTenant(r.Context(), tenant)
 	// also after an error: the store may have written the tenant and failed to say so
 	s.invalidate(id)
@@ -86,7 +88,33 @@ func (s *Server) PutTenant(w http.ResponseWriter, r *http.Request, orgId OrgId) 
 	}
 	if stored := s.writeTenantState(w, r, id); stored != nil {
 		s.requestTenantCA(stored)
+		if s.TariffSync != nil && tenantDefaultTariff(stored) != before {
+			s.TariffSync.SyncOrgInBackground(r.Context(), id)
+		}
 	}
+}
+
+// defaultTariff is the default tariff in the stored config of the tenant; "" when it has
+// none, or when the tenant cannot be read.
+func (s *Server) defaultTariff(ctx context.Context, orgId string) string {
+	if s.TariffSync == nil {
+		return ""
+	}
+	tenant, err := s.Tenants.GetTenant(ctx, orgId)
+	if err != nil || tenant == nil {
+		return ""
+	}
+	return tenantDefaultTariff(tenant)
+}
+
+// tenantDefaultTariff is the default tariff in the config of the tenant; "" when it has
+// none, or when its config cannot be read.
+func tenantDefaultTariff(tenant *store.Tenant) string {
+	cfg, err := tenancy.ParseConfig(tenant.Config)
+	if err != nil {
+		return ""
+	}
+	return cfg.DefaultTariff()
 }
 
 // requestTenantCA asks for the CA of a tenant whose config registers its charge stations

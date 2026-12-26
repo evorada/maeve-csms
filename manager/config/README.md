@@ -75,7 +75,7 @@ Configuration is defined in TOML.
 | commands      | response_timeout            | string | How long a command sent to a charge station waits for its answer (CallResult or CallError) before it is marked `timeout` and the next command of the station is sent, e.g. "30s" (the default). An answer that comes later is still recorded (`late` in its `command.completed` event). Keep it above 10 s plus `sweep_interval`: the gateway holds a further call for up to 10 s while a station has not answered the one before, so a shorter timeout marks commands `timeout` that the station has not even received yet. The command queue is not available with Firestore storage (a warning in the log at startup; the command operations of `/api/v0` answer `501`, and the operations that send something to a charge station, such as reset or trigger, store their requests as they do for OCPP 2.0.1 charge stations) |
 | commands      | connect_dispatch_delay      | string | Pause between the connection of a station and the first command sent to it, so that a rebooting station can send its BootNotification first, e.g. "5s" (the default); "0s" sends at once. A BootNotification (or a Heartbeat) on the new connection also sends the queued commands; until then neither a new command nor the sweep sends anything to the station |
 | commands      | sweep_interval              | string | Pause between two runs of the job `commands-sweep`, which times out the commands that expired in the queue or got no answer, sends the queued commands of the connected stations and ends the waits of the accepted commands whose window (`remote_start_window`, `remote_stop_window`, `availability_window`) passed, e.g. "5s" (the default) |
-| commands      | default_ttl                 | string | How long a command may wait in the queue for its station to connect, unless its caller, `ttl` or the action says otherwise, e.g. "1h" (the default). Reset, UnlockConnector and RemoteStartTransaction wait 5 minutes, GetDiagnostics, GetLog, UpdateFirmware and SignedUpdateFirmware 24 hours |
+| commands      | default_ttl                 | string | How long a command may wait in the queue for its station to connect, unless its caller, `ttl` or the action says otherwise, e.g. "1h" (the default). Reset, UnlockConnector and RemoteStartTransaction wait 5 minutes, GetDiagnostics, GetLog, UpdateFirmware, SignedUpdateFirmware and PublishFirmware 24 hours |
 | commands      | max_ttl                     | string | The longest time a command may wait in the queue, e.g. "168h" (the default). The expiry of every action (`default_ttl`, `ttl` and the defaults of the actions) must not be longer |
 | commands      | retention                   | string | Completed commands are deleted this long after they completed, by the hourly job `commands-purge`, e.g. "2160h" (the default, 90 days) |
 | commands      | remote_start_window         | string | How long after an OCPP 1.6 charge station accepted a remote start the transaction it began is waited for, e.g. "5m" (the default). The transaction that the station starts for the idTag (and the connector, when the command names one) is linked in the `progress` of the command (`transaction_started`); after the window the progress is `no_transaction`. Each change of the progress emits `command.progress` |
@@ -88,6 +88,12 @@ Configuration is defined in TOML.
 | session_rules | stop_command_ttl            | string | How long the `RemoteStopTransaction` that stops a session over its energy or time limit may wait in the queue for the charge station, e.g. "1h" (the default). Positive, and not longer than `commands.max_ttl` |
 | session_rules | time_limit_interval         | string | The pause between two passes of the time limits over the sessions that run, e.g. "1m" (the default). Positive |
 | session_rules | event_retention             | string | How long the events of the session rules are kept, e.g. "8760h" (a year, the default). Positive. A job deletes the older ones once a day |
+| ocpp201       | cost_updated_interval       | string | The shortest time between two `CostUpdated` messages that give an OCPP 2.0.1 charge station the cost so far of one of its transactions, e.g. "60s" (the default). 0 or more; "0s" sends every change. See [the cost of a transaction](#the-cost-of-a-transaction) |
+| ocpp201       | cost_updated_min_delta      | float  | How much the cost so far (with VAT, in the currency of the tariff) must have changed since the last `CostUpdated` of the transaction before another one is sent, e.g. `0.01` (the default). 0 or more. Write zero as `0.0`: the integer `0` is refused with an error at start |
+| ocpp201       | auto_base_report            | bool   | Whether an OCPP 2.0.1 charge station whose device model the manager does not have yet is asked for it, e.g. `true` (the default): after a BootNotification answered `Accepted`, a station without device model variables gets one `GetBaseReport` with `FullInventory` through the command queue, unless a report request of the last hour still waits for it. A failure to queue it is logged and never changes the answer to the boot. Not with Firestore storage or without the command queue |
+| ocpp201       | total_cost_fallback_message | string | The text that the `TariffCostCtrlr` of an OCPP 2.0.1 charge station shows when it does not get the final cost of a transaction (`TotalCostFallbackMessage`), e.g. "Final cost will be shown in your receipt." (the default). At most 512 characters; "" leaves the text that the station has. See [the tariff and the cost on the charge station](#the-tariff-and-the-cost-on-the-charge-station) |
+| ocpp201       | tariff_display_message      | bool   | Whether an OCPP 2.0.1 charge station without a `TariffCostCtrlr` shows the text of its default tariff while it is idle, as a display message, e.g. `false` (the default). Not with Firestore storage or without the command queue |
+| ocpp201       | tariff_display_message_id   | int    | The id of that display message, e.g. `9001` (the default). Above 0 |
 | charging_profiles | session_limit_stack_level | int  | The `stackLevel` of the TxProfile that limits a session that runs (`PUT /cs/{csId}/transaction/{transactionId}/limit`), e.g. `0` (the default). 0 or more. The profile is a TxProfile of the transaction: `chargingProfileId` and `transactionId` are the OCPP transaction id, `chargingProfileKind` is `Absolute`, and the schedule has one period from 0 with the limit. A charge station refuses a level above its `ChargeProfileMaxStackLevel`. OCPP 1.6 charge stations only |
 | message_log   | enabled                     | bool   | Whether the OCPP frames are recorded in the message log, e.g. `true` (the default). With `false` nothing is recorded; the log that exists is kept until its retention. See [the message log](#the-message-log). Not with Firestore storage |
 | message_log   | max_payload_bytes           | int    | The largest payload of a frame that is kept, in bytes, e.g. `131072` (128 KiB, the default). Of a larger payload only the size and the SHA-256 are kept. At least 1 |
@@ -130,8 +136,8 @@ Configuration is defined in TOML.
 | files         | firmware_url_ttl            | string | How long the URL (or FTP credential) of a firmware image that a command hands to a charge station works after the retrieve date of the command, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours. See [the commands that move files](#the-file-store) |
 | files         | upload_url_ttl              | string | How long the upload URL (or FTP credential) that a `GetDiagnostics` or `GetLog` hands to a charge station works, plus its retries, e.g. `"24h"` (the default). Positive, 168 hours at most; the whole lifetime is cut at 168 hours |
 | files.default_upload_protocol | GetDiagnostics | string | How a charge station uploads its diagnostics when the request names no protocol: `"https"`, `"ftp"` or `"ftps"`. Default `""`: `"ftp"` with `[files.ftp] enabled`, else `"https"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled`: the manager does not start otherwise |
-| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`). Default `"https"` |
-| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol: `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
+| files.default_upload_protocol | GetLog    | string | The same for the logs (`GetLog`, of OCPP 1.6 and 2.0.1; an OCPP 2.0.1 charge station uploads its diagnostics with a `GetLog`). Default `"https"` |
+| files.default_download_protocol | UpdateFirmware | string | How a charge station downloads a firmware image of the file store when the request names no protocol (`UpdateFirmware` of OCPP 1.6 and 2.0.1): `"https"` (the default), `"ftp"` or `"ftps"`. `"ftp"` and `"ftps"` need `[files.ftp] enabled` |
 | files.default_download_protocol | SignedUpdateFirmware | string | The same for `SignedUpdateFirmware`. Default `"https"` |
 | files.max_upload_bytes | firmware           | int    | The most bytes of a firmware image, e.g. `536870912` (512 MiB, the default). 1 to 83886080000 (the most that fits into 10000 parts of 8 MiB) |
 | files.max_upload_bytes | station            | int    | The most bytes of a file that a charge station uploads (diagnostics, logs), e.g. `104857600` (100 MiB, the default). 1 to 83886080000. An upload is cut off at the limit |
@@ -1554,8 +1560,10 @@ that failed takes no second, and a new upload is announced instead.
 
 **The commands that move files.** An OCPP 1.6 charge station downloads a firmware
 image of the file store (`UpdateFirmware`, `SignedUpdateFirmware`), and uploads its
-diagnostics and logs into it (`GetDiagnostics`, `GetLog`), when a command names the file
-store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
+diagnostics and logs into it (`GetDiagnostics`, `GetLog`), and so does an OCPP 2.0.1
+charge station (`UpdateFirmware` with `firmware.location`, `GetLog` with
+`log.remoteLocation`, into a file of kind `log` also for its diagnostics), when a
+command names the file store in its location instead of a URL: `cpms-file://{fileId}[?protocol=https|ftp|ftps]`
 for a firmware image, `cpms-upload://new[?protocol=…]` for an upload (see the operations
 of the [API spec](../api/api-spec.yaml): `fileId` of `updateChargeStationFirmware`, a
 request of `requestChargeStationDiagnostics` or `requestChargeStationLogs` without a
@@ -1571,7 +1579,8 @@ sent fails the command (`PayloadResolution`). A firmware URL works for
 retries of the command; both are cut at 168 hours. The status notifications of the
 charge station become the progress of its command (`FirmwareStatusNotification`,
 `SignedFirmwareStatusNotification`, `DiagnosticsStatusNotification`,
-`LogStatusNotification`), and the arrival of the upload makes it `Uploaded`. An upload
+`LogStatusNotification`; for OCPP 2.0.1 those with the request id of the command), and
+the arrival of the upload makes it `Uploaded`. An upload
 that the charge station reports failed, or reports done when nothing arrived
 (`progress.fileMissing`), fails its file. The status of a tenant is never looked at: the
 charge stations of a suspended or cancelled tenant get these commands as all others; the
@@ -2333,8 +2342,8 @@ While a transaction runs, its cost so far is worked out with its meter values (O
 worked out, and the answer to an OCPP 2.0.1 Ended event has it as `totalCost`, with VAT. The cost is stored with
 the transaction (`cost_currency`, `cost_excl_vat`, `cost_incl_vat`, `cost_final`, `cost_rated_at`; `last_cost`
 has the amount with VAT), and the transaction API shows it as `cost` (`currency`, `exclVat`, `inclVat`, `final`)
-beside `tariffId` and `tariffVersion`. The `session.updated` and `session.completed` events of an OCPP 1.6
-transaction carry it as `cost`, when it was worked out for them:
+beside `tariffId` and `tariffVersion`. The `session.updated` and `session.completed` events of a transaction
+(OCPP 1.6 and OCPP 2.0.1 alike) carry it as `cost`, when it was worked out for them:
 
 | Field            | Description |
 |------------------|-------------|
@@ -2344,6 +2353,76 @@ transaction carry it as `cost`, when it was worked out for them:
 | `tariff_id`, `tariff_version` | The tariff version that the session was rated with; left out for a session without a tariff |
 | `energy_wh`      | The energy that the cost is for |
 | `charging_s`, `parking_s` | The charging and the idle time in seconds that the cost is for |
+
+An OCPP 2.0.1 charge station gets the cost so far of a transaction (with VAT) as a `CostUpdated`, which goes
+through the command queue (actor `svc:running-cost`) and expires after 2 minutes, so that a station that was away
+does not get an old cost. A transaction gets one at most once in `[ocpp201] cost_updated_interval` (60 seconds by
+default), and only when its cost changed by `cost_updated_min_delta` (0.01 by default) or more since the last one
+(since 0 for the first); a transaction without a token and without a tariff gets none, and the end of a
+transaction is answered with its `totalCost` instead. What was sent last is kept in the memory of the instance
+that sent it: after a restart, or on another instance, the next cost so far is sent when it differs by the
+smallest change from 0. A `CostUpdated` that cannot be queued is logged, and the answer to the station is the
+same; there is no `CostUpdated` without a command queue (Firestore).
+
+```toml
+[ocpp201]
+cost_updated_interval = "60s"
+cost_updated_min_delta = 0.01
+```
+
+#### The tariff and the cost on the charge station
+
+An OCPP 2.0.1 charge station that can show them (the use cases I01 to I03 of OCPP 2.0.1) gets texts for the
+driver in the answers that it gets, in UTF8 and of 512 characters at most (cut at a word boundary):
+
+| When | Field of the answer | Text |
+|------|---------------------|------|
+| An `Authorize`, and the first `TransactionEvent` of a transaction with a token, that is `Accepted` | `idTokenInfo.personalMessage` and `language1` | The tariff for the token: the tariff of the transaction when it has one, else the tariff that the token gets at the EVSE (EVSE 1, connector 1 for an `Authorize`) |
+| An `Updated` event that sends a `CostUpdated` | `updatedPersonalMessage` | The cost so far with VAT and the energy, "1.65 EUR · 5.50 kWh" |
+| The `Ended` event | `updatedPersonalMessage`, beside `totalCost` | The final cost, "Total 3.30 EUR · 11.00 kWh" |
+
+The text of a tariff is the alternative text (`alt_text`) of its version in the language of the token
+(`language_code`), else its first alternative text, else a summary of its prices with VAT, such as
+"0.363 EUR/kWh · 0.242 EUR/10 min after 15 min idle (Mon,Tue,Wed,Thu,Fri 08:00-20:00)". Amounts have the decimals
+of their currency. A text that cannot be made (the tariff cannot be read, or not in 2 seconds) is logged, and the
+answer goes without it: a token or a transaction is never refused because of it.
+
+What a station shows comes from its device model (the reports that it sends): the tariff texts only where
+`TariffCostCtrlr.Enabled[Tariff]` is `true`, the cost texts and the `CostUpdated` only where `Enabled[Cost]` is
+`true`. A station whose last complete `FullInventory` base report (all its parts stored) had no `TariffCostCtrlr`
+gets none of them; the final cost (`totalCost`) is answered as ever. A station without such a report and without a
+`TariffCostCtrlr` in its device model (or that the manager has no device model of) gets them all. The status of
+the tenant is not looked at.
+
+The manager keeps the `TariffCostCtrlr` of an OCPP 2.0.1 station in line with its tariffs, through the command
+queue (actor `svc:tariff-display`): after its boot is accepted, after the last part of a base report, and after a
+change through the API of the tariff of one of its connectors (`tariff_ref`, `adhoc_tariff_ref`, a new EVSE or
+connector), of the default tariff of a location, a new version of a tariff or a change of the default tariff of
+the tenant (these three configure every OCPP 2.0.1 station of the org). It compares the device model with:
+
+| Variable | Value |
+|----------|-------|
+| `Currency` | The currency of the tariffs of the connectors of the station; when they differ, the currency of the default tariff of the tenant (none: the currency is left as it is) |
+| `TariffFallbackMessage` | The text of the tariff of the station for a driver without a token (EVSE 1, connector 1) |
+| `TotalCostFallbackMessage` | `[ocpp201] total_cost_fallback_message` |
+| `Enabled` (`Tariff`, `Cost`) | `true` where `Available` with the instance is `true` |
+
+and sends one `SetVariables` with the variables that differ (none when all match); a variable that the device
+model does not have, or has as `ReadOnly`, is left out, and a text is cut to the `maxLimit` of its variable. The
+result of the `SetVariables` updates the device model. What fails is logged; the answer to the station or to the
+API never waits for it.
+
+With `[ocpp201] tariff_display_message = true`, a station whose device model has no `TariffCostCtrlr` gets the
+text of its tariff as a display message instead (`SetDisplayMessage` with the id `tariff_display_message_id`,
+priority `NormalCycle`, state `Idle`) at the same moments, unless that message with that text is pending or
+accepted already.
+
+```toml
+[ocpp201]
+total_cost_fallback_message = "Final cost will be shown in your receipt."
+tariff_display_message = false
+tariff_display_message_id = 9001
+```
 
 The rating never holds up or fails the answer to the charge station, and never stops a transaction: each rating
 has at most 2 seconds, and when it fails that is logged and the event, the answer or the transaction is left
@@ -2615,7 +2694,9 @@ records what it would do until it is updated with `dry_run = false`.
   charge station stops it. A remote start of such a token is refused before it is queued: `POST
   /cs/{csId}/start-transaction` answers `409` with the error `session_rule_blocked`, and an OCPI `START_SESSION`
   `REJECTED`. The rules of the org that owns the charge station apply. A token that the token store does not
-  have (one accepted through `allow_any_token`) is not refused.
+  have (one accepted through `allow_any_token`) is not refused. An OCPP 2.0.1 `Authorize`, and the token of a
+  `TransactionEvent` that starts or runs a transaction, are refused alike (`Blocked` or `Invalid`, with the current
+  time as `cacheExpiryDateTime`); the token of an Ended event is not checked.
 * **A session that runs.** With the meter values of an OCPP 1.6 session the energy of its period (the period in
   which it started) and the energy of the session so far are added up. Once they reach the limit the session is
   stopped: a `RemoteStopTransaction` is queued with the actor `svc:session-rules`, once, unless the rule says

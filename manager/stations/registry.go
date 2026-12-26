@@ -32,6 +32,20 @@ func Lookup(ctx context.Context, s store.ChargeStationRegistryStore, stationKey 
 	return record, nil
 }
 
+// AcceptsAnyToken reports whether the charge station accepts the tokens that the token
+// store does not know (allow_any_token of its registry record). A nil registry, a backend
+// without one and a station without a record accept none.
+func AcceptsAnyToken(ctx context.Context, registry store.ChargeStationRegistryStore, stationKey string) (bool, error) {
+	if registry == nil {
+		return false, nil
+	}
+	record, err := Lookup(ctx, registry, stationKey)
+	if err != nil {
+		return false, err
+	}
+	return record.AllowAnyToken, nil
+}
+
 // Decommissioned reports whether the station was taken out of service. A decommissioned
 // station keeps its record and its authentication details, but may no longer connect, and
 // its id is not registered again. A station without a record is not decommissioned.

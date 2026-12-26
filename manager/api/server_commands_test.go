@@ -21,6 +21,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/events"
 	"github.com/thoughtworks/maeve-csms/manager/handlers"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp16"
+	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
@@ -102,10 +103,13 @@ func newCommandsFixture(t *testing.T) *commandsFixture {
 	calls := &sentCalls{}
 	connected := &connectedStations{connected: map[string]bool{stationOfA: true}}
 	dispatcher := &commands.Dispatcher{
-		Store:        m.engine,
-		Tx:           m.engine,
-		Events:       domainEvents,
-		Senders:      map[transport.OcppVersion]handlers.RawCallMaker{transport.OcppVersion16: ocpp16.NewCallMaker(calls)},
+		Store:  m.engine,
+		Tx:     m.engine,
+		Events: domainEvents,
+		Senders: map[transport.OcppVersion]handlers.RawCallMaker{
+			transport.OcppVersion16:  ocpp16.NewCallMaker(calls),
+			transport.OcppVersion201: ocpp201.NewCallMaker(calls),
+		},
 		Connectivity: connected,
 		SchemaFS:     schemas.OcppSchemas,
 		// the dispatcher only waits after a station connected, which these tests do not
@@ -123,6 +127,7 @@ func newCommandsFixture(t *testing.T) *commandsFixture {
 		SchemaFS:       schemas.OcppSchemas,
 		Clock:          m.clock,
 		Config:         config,
+		Preprocessors:  []commands.Preprocessor{commands.RequestIds{}},
 	}
 	srv, err := api.NewServer(m.engine, m.clock, nil, domainEvents, api.WithScoper(m.scoper), api.WithCommands(service))
 	require.NoError(t, err)
@@ -216,7 +221,9 @@ func TestEnqueueCommandSendsTheCommandToTheChargeStation(t *testing.T) {
 		"createdAt": "`+now.Format(time.RFC3339)+`",
 		"sentAt": "`+now.Format(time.RFC3339)+`",
 		"completedAt": null,
-		"expiresAt": "`+now.Add(5*time.Minute).Format(time.RFC3339)+`"
+		"expiresAt": "`+now.Add(5*time.Minute).Format(time.RFC3339)+`",
+		"requestId": null,
+		"masked": false
 	}`, rr.Body.String())
 
 	// who sent it is stored with it

@@ -78,7 +78,7 @@ func authorizeIdTag(ctx context.Context, tokens store.TokenStore, registry store
 	}
 	if tok == nil {
 		status := idTagStatusInvalid
-		allowAny, err := acceptsAnyToken(ctx, registry, chargeStationId)
+		allowAny, err := stations.AcceptsAnyToken(ctx, registry, chargeStationId)
 		if err != nil {
 			return idTagAuthorization{}, err
 		}
@@ -123,19 +123,6 @@ func chargingAllowed(ctx context.Context, registry store.ChargeStationRegistrySt
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("authorize.charging_not_allowed", true))
 	}
 	return allowed, nil
-}
-
-// acceptsAnyToken reports whether the charge station accepts idTags that the token
-// store does not know.
-func acceptsAnyToken(ctx context.Context, registry store.ChargeStationRegistryStore, chargeStationId string) (bool, error) {
-	if registry == nil {
-		return false, nil
-	}
-	record, err := stations.Lookup(ctx, registry, chargeStationId)
-	if err != nil {
-		return false, err
-	}
-	return record.AllowAnyToken, nil
 }
 
 // parentIdTag returns the group of the token as an OCPP 1.6 parentIdTag. A group that

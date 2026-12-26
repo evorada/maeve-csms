@@ -14,10 +14,31 @@ import (
 const CountChargeStationEvents = `-- name: CountChargeStationEvents :one
 SELECT COUNT(*) FROM charge_station_event
 WHERE charge_station_id = $1
+  AND ($2::text IS NULL OR event_type = $2::text)
+  AND ($3::text IS NULL OR trigger = $3::text)
+  AND ($4::timestamptz IS NULL OR timestamp >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR timestamp < $5::timestamptz)
+  AND ($6::int IS NULL OR severity <= $6::int)
 `
 
-func (q *Queries) CountChargeStationEvents(ctx context.Context, chargeStationID string) (int64, error) {
-	row := q.db.QueryRow(ctx, CountChargeStationEvents, chargeStationID)
+type CountChargeStationEventsParams struct {
+	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
+	EventType       pgtype.Text        `db:"event_type" json:"event_type"`
+	Trigger         pgtype.Text        `db:"trigger" json:"trigger"`
+	FromTime        pgtype.Timestamptz `db:"from_time" json:"from_time"`
+	ToTime          pgtype.Timestamptz `db:"to_time" json:"to_time"`
+	MaxSeverity     pgtype.Int4        `db:"max_severity" json:"max_severity"`
+}
+
+func (q *Queries) CountChargeStationEvents(ctx context.Context, arg CountChargeStationEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, CountChargeStationEvents,
+		arg.ChargeStationID,
+		arg.EventType,
+		arg.Trigger,
+		arg.FromTime,
+		arg.ToTime,
+		arg.MaxSeverity,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -33,6 +54,21 @@ func (q *Queries) CountDeviceReports(ctx context.Context, chargeStationID string
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const DeletePendingVariableMonitoring = `-- name: DeletePendingVariableMonitoring :exec
+DELETE FROM variable_monitoring
+WHERE charge_station_id = $1 AND id = $2 AND monitor_id IS NULL
+`
+
+type DeletePendingVariableMonitoringParams struct {
+	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	ID              int32  `db:"id" json:"id"`
+}
+
+func (q *Queries) DeletePendingVariableMonitoring(ctx context.Context, arg DeletePendingVariableMonitoringParams) error {
+	_, err := q.db.Exec(ctx, DeletePendingVariableMonitoring, arg.ChargeStationID, arg.ID)
+	return err
 }
 
 const DeleteVariableMonitoring = `-- name: DeleteVariableMonitoring :exec
@@ -51,9 +87,7 @@ func (q *Queries) DeleteVariableMonitoring(ctx context.Context, arg DeleteVariab
 }
 
 const GetVariableMonitoring = `-- name: GetVariableMonitoring :one
-SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance,
-       monitor_type, value, severity, transaction, created_at
-FROM variable_monitoring
+SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance, monitor_type, value, severity, transaction, created_at, org_id, monitor_id, evse_id, connector_id, status, source, command_id, updated_at FROM variable_monitoring
 WHERE charge_station_id = $1 AND id = $2
 `
 
@@ -77,12 +111,58 @@ func (q *Queries) GetVariableMonitoring(ctx context.Context, arg GetVariableMoni
 		&i.Severity,
 		&i.Transaction,
 		&i.CreatedAt,
+		&i.OrgID,
+		&i.MonitorID,
+		&i.EvseID,
+		&i.ConnectorID,
+		&i.Status,
+		&i.Source,
+		&i.CommandID,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const GetVariableMonitoringByMonitorId = `-- name: GetVariableMonitoringByMonitorId :one
+SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance, monitor_type, value, severity, transaction, created_at, org_id, monitor_id, evse_id, connector_id, status, source, command_id, updated_at FROM variable_monitoring
+WHERE charge_station_id = $1 AND monitor_id = $2
+`
+
+type GetVariableMonitoringByMonitorIdParams struct {
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+	MonitorID       pgtype.Int4 `db:"monitor_id" json:"monitor_id"`
+}
+
+func (q *Queries) GetVariableMonitoringByMonitorId(ctx context.Context, arg GetVariableMonitoringByMonitorIdParams) (VariableMonitoring, error) {
+	row := q.db.QueryRow(ctx, GetVariableMonitoringByMonitorId, arg.ChargeStationID, arg.MonitorID)
+	var i VariableMonitoring
+	err := row.Scan(
+		&i.ID,
+		&i.ChargeStationID,
+		&i.ComponentName,
+		&i.ComponentInstance,
+		&i.VariableName,
+		&i.VariableInstance,
+		&i.MonitorType,
+		&i.Value,
+		&i.Severity,
+		&i.Transaction,
+		&i.CreatedAt,
+		&i.OrgID,
+		&i.MonitorID,
+		&i.EvseID,
+		&i.ConnectorID,
+		&i.Status,
+		&i.Source,
+		&i.CommandID,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const InsertChargeStationEvent = `-- name: InsertChargeStationEvent :one
 INSERT INTO charge_station_event (
+    org_id,
     charge_station_id,
     timestamp,
     event_type,
@@ -93,26 +173,56 @@ INSERT INTO charge_station_event (
     variable_id,
     cleared,
     category,
+    event_id,
+    trigger,
+    notification_type,
+    actual_value,
+    severity,
+    evse_id,
+    connector_id,
+    transaction_id,
+    variable_monitoring_id,
     created_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
-RETURNING id
+VALUES (
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::varchar),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    $1::varchar, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    $11, $12, $13, $14,
+    $15, $16, $17, $18,
+    $19, NOW())
+RETURNING id, created_at
 `
 
 type InsertChargeStationEventParams struct {
-	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
-	Timestamp       pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
-	EventType       string             `db:"event_type" json:"event_type"`
-	TechCode        pgtype.Text        `db:"tech_code" json:"tech_code"`
-	TechInfo        pgtype.Text        `db:"tech_info" json:"tech_info"`
-	EventData       pgtype.Text        `db:"event_data" json:"event_data"`
-	ComponentID     pgtype.Text        `db:"component_id" json:"component_id"`
-	VariableID      pgtype.Text        `db:"variable_id" json:"variable_id"`
-	Cleared         bool               `db:"cleared" json:"cleared"`
-	Category        string             `db:"category" json:"category"`
+	ChargeStationID      string             `db:"charge_station_id" json:"charge_station_id"`
+	Timestamp            pgtype.Timestamptz `db:"timestamp" json:"timestamp"`
+	EventType            string             `db:"event_type" json:"event_type"`
+	TechCode             pgtype.Text        `db:"tech_code" json:"tech_code"`
+	TechInfo             pgtype.Text        `db:"tech_info" json:"tech_info"`
+	EventData            pgtype.Text        `db:"event_data" json:"event_data"`
+	ComponentID          pgtype.Text        `db:"component_id" json:"component_id"`
+	VariableID           pgtype.Text        `db:"variable_id" json:"variable_id"`
+	Cleared              bool               `db:"cleared" json:"cleared"`
+	Category             string             `db:"category" json:"category"`
+	EventID              pgtype.Int4        `db:"event_id" json:"event_id"`
+	Trigger              pgtype.Text        `db:"trigger" json:"trigger"`
+	NotificationType     pgtype.Text        `db:"notification_type" json:"notification_type"`
+	ActualValue          pgtype.Text        `db:"actual_value" json:"actual_value"`
+	Severity             pgtype.Int4        `db:"severity" json:"severity"`
+	EvseID               pgtype.Int4        `db:"evse_id" json:"evse_id"`
+	ConnectorID          pgtype.Int4        `db:"connector_id" json:"connector_id"`
+	TransactionID        pgtype.Text        `db:"transaction_id" json:"transaction_id"`
+	VariableMonitoringID pgtype.Int4        `db:"variable_monitoring_id" json:"variable_monitoring_id"`
 }
 
-func (q *Queries) InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (int32, error) {
+type InsertChargeStationEventRow struct {
+	ID        int32              `db:"id" json:"id"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+func (q *Queries) InsertChargeStationEvent(ctx context.Context, arg InsertChargeStationEventParams) (InsertChargeStationEventRow, error) {
 	row := q.db.QueryRow(ctx, InsertChargeStationEvent,
 		arg.ChargeStationID,
 		arg.Timestamp,
@@ -124,10 +234,19 @@ func (q *Queries) InsertChargeStationEvent(ctx context.Context, arg InsertCharge
 		arg.VariableID,
 		arg.Cleared,
 		arg.Category,
+		arg.EventID,
+		arg.Trigger,
+		arg.NotificationType,
+		arg.ActualValue,
+		arg.Severity,
+		arg.EvseID,
+		arg.ConnectorID,
+		arg.TransactionID,
+		arg.VariableMonitoringID,
 	)
-	var id int32
-	err := row.Scan(&id)
-	return id, err
+	var i InsertChargeStationEventRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
 }
 
 const InsertDeviceReport = `-- name: InsertDeviceReport :one
@@ -164,23 +283,123 @@ func (q *Queries) InsertDeviceReport(ctx context.Context, arg InsertDeviceReport
 	return id, err
 }
 
+const InsertVariableMonitoring = `-- name: InsertVariableMonitoring :one
+
+INSERT INTO variable_monitoring (
+    org_id,
+    charge_station_id,
+    monitor_id,
+    component_name,
+    component_instance,
+    evse_id,
+    connector_id,
+    variable_name,
+    variable_instance,
+    monitor_type,
+    value,
+    severity,
+    transaction,
+    status,
+    source,
+    command_id,
+    created_at,
+    updated_at
+)
+VALUES (
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::varchar),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    $1::varchar, $2, $3, $4,
+    $5, $6, $7, $8, $9,
+    $10, $11, $12, $13, $14, $15, NOW(), NOW())
+RETURNING id, created_at, updated_at
+`
+
+type InsertVariableMonitoringParams struct {
+	ChargeStationID   string      `db:"charge_station_id" json:"charge_station_id"`
+	MonitorID         pgtype.Int4 `db:"monitor_id" json:"monitor_id"`
+	ComponentName     string      `db:"component_name" json:"component_name"`
+	ComponentInstance pgtype.Text `db:"component_instance" json:"component_instance"`
+	EvseID            pgtype.Int4 `db:"evse_id" json:"evse_id"`
+	ConnectorID       pgtype.Int4 `db:"connector_id" json:"connector_id"`
+	VariableName      string      `db:"variable_name" json:"variable_name"`
+	VariableInstance  pgtype.Text `db:"variable_instance" json:"variable_instance"`
+	MonitorType       string      `db:"monitor_type" json:"monitor_type"`
+	Value             float64     `db:"value" json:"value"`
+	Severity          int32       `db:"severity" json:"severity"`
+	Transaction       bool        `db:"transaction" json:"transaction"`
+	Status            string      `db:"status" json:"status"`
+	Source            string      `db:"source" json:"source"`
+	CommandID         pgtype.UUID `db:"command_id" json:"command_id"`
+}
+
+type InsertVariableMonitoringRow struct {
+	ID        int32              `db:"id" json:"id"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+// The org of a row is the org of its charge station when the row is written.
+func (q *Queries) InsertVariableMonitoring(ctx context.Context, arg InsertVariableMonitoringParams) (InsertVariableMonitoringRow, error) {
+	row := q.db.QueryRow(ctx, InsertVariableMonitoring,
+		arg.ChargeStationID,
+		arg.MonitorID,
+		arg.ComponentName,
+		arg.ComponentInstance,
+		arg.EvseID,
+		arg.ConnectorID,
+		arg.VariableName,
+		arg.VariableInstance,
+		arg.MonitorType,
+		arg.Value,
+		arg.Severity,
+		arg.Transaction,
+		arg.Status,
+		arg.Source,
+		arg.CommandID,
+	)
+	var i InsertVariableMonitoringRow
+	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
+	return i, err
+}
+
 const ListChargeStationEvents = `-- name: ListChargeStationEvents :many
-SELECT id, charge_station_id, timestamp, event_type, tech_code, tech_info,
-       event_data, component_id, variable_id, cleared, created_at, category
-FROM charge_station_event
+
+SELECT id, charge_station_id, timestamp, event_type, tech_code, tech_info, event_data, component_id, variable_id, cleared, created_at, category, org_id, event_id, trigger, notification_type, actual_value, severity, evse_id, connector_id, transaction_id, variable_monitoring_id FROM charge_station_event
 WHERE charge_station_id = $1
-ORDER BY timestamp DESC
-LIMIT $2 OFFSET $3
+  AND ($2::text IS NULL OR event_type = $2::text)
+  AND ($3::text IS NULL OR trigger = $3::text)
+  AND ($4::timestamptz IS NULL OR timestamp >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR timestamp < $5::timestamptz)
+  AND ($6::int IS NULL OR severity <= $6::int)
+ORDER BY timestamp DESC, id DESC
+LIMIT $8 OFFSET $7
 `
 
 type ListChargeStationEventsParams struct {
-	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
-	Limit           int32  `db:"limit" json:"limit"`
-	Offset          int32  `db:"offset" json:"offset"`
+	ChargeStationID string             `db:"charge_station_id" json:"charge_station_id"`
+	EventType       pgtype.Text        `db:"event_type" json:"event_type"`
+	Trigger         pgtype.Text        `db:"trigger" json:"trigger"`
+	FromTime        pgtype.Timestamptz `db:"from_time" json:"from_time"`
+	ToTime          pgtype.Timestamptz `db:"to_time" json:"to_time"`
+	MaxSeverity     pgtype.Int4        `db:"max_severity" json:"max_severity"`
+	Off             int32              `db:"off" json:"off"`
+	Lim             int32              `db:"lim" json:"lim"`
 }
 
+// The events of a charge station that the filter takes: a filter that is NULL takes every
+// event. max_severity takes the events with a severity of at most that number (0 is the
+// most severe): an event without a severity is left out.
 func (q *Queries) ListChargeStationEvents(ctx context.Context, arg ListChargeStationEventsParams) ([]ChargeStationEvent, error) {
-	rows, err := q.db.Query(ctx, ListChargeStationEvents, arg.ChargeStationID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, ListChargeStationEvents,
+		arg.ChargeStationID,
+		arg.EventType,
+		arg.Trigger,
+		arg.FromTime,
+		arg.ToTime,
+		arg.MaxSeverity,
+		arg.Off,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +420,16 @@ func (q *Queries) ListChargeStationEvents(ctx context.Context, arg ListChargeSta
 			&i.Cleared,
 			&i.CreatedAt,
 			&i.Category,
+			&i.OrgID,
+			&i.EventID,
+			&i.Trigger,
+			&i.NotificationType,
+			&i.ActualValue,
+			&i.Severity,
+			&i.EvseID,
+			&i.ConnectorID,
+			&i.TransactionID,
+			&i.VariableMonitoringID,
 		); err != nil {
 			return nil, err
 		}
@@ -255,9 +484,7 @@ func (q *Queries) ListDeviceReports(ctx context.Context, arg ListDeviceReportsPa
 }
 
 const ListVariableMonitoring = `-- name: ListVariableMonitoring :many
-SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance,
-       monitor_type, value, severity, transaction, created_at
-FROM variable_monitoring
+SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance, monitor_type, value, severity, transaction, created_at, org_id, monitor_id, evse_id, connector_id, status, source, command_id, updated_at FROM variable_monitoring
 WHERE charge_station_id = $1
 ORDER BY id
 LIMIT $2 OFFSET $3
@@ -290,6 +517,14 @@ func (q *Queries) ListVariableMonitoring(ctx context.Context, arg ListVariableMo
 			&i.Severity,
 			&i.Transaction,
 			&i.CreatedAt,
+			&i.OrgID,
+			&i.MonitorID,
+			&i.EvseID,
+			&i.ConnectorID,
+			&i.Status,
+			&i.Source,
+			&i.CommandID,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -301,112 +536,217 @@ func (q *Queries) ListVariableMonitoring(ctx context.Context, arg ListVariableMo
 	return items, nil
 }
 
-const UpsertVariableMonitoring = `-- name: UpsertVariableMonitoring :one
-INSERT INTO variable_monitoring (
-    charge_station_id,
-    component_name,
-    component_instance,
-    variable_name,
-    variable_instance,
-    monitor_type,
-    value,
-    severity,
-    transaction,
-    created_at
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-ON CONFLICT (id) DO UPDATE SET
-    component_name = EXCLUDED.component_name,
-    component_instance = EXCLUDED.component_instance,
-    variable_name = EXCLUDED.variable_name,
-    variable_instance = EXCLUDED.variable_instance,
-    monitor_type = EXCLUDED.monitor_type,
-    value = EXCLUDED.value,
-    severity = EXCLUDED.severity,
-    transaction = EXCLUDED.transaction
-RETURNING id
+const ListVariableMonitoringByCommand = `-- name: ListVariableMonitoringByCommand :many
+SELECT id, charge_station_id, component_name, component_instance, variable_name, variable_instance, monitor_type, value, severity, transaction, created_at, org_id, monitor_id, evse_id, connector_id, status, source, command_id, updated_at FROM variable_monitoring
+WHERE charge_station_id = $1 AND command_id = $2
+ORDER BY id
 `
 
-type UpsertVariableMonitoringParams struct {
+type ListVariableMonitoringByCommandParams struct {
+	ChargeStationID string      `db:"charge_station_id" json:"charge_station_id"`
+	CommandID       pgtype.UUID `db:"command_id" json:"command_id"`
+}
+
+func (q *Queries) ListVariableMonitoringByCommand(ctx context.Context, arg ListVariableMonitoringByCommandParams) ([]VariableMonitoring, error) {
+	rows, err := q.db.Query(ctx, ListVariableMonitoringByCommand, arg.ChargeStationID, arg.CommandID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []VariableMonitoring{}
+	for rows.Next() {
+		var i VariableMonitoring
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChargeStationID,
+			&i.ComponentName,
+			&i.ComponentInstance,
+			&i.VariableName,
+			&i.VariableInstance,
+			&i.MonitorType,
+			&i.Value,
+			&i.Severity,
+			&i.Transaction,
+			&i.CreatedAt,
+			&i.OrgID,
+			&i.MonitorID,
+			&i.EvseID,
+			&i.ConnectorID,
+			&i.Status,
+			&i.Source,
+			&i.CommandID,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const UpdateVariableMonitoring = `-- name: UpdateVariableMonitoring :one
+UPDATE variable_monitoring SET
+    org_id = COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::varchar),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    monitor_id = $2,
+    component_name = $3,
+    component_instance = $4,
+    evse_id = $5,
+    connector_id = $6,
+    variable_name = $7,
+    variable_instance = $8,
+    monitor_type = $9,
+    value = $10,
+    severity = $11,
+    transaction = $12,
+    status = $13,
+    source = $14,
+    command_id = $15,
+    updated_at = NOW()
+WHERE charge_station_id = $1::varchar AND id = $16
+RETURNING created_at, updated_at
+`
+
+type UpdateVariableMonitoringParams struct {
 	ChargeStationID   string      `db:"charge_station_id" json:"charge_station_id"`
+	MonitorID         pgtype.Int4 `db:"monitor_id" json:"monitor_id"`
 	ComponentName     string      `db:"component_name" json:"component_name"`
 	ComponentInstance pgtype.Text `db:"component_instance" json:"component_instance"`
+	EvseID            pgtype.Int4 `db:"evse_id" json:"evse_id"`
+	ConnectorID       pgtype.Int4 `db:"connector_id" json:"connector_id"`
 	VariableName      string      `db:"variable_name" json:"variable_name"`
 	VariableInstance  pgtype.Text `db:"variable_instance" json:"variable_instance"`
 	MonitorType       string      `db:"monitor_type" json:"monitor_type"`
 	Value             float64     `db:"value" json:"value"`
 	Severity          int32       `db:"severity" json:"severity"`
 	Transaction       bool        `db:"transaction" json:"transaction"`
-}
-
-func (q *Queries) UpsertVariableMonitoring(ctx context.Context, arg UpsertVariableMonitoringParams) (int32, error) {
-	row := q.db.QueryRow(ctx, UpsertVariableMonitoring,
-		arg.ChargeStationID,
-		arg.ComponentName,
-		arg.ComponentInstance,
-		arg.VariableName,
-		arg.VariableInstance,
-		arg.MonitorType,
-		arg.Value,
-		arg.Severity,
-		arg.Transaction,
-	)
-	var id int32
-	err := row.Scan(&id)
-	return id, err
-}
-
-const UpsertVariableMonitoringWithId = `-- name: UpsertVariableMonitoringWithId :exec
-INSERT INTO variable_monitoring (
-    id,
-    charge_station_id,
-    component_name,
-    component_instance,
-    variable_name,
-    variable_instance,
-    monitor_type,
-    value,
-    severity,
-    transaction,
-    created_at
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
-ON CONFLICT (id) DO UPDATE SET
-    component_name = EXCLUDED.component_name,
-    component_instance = EXCLUDED.component_instance,
-    variable_name = EXCLUDED.variable_name,
-    variable_instance = EXCLUDED.variable_instance,
-    monitor_type = EXCLUDED.monitor_type,
-    value = EXCLUDED.value,
-    severity = EXCLUDED.severity,
-    transaction = EXCLUDED.transaction
-`
-
-type UpsertVariableMonitoringWithIdParams struct {
+	Status            string      `db:"status" json:"status"`
+	Source            string      `db:"source" json:"source"`
+	CommandID         pgtype.UUID `db:"command_id" json:"command_id"`
 	ID                int32       `db:"id" json:"id"`
-	ChargeStationID   string      `db:"charge_station_id" json:"charge_station_id"`
-	ComponentName     string      `db:"component_name" json:"component_name"`
-	ComponentInstance pgtype.Text `db:"component_instance" json:"component_instance"`
-	VariableName      string      `db:"variable_name" json:"variable_name"`
-	VariableInstance  pgtype.Text `db:"variable_instance" json:"variable_instance"`
-	MonitorType       string      `db:"monitor_type" json:"monitor_type"`
-	Value             float64     `db:"value" json:"value"`
-	Severity          int32       `db:"severity" json:"severity"`
-	Transaction       bool        `db:"transaction" json:"transaction"`
 }
 
-func (q *Queries) UpsertVariableMonitoringWithId(ctx context.Context, arg UpsertVariableMonitoringWithIdParams) error {
-	_, err := q.db.Exec(ctx, UpsertVariableMonitoringWithId,
-		arg.ID,
+type UpdateVariableMonitoringRow struct {
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+func (q *Queries) UpdateVariableMonitoring(ctx context.Context, arg UpdateVariableMonitoringParams) (UpdateVariableMonitoringRow, error) {
+	row := q.db.QueryRow(ctx, UpdateVariableMonitoring,
 		arg.ChargeStationID,
+		arg.MonitorID,
 		arg.ComponentName,
 		arg.ComponentInstance,
+		arg.EvseID,
+		arg.ConnectorID,
 		arg.VariableName,
 		arg.VariableInstance,
 		arg.MonitorType,
 		arg.Value,
 		arg.Severity,
 		arg.Transaction,
+		arg.Status,
+		arg.Source,
+		arg.CommandID,
+		arg.ID,
 	)
-	return err
+	var i UpdateVariableMonitoringRow
+	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
+	return i, err
+}
+
+const UpsertReportedVariableMonitoring = `-- name: UpsertReportedVariableMonitoring :one
+INSERT INTO variable_monitoring (
+    org_id,
+    charge_station_id,
+    monitor_id,
+    component_name,
+    component_instance,
+    evse_id,
+    connector_id,
+    variable_name,
+    variable_instance,
+    monitor_type,
+    value,
+    severity,
+    transaction,
+    status,
+    source,
+    command_id,
+    created_at,
+    updated_at
+)
+VALUES (
+    COALESCE((SELECT cs.org_id FROM charge_stations cs WHERE cs.charge_station_id = $1::varchar),
+        '00000000-0000-0000-0000-000000000000'::uuid),
+    $1::varchar, $2, $3, $4,
+    $5, $6, $7, $8, $9,
+    $10, $11, $12, $13, $14, $15, NOW(), NOW())
+ON CONFLICT (charge_station_id, monitor_id) WHERE monitor_id IS NOT NULL DO UPDATE SET
+    org_id = EXCLUDED.org_id,
+    component_name = EXCLUDED.component_name,
+    component_instance = EXCLUDED.component_instance,
+    evse_id = EXCLUDED.evse_id,
+    connector_id = EXCLUDED.connector_id,
+    variable_name = EXCLUDED.variable_name,
+    variable_instance = EXCLUDED.variable_instance,
+    monitor_type = EXCLUDED.monitor_type,
+    value = EXCLUDED.value,
+    severity = EXCLUDED.severity,
+    transaction = EXCLUDED.transaction,
+    status = EXCLUDED.status,
+    source = EXCLUDED.source,
+    command_id = COALESCE(EXCLUDED.command_id, variable_monitoring.command_id),
+    updated_at = EXCLUDED.updated_at
+RETURNING id, created_at, updated_at
+`
+
+type UpsertReportedVariableMonitoringParams struct {
+	ChargeStationID   string      `db:"charge_station_id" json:"charge_station_id"`
+	MonitorID         pgtype.Int4 `db:"monitor_id" json:"monitor_id"`
+	ComponentName     string      `db:"component_name" json:"component_name"`
+	ComponentInstance pgtype.Text `db:"component_instance" json:"component_instance"`
+	EvseID            pgtype.Int4 `db:"evse_id" json:"evse_id"`
+	ConnectorID       pgtype.Int4 `db:"connector_id" json:"connector_id"`
+	VariableName      string      `db:"variable_name" json:"variable_name"`
+	VariableInstance  pgtype.Text `db:"variable_instance" json:"variable_instance"`
+	MonitorType       string      `db:"monitor_type" json:"monitor_type"`
+	Value             float64     `db:"value" json:"value"`
+	Severity          int32       `db:"severity" json:"severity"`
+	Transaction       bool        `db:"transaction" json:"transaction"`
+	Status            string      `db:"status" json:"status"`
+	Source            string      `db:"source" json:"source"`
+	CommandID         pgtype.UUID `db:"command_id" json:"command_id"`
+}
+
+type UpsertReportedVariableMonitoringRow struct {
+	ID        int32              `db:"id" json:"id"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+}
+
+func (q *Queries) UpsertReportedVariableMonitoring(ctx context.Context, arg UpsertReportedVariableMonitoringParams) (UpsertReportedVariableMonitoringRow, error) {
+	row := q.db.QueryRow(ctx, UpsertReportedVariableMonitoring,
+		arg.ChargeStationID,
+		arg.MonitorID,
+		arg.ComponentName,
+		arg.ComponentInstance,
+		arg.EvseID,
+		arg.ConnectorID,
+		arg.VariableName,
+		arg.VariableInstance,
+		arg.MonitorType,
+		arg.Value,
+		arg.Severity,
+		arg.Transaction,
+		arg.Status,
+		arg.Source,
+		arg.CommandID,
+	)
+	var i UpsertReportedVariableMonitoringRow
+	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
+	return i, err
 }

@@ -163,3 +163,64 @@ func TestListOpenTransactions(t *testing.T, newStore func(t *testing.T) store.En
 		}, orgs)
 	})
 }
+
+// TestFindActiveTransactionForEvse tests store.TransactionStore.FindActiveTransactionForEvse.
+func TestFindActiveTransactionForEvse(t *testing.T, newStore func(t *testing.T) store.Engine) {
+	ctx := context.Background()
+	s := newStore(t)
+	registerStation(t, s, cdrStation, orgA)
+	registerStation(t, s, cdrOtherStation, orgB)
+	at := func(minutes int) time.Time { return cdrStart.Add(time.Duration(minutes) * time.Minute) }
+	started := func(stationKey, transactionId string, evseId *int, minutes int) {
+		t.Helper()
+		begin := at(minutes)
+		require.NoError(t, s.CreateTransaction(ctx, stationKey, transactionId, "TAG1", "ISO14443",
+			[]store.MeterValue{analysisMeterValue(begin, 100_000)}, 0, false))
+		require.NoError(t, s.UpdateTransactionDetails(ctx, stationKey, transactionId, &store.TransactionDetails{
+			StartedAt: &begin, EvseId: evseId}))
+	}
+	find := func(stationKey string, evseId int) string {
+		t.Helper()
+		transaction, err := s.FindActiveTransactionForEvse(ctx, stationKey, evseId)
+		require.NoError(t, err)
+		if transaction == nil {
+			return ""
+		}
+		assert.Equal(t, stationKey, transaction.ChargeStationId)
+		require.NotNil(t, transaction.EvseId)
+		assert.Equal(t, evseId, *transaction.EvseId)
+		assert.Nil(t, transaction.MeterValues, "a summary")
+		return transaction.TransactionId
+	}
+
+	started(cdrStation, "tx-1", ptr(1), 0)
+	started(cdrStation, "tx-2", ptr(2), 5)
+	// a transaction whose EVSE is not recorded runs on no EVSE
+	started(cdrStation, "tx-unknown", nil, 10)
+	// the same EVSE at another charge station
+	started(cdrOtherStation, "tx-other", ptr(1), 15)
+
+	assert.Equal(t, "tx-1", find(cdrStation, 1))
+	assert.Equal(t, "tx-2", find(cdrStation, 2))
+	assert.Equal(t, "tx-other", find(cdrOtherStation, 1))
+	assert.Equal(t, "", find(cdrStation, 3))
+	assert.Equal(t, "", find(cdrOtherStation, 2))
+	assert.Equal(t, "", find("k7f2.NOWHERE", 1))
+
+	t.Run("of two that run on the EVSE, the one that started last", func(t *testing.T) {
+		started(cdrStation, "tx-0", ptr(1), -10)
+		assert.Equal(t, "tx-1", find(cdrStation, 1))
+		started(cdrStation, "tx-3", ptr(1), 20)
+		assert.Equal(t, "tx-3", find(cdrStation, 1))
+	})
+
+	t.Run("a transaction that has stopped does not run", func(t *testing.T) {
+		require.NoError(t, s.EndTransaction(ctx, cdrStation, "tx-3", "TAG1", "ISO14443",
+			[]store.MeterValue{analysisMeterValue(at(30), 111_000)}, 1))
+		require.NoError(t, s.UpdateTransactionDetails(ctx, cdrStation, "tx-3", &store.TransactionDetails{StoppedAt: ptr(at(30))}))
+		assert.Equal(t, "tx-1", find(cdrStation, 1))
+
+		require.NoError(t, s.UpdateTransactionDetails(ctx, cdrStation, "tx-2", &store.TransactionDetails{StoppedAt: ptr(at(31))}))
+		assert.Equal(t, "", find(cdrStation, 2))
+	})
+}

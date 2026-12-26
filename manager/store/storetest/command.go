@@ -179,6 +179,7 @@ func TestCommandStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		full.SentAt = ptr(commandAt(1))
 		full.CompletedAt = ptr(commandAt(3))
 		full.RedactPaths = []string{"idToken.idToken", "remoteStartId"}
+		full.RequestId = ptr(7)
 		minimal := testCommand(2, "k7f2.cs001", 0)
 		createCommands(t, s, full, minimal)
 
@@ -192,6 +193,7 @@ func TestCommandStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		assert.Nil(t, got.Actor)
 		assert.Nil(t, got.SentAt)
 		assert.Nil(t, got.CompletedAt)
+		assert.Nil(t, got.RequestId)
 
 		unknown, err := s.GetCommand(ctx, testCommandId(99))
 		assert.NoError(t, err)
@@ -199,6 +201,57 @@ func TestCommandStore(t *testing.T, newStore func(t *testing.T) store.Engine) {
 		notAUUID, err := s.GetCommand(ctx, "not-a-uuid")
 		assert.NoError(t, err)
 		assert.Nil(t, notAUUID, "an id that is not a UUID names no command")
+	})
+
+	t.Run("find by request id returns the newest command of the station and action with it", func(t *testing.T) {
+		s := newStore(t)
+		withId := func(n int, stationKey, action string, minutes, requestId int) *store.Command {
+			cmd := testCommand(n, stationKey, minutes)
+			cmd.OcppVersion, cmd.Action, cmd.RequestId = "ocpp2.0.1", action, ptr(requestId)
+			return cmd
+		}
+		older := withId(1, "k7f2.cs001", "GetLog", 0, 42)
+		newer := withId(2, "k7f2.cs001", "GetLog", 5, 42)
+		// the same time as newer: the higher id is the newer one
+		sameTime := withId(3, "k7f2.cs001", "GetLog", 5, 42)
+		otherStation := withId(4, "k7f2.cs002", "GetLog", 10, 42)
+		otherAction := withId(5, "k7f2.cs001", "GetReport", 10, 42)
+		otherId := withId(6, "k7f2.cs001", "GetLog", 10, 43)
+		without := testCommand(7, "k7f2.cs001", 10)
+		without.Action = "GetLog"
+		createCommands(t, s, older, newer, sameTime, otherStation, otherAction, otherId, without)
+		_, err := s.TransitionCommand(ctx, sameTime.Id, []store.CommandStatus{store.CommandStatusQueued},
+			store.CommandUpdate{Status: store.CommandStatusCancelled, CompletedAt: ptr(commandAt(6))})
+		require.NoError(t, err)
+
+		found, err := s.FindCommandByRequestId(ctx, "k7f2.cs001", "GetLog", 42)
+		require.NoError(t, err)
+		require.NotNil(t, found)
+		assert.Equal(t, sameTime.Id, found.Id, "whatever its status")
+		require.NotNil(t, found.RequestId)
+		assert.Equal(t, 42, *found.RequestId)
+
+		for _, tc := range []struct {
+			stationKey, action string
+			requestId          int
+			want               string
+		}{
+			{"k7f2.cs002", "GetLog", 42, otherStation.Id},
+			{"k7f2.cs001", "GetReport", 42, otherAction.Id},
+			{"k7f2.cs001", "GetLog", 43, otherId.Id},
+			{"k7f2.cs001", "GetLog", 44, ""},
+			{"k7f2.cs003", "GetLog", 42, ""},
+			{"k7f2.cs001", "GetLog", 0, ""},
+			{"k7f2.cs001", "GetLog", 1 << 40, ""},
+		} {
+			found, err := s.FindCommandByRequestId(ctx, tc.stationKey, tc.action, tc.requestId)
+			require.NoError(t, err)
+			if tc.want == "" {
+				assert.Nil(t, found, "%s %s %d", tc.stationKey, tc.action, tc.requestId)
+			} else if assert.NotNil(t, found) {
+				assert.Equal(t, tc.want, found.Id)
+			}
+		}
 	})
 
 	t.Run("stored command does not share memory with the caller", func(t *testing.T) {

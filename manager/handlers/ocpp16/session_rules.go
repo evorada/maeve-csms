@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/thoughtworks/maeve-csms/manager/sessionrules"
+	"github.com/thoughtworks/maeve-csms/manager/sessions"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/transport"
@@ -76,7 +77,7 @@ func onSessionEnergy(ctx context.Context, rules SessionRuleChecker, orgs tenancy
 	}
 	logAttrs := []any{slog.String("chargeStationId", chargeStationId), slog.String("transactionId", transaction.TransactionId)}
 
-	orgId := sessionOrgId(transaction)
+	orgId := sessions.EventOrgId(transaction)
 	if orgId == "" && orgs != nil {
 		var err error
 		if orgId, err = orgs.OrgIdForStation(ctx, chargeStationId); err != nil {

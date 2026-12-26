@@ -69,6 +69,7 @@ func (s *Server) GetConnectorStatuses(w http.ResponseWriter, r *http.Request, cs
 	response := make([]ConnectorStatusResponse, 0, len(connectorStatuses))
 	for _, cs := range connectorStatuses {
 		connectorResponse := ConnectorStatusResponse{
+			EvseId:      int32(cs.EvseId),
 			ConnectorId: int32(cs.ConnectorId),
 			Status:      ConnectorStatusResponseStatus(cs.Status),
 			ErrorCode:   ConnectorStatusResponseErrorCode(cs.ErrorCode),

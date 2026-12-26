@@ -29,6 +29,8 @@ const (
 	stationOfC2 = "cc02.CP001"
 	// station201OfC1 is an OCPP 2.0.1 charge station of C1.
 	station201OfC1 = "cc01.CP201"
+	// stationWithoutBootOfC1 is a charge station of C1 that never booted.
+	stationWithoutBootOfC1 = "cc01.CP999"
 )
 
 // transferTenants is the manager of the file tests whose commands take the files of the
@@ -61,6 +63,7 @@ func newTransferTenants(t *testing.T) *transferTenants {
 	ctx := context.Background()
 	require.NoError(t, f.engine.SetChargeStationAuth(ctx, stationOfC2, &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth, OrgId: orgC2}))
 	require.NoError(t, f.engine.SetChargeStationAuth(ctx, station201OfC1, &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth, OrgId: orgC1}))
+	require.NoError(t, f.engine.SetChargeStationAuth(ctx, stationWithoutBootOfC1, &store.ChargeStationAuth{SecurityProfile: store.TLSWithBasicAuth, OrgId: orgC1}))
 	for station, version := range map[string]string{stationOfC1: "1.6", stationOfC2: "1.6", station201OfC1: "2.0.1"} {
 		require.NoError(t, f.engine.SetChargeStationRuntimeDetails(ctx, station, &store.ChargeStationRuntimeDetails{OcppVersion: version}))
 	}
@@ -177,6 +180,20 @@ func TestFirmwareUpdateWithAFileOfTheStore(t *testing.T) {
 		assert.Equal(t, "-----BEGIN CERTIFICATE-----", payload.Firmware.SigningCertificate)
 	})
 
+	t.Run("an OCPP 2.0.1 charge station, with the signature of the metadata of the image", func(t *testing.T) {
+		upload := f.createFirmware(t, callerOfP, `{"kind":"firmware","fileName":"signed-201.bin","metadata":{"signature":"c2lnbmF0dXJl","signingCertificate":"-----BEGIN CERTIFICATE-----"}}`)
+		_, err := f.files.ReceiveUpload(context.Background(), upload.File.Id, strings.NewReader("signed image"), "", "")
+		require.NoError(t, err)
+
+		cmd := queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station201OfC1+"/firmware/update",
+			`{"fileId":"`+upload.File.Id+`","retrieveDate":"2026-01-03T00:00:00Z","requestId":8}`))
+		assert.Equal(t, "UpdateFirmware", cmd.Action)
+		assert.JSONEq(t, `{"requestId":8,"firmware":{"location":"cpms-file://`+upload.File.Id+`?protocol=https",`+
+			`"retrieveDateTime":"2026-01-03T00:00:00Z","signingCertificate":"-----BEGIN CERTIFICATE-----","signature":"c2lnbmF0dXJl"}}`,
+			string(cmd.Payload))
+		assert.Equal(t, commands.Progress{State: "queued", FileId: upload.File.Id, Protocol: "https"}, progressOf(t, cmd))
+	})
+
 	t.Run("refused", func(t *testing.T) {
 		before := f.commandCount(t)
 		export := f.export(t)
@@ -186,14 +203,14 @@ func TestFirmwareUpdateWithAFileOfTheStore(t *testing.T) {
 			code       int
 			errorCode  string
 		}{
-			"both location and fileId":       {update, `{"location":"https://fw.example.com/fw.bin","fileId":"` + firmwareOfP.Id + `"}`, http.StatusBadRequest, ""},
-			"neither location nor fileId":    {update, `{"retrieveDate":"2026-01-03T00:00:00Z"}`, http.StatusBadRequest, ""},
-			"downloadProtocol with location": {update, `{"location":"https://fw.example.com/fw.bin","downloadProtocol":"ftp"}`, http.StatusBadRequest, ""},
-			"the firmware of a sibling":      {update, `{"fileId":"` + firmwareOfC2.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
-			"an export":                      {update, `{"fileId":"` + export.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
-			"diagnostics":                    {update, `{"fileId":"` + diagnostics.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
-			"an unknown file":                {update, `{"fileId":"0193b2c4-0000-7000-8000-0000000000ff"}`, http.StatusBadRequest, "file_not_usable"},
-			"an OCPP 2.0.1 charge station":   {"/cs/" + station201OfC1 + "/firmware/update", `{"fileId":"` + firmwareOfP.Id + `"}`, http.StatusConflict, "station_version_unsupported"},
+			"both location and fileId":           {update, `{"location":"https://fw.example.com/fw.bin","fileId":"` + firmwareOfP.Id + `"}`, http.StatusBadRequest, ""},
+			"neither location nor fileId":        {update, `{"retrieveDate":"2026-01-03T00:00:00Z"}`, http.StatusBadRequest, ""},
+			"downloadProtocol with location":     {update, `{"location":"https://fw.example.com/fw.bin","downloadProtocol":"ftp"}`, http.StatusBadRequest, ""},
+			"the firmware of a sibling":          {update, `{"fileId":"` + firmwareOfC2.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
+			"an export":                          {update, `{"fileId":"` + export.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
+			"diagnostics":                        {update, `{"fileId":"` + diagnostics.Id + `"}`, http.StatusBadRequest, "file_not_usable"},
+			"an unknown file":                    {update, `{"fileId":"0193b2c4-0000-7000-8000-0000000000ff"}`, http.StatusBadRequest, "file_not_usable"},
+			"a charge station that never booted": {"/cs/" + stationWithoutBootOfC1 + "/firmware/update", `{"fileId":"` + firmwareOfP.Id + `"}`, http.StatusConflict, "station_version_unsupported"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				refused(t, f.serve(callerOfC1, http.MethodPost, tc.path, tc.body), tc.code, tc.errorCode)
@@ -241,6 +258,37 @@ func TestDiagnosticsAndLogsIntoTheFileStore(t *testing.T) {
 		assert.Equal(t, store.FileKindLog, file.Kind)
 	})
 
+	t.Run("an OCPP 2.0.1 charge station uploads its diagnostics as a log", func(t *testing.T) {
+		cmd := queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station201OfC1+"/diagnostics",
+			`{"uploadProtocol":"ftps","startTime":"2026-01-01T00:00:00Z"}`))
+		assert.Equal(t, "GetLog", cmd.Action)
+		progress := progressOf(t, cmd)
+		assert.Equal(t, commands.Progress{State: "queued", FileId: progress.FileId, Protocol: "ftps"}, progress)
+		var payload struct {
+			RequestId int    `json:"requestId"`
+			LogType   string `json:"logType"`
+			Log       struct {
+				RemoteLocation  string `json:"remoteLocation"`
+				OldestTimestamp string `json:"oldestTimestamp"`
+			} `json:"log"`
+		}
+		require.NoError(t, json.Unmarshal(cmd.Payload, &payload))
+		assert.Equal(t, "DiagnosticsLog", payload.LogType)
+		assert.Equal(t, "cpms-upload://"+progress.FileId, payload.Log.RemoteLocation)
+		assert.Equal(t, "2026-01-01T00:00:00Z", payload.Log.OldestTimestamp)
+
+		file, err := f.engine.GetFile(context.Background(), progress.FileId)
+		require.NoError(t, err)
+		assert.Equal(t, store.FileKindLog, file.Kind)
+		assert.Equal(t, cmd.Id.String(), *file.CommandId)
+		assert.Equal(t, station201OfC1, *file.StationKey)
+
+		cmd = queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station201OfC1+"/logs", `{"logType":"SecurityLog","requestId":11,"log":{}}`))
+		assert.Equal(t, "GetLog", cmd.Action)
+		assert.Equal(t, "https", progressOf(t, cmd).Protocol, "the default of GetLog")
+		assert.Contains(t, string(cmd.Payload), `"requestId":11`)
+	})
+
 	t.Run("refused", func(t *testing.T) {
 		before := f.commandCount(t)
 		for name, tc := range map[string]struct {
@@ -248,9 +296,9 @@ func TestDiagnosticsAndLogsIntoTheFileStore(t *testing.T) {
 			code       int
 			errorCode  string
 		}{
-			"uploadProtocol with a location": {"/cs/" + stationOfC1 + "/diagnostics", `{"location":"ftp://diag.example.com/","uploadProtocol":"ftp"}`, http.StatusBadRequest, ""},
-			"an OCPP 2.0.1 charge station":   {"/cs/" + station201OfC1 + "/diagnostics", `{}`, http.StatusConflict, "station_version_unsupported"},
-			"a reference in another field":   {"/cs/" + stationOfC1 + "/commands", `{"action":"DataTransfer","payload":{"vendorId":"v","data":"cpms-upload://new"}}`, http.StatusBadRequest, "invalid_file_reference"},
+			"uploadProtocol with a location":     {"/cs/" + stationOfC1 + "/diagnostics", `{"location":"ftp://diag.example.com/","uploadProtocol":"ftp"}`, http.StatusBadRequest, ""},
+			"a charge station that never booted": {"/cs/" + stationWithoutBootOfC1 + "/diagnostics", `{}`, http.StatusConflict, "station_version_unsupported"},
+			"a reference in another field":       {"/cs/" + stationOfC1 + "/commands", `{"action":"DataTransfer","payload":{"vendorId":"v","data":"cpms-upload://new"}}`, http.StatusBadRequest, "invalid_file_reference"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				refused(t, f.serve(callerOfC1, http.MethodPost, tc.path, tc.body), tc.code, tc.errorCode)
@@ -276,8 +324,11 @@ func TestManagedTransfersAndTheStatusOfTheTenant(t *testing.T) {
 		for _, status := range []store.TenantStatus{store.TenantStatusSuspended, store.TenantStatusCancelled} {
 			setStatus(t, f.engine, f.scoper, orgC1, status)
 			callerOfC1 := callerOf(orgC1, tenancy.OrgScopeSelf)
-			queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+stationOfC1+"/firmware/update", `{"fileId":"`+firmwareOfP.Id+`"}`))
-			queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+stationOfC1+"/diagnostics", `{}`))
+			for _, station := range []string{stationOfC1, station201OfC1} {
+				queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station+"/firmware/update", `{"fileId":"`+firmwareOfP.Id+`"}`))
+				queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station+"/diagnostics", `{}`))
+				queued(t, f.serve(callerOfC1, http.MethodPost, "/cs/"+station+"/logs", `{"logType":"SecurityLog","log":{}}`))
+			}
 		}
 	})
 

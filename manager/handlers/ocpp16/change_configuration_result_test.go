@@ -51,6 +51,11 @@ func (m *MockSettingsStore) DeleteChargeStationSettings(ctx context.Context, cha
 	return args.Error(0)
 }
 
+func (m *MockSettingsStore) DeleteChargeStationSettingKeys(ctx context.Context, chargeStationId string, keys []string) error {
+	args := m.Called(ctx, chargeStationId, keys)
+	return args.Error(0)
+}
+
 // Mock for CallMaker
 type MockCallMaker struct {
 	mock.Mock

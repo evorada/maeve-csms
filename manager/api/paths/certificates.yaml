@@ -11,7 +11,8 @@ paths:
         command of the command queue (`GET /commands/{commandId}`), whose result holds the
         certificates. OCPP 1.6 knows two types: `CSMSRootCertificate` (sent as
         `CentralSystemRootCertificate`) and `ManufacturerRootCertificate`; another type, or
-        no type, is refused (400).
+        no type, is refused (400). An OCPP 2.0.1 charge station is asked the same way for
+        the type of the request, or for every type when the request names none.
       operationId: getInstalledCertificates
       x-permission: cpms.station.read
       parameters:
@@ -37,13 +38,13 @@ paths:
         '202':
           description: |
             Request accepted, will query charge station asynchronously.
-            For an OCPP 1.6 charge station the request is queued as a command:
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command:
             `operationId` is the id of the command, the outcome is its result, and
             `Location` names it. For other charge stations `operationId` is the charge
             station identifier.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -110,6 +111,11 @@ paths:
         and so are the certificates of every other type (`V2G`, `MO`), also when they come
         in the same request. A request that queues nothing is answered 200.
 
+        An OCPP 2.0.1 charge station that booted gets every root certificate of the request
+        (`CSMS`, `MF`, `MO`, `V2G`, as `CSMSRootCertificate`, `ManufacturerRootCertificate`,
+        `MORootCertificate`, `V2GRootCertificate`) in `InstallCertificate` commands the same
+        way; a certificate with the status `Accepted` is kept with the charge station.
+
         Nothing is kept and nothing is queued when one of the certificates cannot be
         read, or cannot be sent in an `InstallCertificate` message.
       operationId: installChargeStationCertificates
@@ -135,8 +141,8 @@ paths:
             For an OCPP 1.6 charge station that speaks the security extension: the root
             certificates of the central system and of the manufacturer are queued as
             `InstallCertificate` commands, which are the body, in the order of the
-            request. The other certificates of the request are kept with the charge
-            station.
+            request; for an OCPP 2.0.1 charge station every root certificate. The other
+            certificates of the request are kept with the charge station.
           content:
             application/json:
               schema:
@@ -144,9 +150,10 @@ paths:
         '400':
           description: |
             The request is not valid, or a certificate cannot be read. For an OCPP 1.6
-            charge station that speaks the security extension the error starts with
-            `invalid_payload` (followed by the schema error) when a certificate does not
-            make a valid `InstallCertificate` call: OCPP 1.6 allows 5500 characters.
+            charge station that speaks the security extension, or an OCPP 2.0.1 charge
+            station, the error starts with `invalid_payload` (followed by the schema error)
+            when a certificate does not make a valid `InstallCertificate` call: both
+            versions allow 5500 characters.
           content:
             application/json:
               schema:
@@ -190,8 +197,8 @@ paths:
         Requests the charge station to delete a specific certificate identified by its hash
         data. Uses OCPP DeleteCertificate to remove the certificate from the charge station.
 
-        For an OCPP 1.6 charge station the request becomes a `DeleteCertificate` command of
-        the command queue (`GET /commands/{commandId}`): it is sent when the charge station is
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `DeleteCertificate`
+        command of the command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, and the answer of the charge station is the result of the command.
       operationId: deleteChargeStationCertificate
       x-permission: cpms.station.write
@@ -212,13 +219,13 @@ paths:
         '202':
           description: |
             Request accepted, will delete certificate asynchronously.
-            For an OCPP 1.6 charge station the request is queued as a command:
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command:
             `operationId` is the id of the command, the outcome is its result, and
             `Location` names it. For other charge stations `operationId` is the charge
             station identifier.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -227,9 +234,9 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/OperationResponse'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
-            `invalid_payload` (followed by the schema error) when the request does not make
-            a valid OCPP call.
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error
+            starts with `invalid_payload` (followed by the schema error) when the request
+            does not make a valid OCPP call.
           content:
             application/json:
               schema:

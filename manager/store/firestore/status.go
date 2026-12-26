@@ -5,6 +5,7 @@ package firestore
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -16,6 +17,7 @@ import (
 
 type connectorStatus struct {
 	ChargeStationId      string     `firestore:"chargeStationId"`
+	EvseId               int        `firestore:"evseId"`
 	ConnectorId          int        `firestore:"connectorId"`
 	Status               string     `firestore:"status"`
 	ErrorCode            string     `firestore:"errorCode"`
@@ -38,11 +40,21 @@ type chargeStationStatus struct {
 	UpdatedAt       time.Time  `firestore:"updatedAt"`
 }
 
+// connectorStatusDoc is the document of the status of a connector: the one it always had
+// for an OCPP 1.6 connector (EVSE 0), one with the EVSE id for an OCPP 2.0.1 connector.
+func (s *Store) connectorStatusDoc(chargeStationId string, evseId, connectorId int) *firestore.DocumentRef {
+	if evseId == 0 {
+		return s.client.Doc(fmt.Sprintf("ConnectorStatus/%s_%d", chargeStationId, connectorId))
+	}
+	return s.client.Doc(fmt.Sprintf("ConnectorStatus/%s_%d_%d", chargeStationId, evseId, connectorId))
+}
+
 func (s *Store) SetConnectorStatus(ctx context.Context, chargeStationId string, connectorId int, status *store.ConnectorStatus) error {
-	docRef := s.client.Doc(fmt.Sprintf("ConnectorStatus/%s_%d", chargeStationId, connectorId))
+	docRef := s.connectorStatusDoc(chargeStationId, status.EvseId, connectorId)
 
 	data := &connectorStatus{
 		ChargeStationId:      chargeStationId,
+		EvseId:               status.EvseId,
 		ConnectorId:          connectorId,
 		Status:               string(status.Status),
 		ErrorCode:            string(status.ErrorCode),
@@ -56,38 +68,29 @@ func (s *Store) SetConnectorStatus(ctx context.Context, chargeStationId string, 
 
 	_, err := docRef.Set(ctx, data)
 	if err != nil {
-		return fmt.Errorf("setting connector status for %s connector %d: %w", chargeStationId, connectorId, err)
+		return fmt.Errorf("setting connector status for %s EVSE %d connector %d: %w", chargeStationId, status.EvseId, connectorId, err)
 	}
 	return nil
 }
 
 func (s *Store) GetConnectorStatus(ctx context.Context, chargeStationId string, connectorId int) (*store.ConnectorStatus, error) {
-	docRef := s.client.Doc(fmt.Sprintf("ConnectorStatus/%s_%d", chargeStationId, connectorId))
-	snap, err := docRef.Get(ctx)
+	return s.GetEvseConnectorStatus(ctx, chargeStationId, 0, connectorId)
+}
+
+func (s *Store) GetEvseConnectorStatus(ctx context.Context, chargeStationId string, evseId, connectorId int) (*store.ConnectorStatus, error) {
+	snap, err := s.connectorStatusDoc(chargeStationId, evseId, connectorId).Get(ctx)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return nil, fmt.Errorf("connector %d on charge station %s not found", connectorId, chargeStationId)
+			return nil, fmt.Errorf("connector %d of EVSE %d on charge station %s: %w", connectorId, evseId, chargeStationId, store.ErrNotFound)
 		}
-		return nil, fmt.Errorf("getting connector status for %s connector %d: %w", chargeStationId, connectorId, err)
+		return nil, fmt.Errorf("getting connector status for %s EVSE %d connector %d: %w", chargeStationId, evseId, connectorId, err)
 	}
 
 	var data connectorStatus
 	if err := snap.DataTo(&data); err != nil {
 		return nil, fmt.Errorf("unmarshaling connector status: %w", err)
 	}
-
-	return &store.ConnectorStatus{
-		ChargeStationId:      data.ChargeStationId,
-		ConnectorId:          data.ConnectorId,
-		Status:               store.ConnectorStatusType(data.Status),
-		ErrorCode:            store.ConnectorErrorCode(data.ErrorCode),
-		Info:                 data.Info,
-		Timestamp:            data.Timestamp,
-		VendorErrorCode:      data.VendorErrorCode,
-		VendorId:             data.VendorId,
-		CurrentTransactionId: data.CurrentTransactionId,
-		UpdatedAt:            data.UpdatedAt,
-	}, nil
+	return data.toStore(), nil
 }
 
 func (s *Store) ListConnectorStatuses(ctx context.Context, chargeStationId string) ([]*store.ConnectorStatus, error) {
@@ -112,22 +115,28 @@ func (s *Store) ListConnectorStatuses(ctx context.Context, chargeStationId strin
 		if err := doc.DataTo(&data); err != nil {
 			return nil, fmt.Errorf("unmarshaling connector status: %w", err)
 		}
-
-		statuses = append(statuses, &store.ConnectorStatus{
-			ChargeStationId:      data.ChargeStationId,
-			ConnectorId:          data.ConnectorId,
-			Status:               store.ConnectorStatusType(data.Status),
-			ErrorCode:            store.ConnectorErrorCode(data.ErrorCode),
-			Info:                 data.Info,
-			Timestamp:            data.Timestamp,
-			VendorErrorCode:      data.VendorErrorCode,
-			VendorId:             data.VendorId,
-			CurrentTransactionId: data.CurrentTransactionId,
-			UpdatedAt:            data.UpdatedAt,
-		})
+		statuses = append(statuses, data.toStore())
 	}
 
+	// ordered by EVSE here: an order by two fields in the query would need another index
+	sort.SliceStable(statuses, func(i, j int) bool { return statuses[i].EvseId < statuses[j].EvseId })
 	return statuses, nil
+}
+
+func (data *connectorStatus) toStore() *store.ConnectorStatus {
+	return &store.ConnectorStatus{
+		ChargeStationId:      data.ChargeStationId,
+		EvseId:               data.EvseId,
+		ConnectorId:          data.ConnectorId,
+		Status:               store.ConnectorStatusType(data.Status),
+		ErrorCode:            store.ConnectorErrorCode(data.ErrorCode),
+		Info:                 data.Info,
+		Timestamp:            data.Timestamp,
+		VendorErrorCode:      data.VendorErrorCode,
+		VendorId:             data.VendorId,
+		CurrentTransactionId: data.CurrentTransactionId,
+		UpdatedAt:            data.UpdatedAt,
+	}
 }
 
 func (s *Store) SetChargeStationStatus(ctx context.Context, chargeStationId string, status *store.ChargeStationStatus) error {

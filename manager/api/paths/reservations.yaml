@@ -6,11 +6,14 @@ paths:
         Creates a reservation for a specific connector on the charge station. A reservation
         id that a reservation of another charge station has is refused (409).
 
-        For an OCPP 1.6 charge station the request becomes a `ReserveNow` command of the
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `ReserveNow` command of the
         command queue (`GET /commands/{commandId}`): it is sent when the charge station is
         connected, the answer of the charge station is the result of the command, and the
-        reservation is stored (and listed) only when the charge station accepts it. Other
-        charge stations get the reservation stored at once.
+        reservation is stored (and listed) only when the charge station accepts it. An OCPP
+        2.0.1 charge station gets `connectorId` as its EVSE (`evseId`, none for 0), the
+        idTag as an `ISO14443` idToken (`Central` for a token of an app user or an ad hoc
+        user of the org) and `parentIdTag` as a `Central` `groupIdToken`. Other charge
+        stations get the reservation stored at once.
       operationId: createReservation
       x-permission: cpms.connector.command
       parameters:
@@ -31,12 +34,12 @@ paths:
         '202':
           description: |
             Accepted - reservation request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:
@@ -45,7 +48,7 @@ paths:
                 $ref: '../schemas/schemas.yaml#/components/schemas/Command'
         '400':
           description: |
-            The request is not valid. For an OCPP 1.6 charge station the error starts with
+            The request is not valid. For an OCPP 1.6 or 2.0.1 charge station the error starts with
             `invalid_payload` (followed by the schema error) when the request does not make
             a valid OCPP call.
           content:
@@ -92,7 +95,7 @@ paths:
       description: |
         Cancels a reservation of the charge station.
 
-        For an OCPP 1.6 charge station the request becomes a `CancelReservation` command of
+        For an OCPP 1.6 or 2.0.1 charge station the request becomes a `CancelReservation` command of
         the command queue (`GET /commands/{commandId}`): it is sent when the charge station
         is connected, the answer of the charge station is the result of the command, and the
         reservation is cancelled in the manager only when the charge station accepts. Other
@@ -118,12 +121,12 @@ paths:
         '202':
           description: |
             Accepted - cancellation request initiated.
-            For an OCPP 1.6 charge station the request is queued as a command, which is
+            For an OCPP 1.6 or 2.0.1 charge station the request is queued as a command, which is
             the body, and `Location` names it. For other charge stations, and when the
             storage engine of the manager does not keep commands, the body is empty.
           headers:
             Location:
-              description: Where the command can be read (OCPP 1.6 charge stations only)
+              description: Where the command can be read (OCPP 1.6 and 2.0.1 charge stations only)
               schema:
                 type: string
           content:

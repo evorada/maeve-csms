@@ -10,6 +10,7 @@ import (
 	handlers201 "github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"k8s.io/utils/clock"
 )
 
@@ -17,6 +18,7 @@ func TestSetVariablesResultHandler(t *testing.T) {
 	engine := inmemory.NewStore(clock.RealClock{})
 	handler := handlers201.SetVariablesResultHandler{
 		Store: engine,
+		Orgs:  &tenancy.Resolver{Stations: engine},
 	}
 
 	request := ocpp201.SetVariablesRequestJson{

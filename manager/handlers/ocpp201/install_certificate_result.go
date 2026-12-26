@@ -12,6 +12,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// InstallCertificateResultHandler keeps the outcome of an InstallCertificate
+// for a certificate the station's install-certificates record holds, so the
+// certificate sync stops (or retries) sending it. An install that came through
+// the command queue is not in that record: its command keeps the outcome, and
+// writing it there would make the sync send it again outside the queue.
 type InstallCertificateResultHandler struct {
 	Store store.Engine
 }
@@ -54,6 +59,14 @@ func (i InstallCertificateResultHandler) HandleCallResult(ctx context.Context, c
 		installStatus = store.CertificateInstallationPending
 	}
 
+	held, err := i.Store.LookupChargeStationInstallCertificates(ctx, chargeStationId)
+	if err != nil {
+		return err
+	}
+	if !holdsCertificate(held, certId) {
+		return nil
+	}
+
 	err = i.Store.UpdateChargeStationInstallCertificates(ctx, chargeStationId, &store.ChargeStationInstallCertificates{
 		Certificates: []*store.ChargeStationInstallCertificate{
 			{
@@ -69,4 +82,16 @@ func (i InstallCertificateResultHandler) HandleCallResult(ctx context.Context, c
 	}
 
 	return nil
+}
+
+func holdsCertificate(held *store.ChargeStationInstallCertificates, certId string) bool {
+	if held == nil {
+		return false
+	}
+	for _, certificate := range held.Certificates {
+		if certificate.CertificateId == certId {
+			return true
+		}
+	}
+	return false
 }

@@ -300,7 +300,8 @@ func transactionTenantDataRow(t *store.Transaction) tenantDataRow {
 		"updated_seq_no": t.UpdatedSeqNoCount, "offline": t.Offline, "last_cost": t.LastCost, "evse_id": t.EvseId,
 		"connector_id": t.ConnectorId, "energy_wh": t.EnergyWh, "reservation_id": t.ReservationId,
 		"tariff_id": t.TariffId, "tariff_version": t.TariffVersion, "tariff_source": t.TariffSource,
-		"no_cdr": t.NoCdr}
+		"no_cdr": t.NoCdr, "remote_start_id": t.RemoteStartId, "charging_state": t.ChargingState,
+		"last_seq_no": t.LastSeqNo}
 }
 
 func cdrTenantDataRow(c *store.Cdr) tenantDataRow {
@@ -434,21 +435,24 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 				continue
 			}
 			for _, c := range connectors {
-				add(tenantDataRow{"charge_station_id": id, "connector_id": c.ConnectorId, "status": c.Status,
+				add(tenantDataRow{"charge_station_id": id, "evse_id": c.EvseId, "connector_id": c.ConnectorId, "status": c.Status,
 					"error_code": c.ErrorCode, "info": c.Info, "timestamp": c.Timestamp, "vendor_error_code": c.VendorErrorCode,
 					"vendor_id": c.VendorId, "current_transaction_id": c.CurrentTransactionId, "updated_at": c.UpdatedAt})
 			}
 		}
 	},
 	"station_events": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, events := range o.s.chargeStationEvents {
-			if !o.station(id) {
-				continue
-			}
-			for _, e := range events {
-				add(tenantDataRow{"id": e.Id, "charge_station_id": id, "timestamp": e.Timestamp, "event_type": e.EventType,
-					"category": e.Category, "tech_code": e.TechCode, "tech_info": e.TechInfo, "event_data": e.EventData,
-					"component_id": e.ComponentId, "variable_id": e.VariableId, "cleared": e.Cleared, "created_at": e.CreatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.chargeStationEvents)) {
+			for _, e := range o.s.chargeStationEvents[id] {
+				if o.is(e.OrgId) {
+					add(tenantDataRow{"id": e.Id, "org_id": e.OrgId, "charge_station_id": id, "timestamp": e.Timestamp,
+						"event_type": e.EventType, "category": e.Category, "tech_code": e.TechCode, "tech_info": e.TechInfo,
+						"event_data": e.EventData, "component_id": e.ComponentId, "variable_id": e.VariableId,
+						"cleared": e.Cleared, "event_id": e.EventId, "trigger": e.Trigger,
+						"notification_type": e.NotificationType, "actual_value": e.ActualValue, "severity": e.Severity,
+						"evse_id": e.EvseId, "connector_id": e.ConnectorId, "transaction_id": e.TransactionId,
+						"variable_monitoring_id": e.VariableMonitoringId, "created_at": e.CreatedAt})
+				}
 			}
 		}
 	},
@@ -464,15 +468,18 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"variable_monitoring": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, monitors := range o.s.variableMonitoring {
-			if !o.station(id) {
-				continue
-			}
-			for _, m := range monitors {
-				add(tenantDataRow{"id": m.Id, "charge_station_id": id, "component_name": m.ComponentName,
-					"component_instance": m.ComponentInstance, "variable_name": m.VariableName,
-					"variable_instance": m.VariableInstance, "monitor_type": m.MonitorType, "value": m.Value,
-					"severity": m.Severity, "transaction": m.Transaction, "created_at": m.CreatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.variableMonitoring)) {
+			monitors := o.s.variableMonitoring[id]
+			for _, key := range slices.Sorted(maps.Keys(monitors)) {
+				m := monitors[key]
+				if o.is(m.OrgId) {
+					add(tenantDataRow{"id": m.Id, "org_id": m.OrgId, "charge_station_id": id, "monitor_id": m.MonitorId,
+						"component_name": m.ComponentName, "component_instance": m.ComponentInstance, "evse_id": m.EvseId,
+						"connector_id": m.ConnectorId, "variable_name": m.VariableName,
+						"variable_instance": m.VariableInstance, "monitor_type": m.MonitorType, "value": m.Value,
+						"severity": m.Severity, "transaction": m.Transaction, "status": m.Status, "source": m.Source,
+						"command_id": m.CommandId, "created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
+				}
 			}
 		}
 	},
@@ -582,7 +589,7 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 			if o.is(p.OrgId) {
 				add(tenantDataRow{"id": p.ChargingProfileId, "org_id": p.OrgId, "charge_station_id": p.ChargeStationId,
 					"connector_id": p.ConnectorId, "charging_profile_id": p.ChargingProfileId,
-					"transaction_id": p.TransactionId, "stack_level": p.StackLevel,
+					"transaction_id": p.TransactionId, "ocpp201_transaction_id": p.Ocpp201TransactionId, "stack_level": p.StackLevel,
 					"charging_profile_purpose": p.ChargingProfilePurpose, "charging_profile_kind": p.ChargingProfileKind,
 					"recurrency_kind": p.RecurrencyKind, "valid_from": p.ValidFrom, "valid_to": p.ValidTo})
 			}
@@ -612,15 +619,19 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 		}
 	},
 	"display_messages": func(o tenantDataOrg, add func(tenantDataRow)) {
-		for id, messages := range o.s.displayMessages {
-			if !o.station(id) {
-				continue
-			}
-			for _, m := range messages {
-				add(tenantDataRow{"charge_station_id": id, "message_id": m.Id, "priority": m.Priority, "state": m.State,
-					"start_date_time": m.StartDateTime, "end_date_time": m.EndDateTime, "transaction_id": m.TransactionId,
-					"content": m.Message.Content, "language": m.Message.Language, "format": m.Message.Format,
-					"created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
+		for _, id := range slices.Sorted(maps.Keys(o.s.displayMessages)) {
+			messages := o.s.displayMessages[id]
+			for _, key := range slices.Sorted(maps.Keys(messages)) {
+				m := messages[key]
+				if !o.is(m.OrgId) {
+					continue
+				}
+				add(tenantDataRow{"org_id": m.OrgId, "charge_station_id": id, "message_id": m.Id, "priority": m.Priority,
+					"state": m.State, "start_date_time": m.StartDateTime, "end_date_time": m.EndDateTime,
+					"transaction_id": m.TransactionId, "content": m.Message.Content, "language": m.Message.Language,
+					"format": m.Message.Format, "display": m.Display, "sync_status": m.SyncStatus, "sync_error": m.SyncError,
+					"command_id": m.CommandId, "source": m.Source, "missing_on_station": m.MissingOnStation,
+					"reported_request_id": m.ReportedRequestId, "created_at": m.CreatedAt, "updated_at": m.UpdatedAt})
 			}
 		}
 	},
@@ -651,7 +662,8 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 					"action": c.Action, "payload": c.Payload, "status": c.Status, "result": c.Result,
 					"error_code": c.ErrorCode, "error_description": c.ErrorDescription, "progress": c.Progress,
 					"progress_at": c.ProgressAt, "actor": c.Actor, "created_at": c.CreatedAt, "sent_at": c.SentAt,
-					"completed_at": c.CompletedAt, "expires_at": c.ExpiresAt, "redact_paths": c.RedactPaths})
+					"completed_at": c.CompletedAt, "expires_at": c.ExpiresAt, "redact_paths": c.RedactPaths,
+					"request_id": c.RequestId})
 			}
 		}
 	},
@@ -673,6 +685,36 @@ var tenantDataBuilders = map[store.TenantDataset]func(o tenantDataOrg, add func(
 				add(tenantDataRow{"org_id": p.OrgId, "station_key": p.StationKey, "evse_id": p.EvseId,
 					"connector_id": p.ConnectorId, "subject_key": p.SubjectKey, "day": p.Day.Format(time.DateOnly),
 					"first_seen": p.FirstSeen, "last_seen": p.LastSeen})
+			}
+		}
+	},
+	"device_model_variables": func(o tenantDataOrg, add func(tenantDataRow)) {
+		// in the order of their keys: two exports of the same rows are the same
+		for _, station := range slices.Sorted(maps.Keys(o.s.deviceModel)) {
+			variables := o.s.deviceModel[station]
+			for _, key := range slices.Sorted(maps.Keys(variables)) {
+				v := variables[key]
+				if o.is(v.OrgId) {
+					add(tenantDataRow{"org_id": v.OrgId, "station_key": v.StationKey, "component_name": v.ComponentName,
+						"component_instance": v.ComponentInstance, "evse_id": v.EvseId, "connector_id": v.ConnectorId,
+						"variable_name": v.VariableName, "variable_instance": v.VariableInstance, "attribute_type": v.AttributeType,
+						"value": v.Value, "mutability": v.Mutability, "persistent": v.Persistent, "constant": v.Constant,
+						"data_type": v.DataType, "unit": v.Unit, "min_limit": v.MinLimit, "max_limit": v.MaxLimit,
+						"values_list": v.ValuesList, "supports_monitoring": v.SupportsMonitoring, "source": v.Source,
+						"report_request_id": v.ReportRequestId, "value_status": v.ValueStatus, "updated_at": v.UpdatedAt})
+				}
+			}
+		}
+	},
+	"device_model_report_requests": func(o tenantDataOrg, add func(tenantDataRow)) {
+		for _, requests := range o.s.deviceModelRequests {
+			for _, r := range requests {
+				if o.is(r.OrgId) {
+					add(tenantDataRow{"org_id": r.OrgId, "station_key": r.StationKey, "request_id": r.RequestId,
+						"kind": r.Kind, "report_base": r.ReportBase, "status": r.Status, "command_id": r.CommandId,
+						"requested_at": r.RequestedAt, "generated_at": r.GeneratedAt, "last_seq_no": r.LastSeqNo,
+						"frames": r.Frames, "completed_at": r.CompletedAt})
+				}
 			}
 		}
 	},

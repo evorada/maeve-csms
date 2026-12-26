@@ -224,3 +224,25 @@ func TestSetChargingProfileResultHandler_HandlesRequest(t *testing.T) {
 	assert.NotNil(t, req)
 	assert.NotNil(t, resp)
 }
+
+// A TxProfile of an OCPP 2.0.1 transaction is stored with the transaction id of the
+// station, which is a string.
+func TestSetChargingProfileResultHandler_StoresTheTransactionOfATxProfile(t *testing.T) {
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	handler := ocpp201.SetChargingProfileResultHandler{Store: engine}
+	req := makeSetChargingProfileRequest(7, 2, types.ChargingProfilePurposeEnumTypeTxProfile, 16)
+	transactionId := "c6a3e1f0-tx-201"
+	req.ChargingProfile.TransactionId = &transactionId
+
+	require.NoError(t, handler.HandleCallResult(ctx, "cs001", req,
+		&types.SetChargingProfileResponseJson{Status: types.ChargingProfileStatusEnumTypeAccepted}, nil))
+
+	profiles, err := engine.GetChargingProfiles(ctx, "cs001", nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, profiles, 1)
+	require.NotNil(t, profiles[0].Ocpp201TransactionId)
+	assert.Equal(t, transactionId, *profiles[0].Ocpp201TransactionId)
+	assert.Nil(t, profiles[0].TransactionId, "the OCPP 1.6 transaction id is not set")
+	assert.Equal(t, 2, profiles[0].ConnectorId, "the EVSE")
+}

@@ -19,6 +19,7 @@ import (
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/schemas"
 	"github.com/thoughtworks/maeve-csms/manager/services"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
@@ -85,6 +86,14 @@ func TestRoutingCalls(t *testing.T) {
 		5*time.Minute,
 		schemas.OcppSchemas,
 		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil, nil,
 		nil,
 		nil,
 		nil,
@@ -180,11 +189,22 @@ func TestRoutingCalls(t *testing.T) {
 				},
 			},
 		},
+		"NotifyDisplayMessages": &types.NotifyDisplayMessagesRequestJson{
+			RequestId: 36,
+			MessageInfo: []types.MessageInfoType{
+				{Id: 1, Priority: types.MessagePriorityEnumTypeNormalCycle,
+					Message: types.MessageContentType{Format: types.MessageFormatEnumTypeUTF8, Content: "Welcome"}},
+			},
+		},
 		"NotifyCustomerInformation": &types.NotifyCustomerInformationRequestJson{
 			RequestId:   35,
 			SeqNo:       0,
 			GeneratedAt: "2026-02-16T18:08:00.000Z",
 			Data:        "Customer info fragment",
+		},
+		"PublishFirmwareStatusNotification": &types.PublishFirmwareStatusNotificationRequestJson{
+			Status:    types.PublishFirmwareStatusEnumTypeDownloading,
+			RequestId: makePtr(7),
 		},
 		"SecurityEventNotification": &types.SecurityEventNotificationRequestJson{
 			Timestamp: "2023-06-15T15:05:00+01:00",
@@ -264,6 +284,104 @@ func TestRoutingCalls(t *testing.T) {
 	}
 }
 
+// What a 2.0.1 station reports is persisted like what a 1.6 station reports: its boot,
+// heartbeat, the status of each connector of each EVSE and its meter values, with the
+// transaction of their EVSE, its monitors and its events. The status of the tenant of the station changes nothing.
+func TestRoutedCallsOfAStationOfASuspendedTenantArePersisted(t *testing.T) {
+	const org = "0193b2c4-0000-7000-8000-0000000000a1"
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	clock := clockTest.NewFakePassiveClock(now)
+	engine := inmemory.NewStore(clock)
+	require.NoError(t, engine.PutTenant(ctx, &store.Tenant{
+		OrgId: org, Path: store.OrgPathLabel(org), Slug: "tenant-a", OrgKey: "aaaa", Hostnames: []string{"a.example"},
+	}))
+	found, err := engine.SetTenantStatus(ctx, org, store.TenantStatusSuspended)
+	require.NoError(t, err)
+	require.True(t, found)
+	const station = "aaaa.cs001"
+	require.NoError(t, engine.SetChargeStationAuth(ctx, station, &store.ChargeStationAuth{OrgId: org}))
+	require.NoError(t, engine.CreateTransaction(ctx, station, "tx-2", "DEADBEEF", "ISO14443", nil, 0, false))
+	require.NoError(t, engine.UpdateTransactionDetails(ctx, station, "tx-2", &store.TransactionDetails{EvseId: makePtr(2)}))
+
+	router := ocpp201.NewRouter(&fakeEmitter{}, clock, engine,
+		&tenancy.Resolver{Mode: tenancy.ModeMulti, Tenants: engine, Stations: engine}, nil,
+		&fakeCertValidationService{}, &fakeChargeStationCertProvider{}, &fakeContractCertProvider{},
+		5*time.Minute, schemas.OcppSchemas, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	call := func(action string, req ocpp.Request) {
+		t.Helper()
+		payload, err := json.Marshal(req)
+		require.NoError(t, err)
+		emitter := &fakeEmitter{}
+		router.(*handlers.Router).Emitter = emitter
+		router.Handle(ctx, station, &transport.Message{
+			MessageType: transport.MessageTypeCall, Action: action, MessageId: action, RequestPayload: payload,
+		})
+		require.True(t, emitter.Called, action)
+		assert.Equal(t, transport.MessageTypeCallResult, emitter.Message.MessageType, action)
+	}
+
+	call("BootNotification", &types.BootNotificationRequestJson{
+		ChargingStation: types.ChargingStationType{VendorName: "Acme", Model: "Volt 22", SerialNumber: makePtr("SN-1"), FirmwareVersion: makePtr("1.2.3")},
+		Reason:          types.BootReasonEnumTypePowerUp,
+	})
+	stationStatus, err := engine.GetChargeStationStatus(ctx, station)
+	require.NoError(t, err)
+	assert.Equal(t, makePtr("Acme"), stationStatus.Vendor)
+	assert.Equal(t, makePtr("1.2.3"), stationStatus.FirmwareVersion)
+
+	clock.SetTime(now.Add(time.Minute))
+	call("Heartbeat", &types.HeartbeatRequestJson{})
+	stationStatus, err = engine.GetChargeStationStatus(ctx, station)
+	require.NoError(t, err)
+	require.NotNil(t, stationStatus.LastHeartbeat)
+	assert.Equal(t, now.Add(time.Minute), *stationStatus.LastHeartbeat)
+
+	call("StatusNotification", &types.StatusNotificationRequestJson{
+		Timestamp: now.Format(time.RFC3339), EvseId: 2, ConnectorId: 1, ConnectorStatus: types.ConnectorStatusEnumTypeOccupied,
+	})
+	connector, err := engine.GetEvseConnectorStatus(ctx, station, 2, 1)
+	require.NoError(t, err)
+	assert.Equal(t, store.ConnectorStatusOccupied, connector.Status)
+
+	call("MeterValues", &types.MeterValuesRequestJson{EvseId: 2, MeterValue: []types.MeterValueType{{
+		Timestamp:    now.Format(time.RFC3339),
+		SampledValue: []types.SampledValueType{{Value: 1500, Measurand: makePtr(types.MeasurandEnumTypeEnergyActiveImportRegister)}},
+	}}})
+	values, err := engine.GetMeterValues(ctx, station, 2, 10)
+	require.NoError(t, err)
+	require.Len(t, values, 1)
+	assert.Equal(t, "tx-2", values[0].TransactionId)
+
+	call("NotifyMonitoringReport", &types.NotifyMonitoringReportRequestJson{RequestId: 3, GeneratedAt: now.Format(time.RFC3339),
+		Monitor: []types.MonitoringDataType{{Component: types.ComponentType{Name: "EVSE"}, Variable: types.VariableType{Name: "Power"},
+			VariableMonitoring: []types.VariableMonitoringType{{Id: 4, Value: 7000, Type: types.MonitorEnumTypeUpperThreshold, Severity: 2}}}}})
+	monitor, err := engine.GetVariableMonitoringByMonitorId(ctx, station, 4)
+	require.NoError(t, err)
+	assert.Equal(t, org, monitor.OrgId)
+
+	call("NotifyEvent", &types.NotifyEventRequestJson{GeneratedAt: now.Format(time.RFC3339), EventData: []types.EventDataType{{
+		EventId: 1, Timestamp: now.Format(time.RFC3339), Trigger: types.EventTriggerEnumTypeAlerting, ActualValue: "7400",
+		EventNotificationType: types.EventNotificationEnumTypeCustomMonitor, Component: types.ComponentType{Name: "EVSE"},
+		Variable: types.VariableType{Name: "Power"}, VariableMonitoringId: makePtr(4),
+	}}})
+	events, total, err := engine.ListChargeStationEvents(ctx, station, store.ChargeStationEventFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	assert.Equal(t, org, events[0].OrgId)
+	assert.Equal(t, makePtr(2), events[0].Severity)
+
+	call("NotifyDisplayMessages", &types.NotifyDisplayMessagesRequestJson{RequestId: 5, MessageInfo: []types.MessageInfoType{{
+		Id: 8, Priority: types.MessagePriorityEnumTypeInFront,
+		Message: types.MessageContentType{Format: types.MessageFormatEnumTypeUTF8, Content: "Out of order"},
+	}}})
+	message, err := engine.GetDisplayMessage(ctx, station, 8)
+	require.NoError(t, err)
+	require.NotNil(t, message)
+	assert.Equal(t, org, message.OrgId)
+	assert.Equal(t, store.DisplayMessageSourceStation, message.Source)
+}
+
 func TestRoutingCallResults(t *testing.T) {
 	now, err := time.Parse(time.RFC3339, "2023-06-15T15:05:00+01:00")
 	require.NoError(t, err)
@@ -282,6 +400,14 @@ func TestRoutingCallResults(t *testing.T) {
 		5*time.Minute,
 		schemas.OcppSchemas,
 		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil, nil,
 		nil,
 		nil,
 		nil,
@@ -466,6 +592,16 @@ func TestRoutingCallResults(t *testing.T) {
 				Status: types.InstallCertificateStatusEnumTypeAccepted,
 			},
 		},
+		"PublishFirmware": {
+			request: &types.PublishFirmwareRequestJson{
+				Location:  "https://files.example.com/firmware.bin",
+				Checksum:  "0123456789abcdef0123456789abcdef",
+				RequestId: 7,
+			},
+			response: &types.PublishFirmwareResponseJson{
+				Status: types.GenericStatusEnumTypeAccepted,
+			},
+		},
 		"RequestStartTransaction": {
 			request: &types.RequestStartTransactionRequestJson{
 				IdToken: types.IdTokenType{
@@ -592,6 +728,26 @@ func TestRoutingCallResults(t *testing.T) {
 			},
 			response: &types.TriggerMessageResponseJson{
 				Status: types.TriggerMessageStatusEnumTypeAccepted,
+			},
+		},
+		"UnpublishFirmware": {
+			request: &types.UnpublishFirmwareRequestJson{
+				Checksum: "0123456789abcdef0123456789abcdef",
+			},
+			response: &types.UnpublishFirmwareResponseJson{
+				Status: types.UnpublishFirmwareStatusUnpublished,
+			},
+		},
+		"UpdateFirmware": {
+			request: &types.UpdateFirmwareRequestJson{
+				RequestId: 8,
+				Firmware: types.FirmwareType{
+					Location:         "https://files.example.com/firmware.bin",
+					RetrieveDateTime: "2023-06-15T15:05:00+01:00",
+				},
+			},
+			response: &types.UpdateFirmwareResponseJson{
+				Status: types.UpdateFirmwareStatusEnumTypeAccepted,
 			},
 		},
 	}
@@ -776,6 +932,21 @@ func TestCallMaker(t *testing.T) {
 			EvseId:      1,
 			ConnectorId: 1,
 		},
+		"PublishFirmware": &types.PublishFirmwareRequestJson{
+			Location:  "https://files.example.com/firmware.bin",
+			Checksum:  "0123456789abcdef0123456789abcdef",
+			RequestId: 7,
+		},
+		"UnpublishFirmware": &types.UnpublishFirmwareRequestJson{
+			Checksum: "0123456789abcdef0123456789abcdef",
+		},
+		"UpdateFirmware": &types.UpdateFirmwareRequestJson{
+			RequestId: 8,
+			Firmware: types.FirmwareType{
+				Location:         "https://files.example.com/firmware.bin",
+				RetrieveDateTime: "2023-06-15T15:05:00+01:00",
+			},
+		},
 	}
 
 	for action, req := range inputMessages {
@@ -811,6 +982,14 @@ func TestAllRouteSchemasExist(t *testing.T) {
 		5*time.Minute,
 		schemas.OcppSchemas,
 		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil, nil,
 		nil,
 		nil,
 		nil,

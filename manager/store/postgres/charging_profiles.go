@@ -69,6 +69,9 @@ func (s *Store) SetChargingProfile(ctx context.Context, profile *store.ChargingP
 		MinChargingRate:         minChargingRate,
 		ChargingSchedulePeriods: periodsJSON,
 	}
+	if profile.Ocpp201TransactionId != nil {
+		params.Ocpp201TransactionID = pgtype.Text{String: *profile.Ocpp201TransactionId, Valid: true}
+	}
 
 	return s.writeQueries(ctx).UpsertChargingProfile(ctx, params)
 }
@@ -238,6 +241,10 @@ func toStoreChargingProfile(row *ChargingProfile) (*store.ChargingProfile, error
 	if row.TransactionID.Valid {
 		txId := int(row.TransactionID.Int32)
 		profile.TransactionId = &txId
+	}
+	if row.Ocpp201TransactionID.Valid {
+		transactionId := row.Ocpp201TransactionID.String
+		profile.Ocpp201TransactionId = &transactionId
 	}
 	if row.RecurrencyKind.Valid {
 		rk := store.RecurrencyKind(row.RecurrencyKind.String)

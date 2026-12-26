@@ -146,8 +146,15 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 	switch state {
 	case store.StationStatePending:
 		response.Status = types.BootNotificationResponseJsonStatusPending
-		response.Interval = int(b.pendingBootInterval(ctx, chargeStationId, orgId).Seconds())
-		b.recordPendingBoot(ctx, chargeStationId, req, now)
+		response.Interval = int(stations.PendingBootInterval(ctx, b.TenantConfig, chargeStationId, orgId).Seconds())
+		stations.RecordPendingBoot(ctx, b.RegistryStore, b.Tx, b.Events, chargeStationId, events.StationPendingData{
+			Vendor:          req.ChargePointVendor,
+			Model:           req.ChargePointModel,
+			SerialNumber:    req.ChargePointSerialNumber,
+			FirmwareVersion: req.FirmwareVersion,
+			Iccid:           req.Iccid,
+			Imsi:            req.Imsi,
+		}, now)
 	case store.StationStateDecommissioned:
 		response.Status = types.BootNotificationResponseJsonStatusRejected
 	}
@@ -170,61 +177,4 @@ func (b BootNotificationHandler) HandleCall(ctx context.Context, chargeStationId
 	}
 
 	return response, nil
-}
-
-// pendingBootInterval returns the boot interval of the tenant of a pending station. A
-// station is never refused because the settings of its tenant cannot be looked up: the
-// failure is logged and the station gets the default interval.
-func (b BootNotificationHandler) pendingBootInterval(ctx context.Context, chargeStationId, orgId string) time.Duration {
-	settings, err := stations.LoadOnboardingSettings(ctx, b.TenantConfig, orgId)
-	if err != nil {
-		slog.Warn("looking up the onboarding settings of a pending charge station, using the default boot interval",
-			"chargeStationId", chargeStationId, "err", err)
-		return tenancy.DefaultOnboardingBootInterval
-	}
-	return settings.BootInterval
-}
-
-// recordPendingBoot records the boot of a pending station and, at its first boot while it
-// is pending, emits its station.pending event in the same transaction. The station is
-// answered Pending also when this fails: the failure is logged, and the next boot tries
-// again to emit the event.
-func (b BootNotificationHandler) recordPendingBoot(ctx context.Context, chargeStationId string, req *types.BootNotificationJson, now time.Time) {
-	record := func(ctx context.Context) error {
-		onboarding, notify, err := b.RegistryStore.RecordOnboardingBoot(ctx, chargeStationId, now)
-		if err != nil || !notify || b.Events == nil {
-			return err
-		}
-		return b.Events.Emit(ctx, events.Event{
-			Type:         events.TypeStationPending,
-			StationKey:   chargeStationId,
-			ResourceType: events.ResourceStation,
-			ResourceId:   chargeStationId,
-			Time:         now,
-			Data: events.StationPendingData{
-				StationKey:      chargeStationId,
-				StationId:       events.StationId(chargeStationId),
-				Vendor:          req.ChargePointVendor,
-				Model:           req.ChargePointModel,
-				SerialNumber:    req.ChargePointSerialNumber,
-				FirmwareVersion: req.FirmwareVersion,
-				Iccid:           req.Iccid,
-				Imsi:            req.Imsi,
-				FirstSeenAt:     onboarding.FirstSeenAt.UTC(),
-				Transport:       onboarding.Transport,
-				Credential:      onboarding.Credential,
-			},
-		})
-	}
-
-	var err error
-	if b.Tx != nil {
-		err = b.Tx.RunInTx(ctx, record)
-	} else {
-		err = record(ctx)
-	}
-	if err != nil {
-		trace.SpanFromContext(ctx).RecordError(err)
-		slog.Error("recording the boot of a pending charge station", "chargeStationId", chargeStationId, "err", err)
-	}
 }

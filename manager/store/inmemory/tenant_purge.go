@@ -61,6 +61,22 @@ func purgeEntries[K comparable, V any](m map[K]V, limit int, own func(key K, val
 	return n
 }
 
+// purgeNestedEntries is purgeEntries for what is kept in a map of maps (by the key of a
+// charge station, then by the key of the row).
+func purgeNestedEntries[K, L comparable, V any](m map[K]map[L]V, limit int, own func(value V) bool) int64 {
+	var n int64
+	for _, inner := range m {
+		left := limit
+		if limit >= 0 {
+			if left = limit - int(n); left == 0 {
+				break
+			}
+		}
+		n += purgeEntries(inner, left, func(_ L, value V) bool { return own(value) }, nil)
+	}
+	return n
+}
+
 // purgeStationEntries is purgeEntries for what is kept by the key of a charge station.
 func purgeStationEntries[V any](o tenantDataOrg, m map[string]V, limit int) int64 {
 	return purgeEntries(m, limit, func(stationKey string, _ V) bool { return o.stationOwned(stationKey) }, nil)
@@ -101,6 +117,12 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 	},
 	"tenant_trust_anchors": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.trustAnchors, limit, func(_ string, a *store.TrustAnchor) bool { return o.is(a.OrgId) }, nil)
+	},
+	"device_model_variables": func(o tenantDataOrg, limit int) int64 {
+		return purgeNestedEntries(o.s.deviceModel, limit, func(v *store.DeviceModelVariable) bool { return o.is(v.OrgId) })
+	},
+	"device_model_report_requests": func(o tenantDataOrg, limit int) int64 {
+		return purgeNestedEntries(o.s.deviceModelRequests, limit, func(r *store.DeviceModelReportRequest) bool { return o.is(r.OrgId) })
 	},
 	"connector_presence_days": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.connectorPresence, limit, func(_ presenceKey, p *store.ConnectorPresenceDay) bool { return o.is(p.OrgId) }, nil)
@@ -196,7 +218,7 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 		return purgeEntries(o.s.transactions, limit, func(_ string, t *store.Transaction) bool { return o.is(t.OrgId) }, nil)
 	},
 	"display_messages": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.displayMessages, limit)
+		return purgeNestedEntries(o.s.displayMessages, limit, func(m *store.DisplayMessage) bool { return o.is(m.OrgId) })
 	},
 	"local_auth_list_versions": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.localAuthListVersions, limit)
@@ -205,13 +227,27 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 		return purgeStationEntries(o, o.s.localAuthListEntries, limit)
 	},
 	"variable_monitoring": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.variableMonitoring, limit)
+		return purgeNestedEntries(o.s.variableMonitoring, limit, func(m *store.VariableMonitoringConfig) bool { return o.is(m.OrgId) })
 	},
 	"device_report": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.deviceReports, limit)
 	},
 	"charge_station_event": func(o tenantDataOrg, limit int) int64 {
-		return purgeStationEntries(o, o.s.chargeStationEvents, limit)
+		var n int64
+		for station, events := range o.s.chargeStationEvents {
+			kept := events[:0:0]
+			for _, e := range events {
+				if o.is(e.OrgId) && (limit < 0 || n < int64(limit)) {
+					n++
+					if limit >= 0 {
+						continue
+					}
+				}
+				kept = append(kept, e)
+			}
+			o.s.chargeStationEvents[station] = kept
+		}
+		return n
 	},
 	"connector_status": func(o tenantDataOrg, limit int) int64 {
 		return purgeStationEntries(o, o.s.connectorStatuses, limit)

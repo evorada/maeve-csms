@@ -182,6 +182,81 @@ func TestInstallCertificatesQueuesOneCommandForEachRootCertificate(t *testing.T)
 	assert.Empty(t, f.toInstall(t, stationOfA))
 }
 
+// An OCPP 2.0.1 charge station that booted gets each of its root certificates in an
+// InstallCertificate command. One that it refuses is the result of its command and is not
+// kept for the certificate sync, which would send it again outside the queue.
+func TestInstallCertificatesOnAnOcpp201ChargeStation(t *testing.T) {
+	ctx := context.Background()
+	f := newWrappersFixture(t)
+	csms, mf, mo, v2g, installed := rootPem(t), rootPem(t), rootPem(t), rootPem(t), rootPem(t)
+
+	rr := f.installCertificates(t, withPerms(commandCaller(), tenancy.PermStationWrite), stationOfA201,
+		installCertificate{Type: "CSMS", Certificate: csms},
+		installCertificate{Type: "MF", Certificate: mf},
+		installCertificate{Type: "MO", Certificate: mo, Status: "Rejected"},
+		installCertificate{Type: "V2G", Certificate: v2g},
+		installCertificate{Type: "V2G", Certificate: installed, Status: "Accepted"})
+
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	got := decodeInstallCommands(t, rr)
+	require.Len(t, got, 4)
+	for i, want := range []string{
+		installPayload(t, "CSMSRootCertificate", csms),
+		installPayload(t, "ManufacturerRootCertificate", mf),
+		installPayload(t, "MORootCertificate", mo),
+		installPayload(t, "V2GRootCertificate", v2g),
+	} {
+		assert.Equal(t, "InstallCertificate", got[i].Action)
+		assert.JSONEq(t, want, string(got[i].Payload))
+		assert.Equal(t, "ocpp2.0.1", f.stored(t, got[i].Id.String()).OcppVersion)
+	}
+	kept := f.toInstall(t, stationOfA201)
+	require.Len(t, kept, 1, "only the installed one is kept")
+	assert.Equal(t, installed, kept[store.CertificateTypeV2G].CertificateData)
+
+	cmd := f.stored(t, got[0].Id.String())
+	f.router201().Handle(ctx, stationOfA201, answer(cmd, `{"status":"Rejected"}`))
+	assert.Equal(t, store.CommandStatusRejected, f.stored(t, cmd.Id).Status)
+	assert.Len(t, f.toInstall(t, stationOfA201), 1, "the refused certificate is not kept for the sync")
+}
+
+// An OCPP 2.0.1 charge station that booted is asked for its certificates, for one type or
+// for every type, and to delete one, through the queue.
+func TestInstalledAndDeletedCertificatesOfAnOcpp201ChargeStation(t *testing.T) {
+	ctx := context.Background()
+	f := newWrappersFixture(t)
+	for query, payload := range map[string]string{
+		"?certificateType=V2GCertificateChain": `{"certificateType":["V2GCertificateChain"]}`,
+		"":                                     `{}`,
+	} {
+		rr := f.call(withPerms(commandCaller(), tenancy.PermStationRead), http.MethodGet, "/cs/"+stationOfA201+"/certificates"+query, "")
+		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+		cmd := f.stored(t, *operationResponse(t, rr).OperationId)
+		assert.Equal(t, "GetInstalledCertificateIds", cmd.Action)
+		assert.Equal(t, "ocpp2.0.1", cmd.OcppVersion)
+		assert.JSONEq(t, payload, string(cmd.Payload), query)
+		f.router201().Handle(ctx, stationOfA201, answer(cmd, `{"status":"NotFound"}`))
+		assert.Equal(t, store.CommandStatusRejected, f.stored(t, cmd.Id).Status)
+	}
+	query, err := f.engine.LookupChargeStationCertificateQuery(ctx, stationOfA201)
+	require.NoError(t, err)
+	assert.Nil(t, query, "no certificate query in the store")
+
+	body := `{"certificateHashData":{"hashAlgorithm":"SHA256","issuerNameHash":"aa","issuerKeyHash":"bb","serialNumber":"01"}}`
+	rr := f.call(withPerms(commandCaller(), tenancy.PermStationWrite), http.MethodDelete, "/cs/"+stationOfA201+"/certificate", body)
+	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	cmd := f.stored(t, *operationResponse(t, rr).OperationId)
+	assert.Equal(t, "DeleteCertificate", cmd.Action)
+	assert.Equal(t, "ocpp2.0.1", cmd.OcppVersion)
+	assert.JSONEq(t, body, string(cmd.Payload))
+	deletion, err := f.engine.LookupChargeStationCertificateDeletion(ctx, stationOfA201)
+	require.NoError(t, err)
+	assert.Nil(t, deletion, "no certificate deletion in the store")
+
+	f.router201().Handle(ctx, stationOfA201, answer(cmd, `{"status":"NotFound"}`))
+	assert.Equal(t, store.CommandStatusRejected, f.stored(t, cmd.Id).Status)
+}
+
 // Without the security extension, and for everything that it has no message for, the
 // certificates are kept for the certificate sync as before.
 func TestInstallCertificatesKeepsTheCertificatesForTheSync(t *testing.T) {
@@ -207,9 +282,9 @@ func TestInstallCertificatesKeepsTheCertificatesForTheSync(t *testing.T) {
 			station: stationOfA, supported: &yes,
 			certs: []installCertificate{{Type: "CSMS", Status: "Accepted"}},
 		},
-		"an OCPP 2.0.1 charge station": {
-			station: stationOfA201, supported: &yes,
-			certs: []installCertificate{{Type: "CSMS"}, {Type: "MF"}},
+		"a root certificate of an OCPP 2.0.1 charge station that is installed already": {
+			station: stationOfA201,
+			certs:   []installCertificate{{Type: "MO", Status: "Accepted"}},
 		},
 		"a charge station that never booted": {
 			station: stationOfAWithoutBoot, supported: &yes,
