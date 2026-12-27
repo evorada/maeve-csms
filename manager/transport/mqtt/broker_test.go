@@ -10,34 +10,22 @@ import (
 
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/paho"
-	"github.com/thoughtworks/maeve-csms/manager/transport/mqtt"
 )
 
 func TestNewBroker(t *testing.T) {
-	broker, addr := mqtt.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		if err != nil {
-			t.Errorf("closing broker: %v", err)
-		}
-	}()
-
-	err := broker.Serve()
-	if err != nil {
-		t.Fatalf("starting broker: %v", err)
-	}
+	broker, addr := startBroker(t)
 
 	doneCh := make(chan struct{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	_, err = autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
+	conn, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		BrokerUrls:        []*url.URL{addr},
 		KeepAlive:         10,
 		ConnectRetryDelay: 10,
 		OnConnectionUp: func(manager *autopaho.ConnectionManager, connack *paho.Connack) {
-			_, err = manager.Subscribe(ctx, &paho.Subscribe{
+			_, err := manager.Subscribe(ctx, &paho.Subscribe{
 				Subscriptions: map[string]paho.SubscribeOptions{
 					"test/#": {},
 				},
@@ -62,6 +50,7 @@ func TestNewBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connecting to broker: %v", err)
 	}
+	defer func() { _ = conn.Disconnect(ctx) }()
 
 	select {
 	case <-doneCh:

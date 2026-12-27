@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,13 +27,7 @@ func TestListenerProcessesMessagesReceivedFromTheBroker(t *testing.T) {
 	defer cancel()
 
 	// start the broker
-	broker, clientUrl := mqtt.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-	err := broker.Serve()
-	require.NoError(t, err)
+	broker, clientUrl := startBroker(t)
 
 	// setup the handler
 	receivedMsgCh := make(chan struct{})
@@ -82,13 +75,7 @@ func TestListenerExtractsTraceIdFromPayload(t *testing.T) {
 	tracer, exporter := testutil.GetTracer()
 
 	// start the broker
-	broker, clientUrl := mqtt.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-	err := broker.Serve()
-	require.NoError(t, err)
+	broker, clientUrl := startBroker(t)
 
 	// setup the handler
 	receivedMsgCh := make(chan struct{})
@@ -136,13 +123,7 @@ func TestListenerAddsTraceInformation(t *testing.T) {
 	tracer, exporter := testutil.GetTracer()
 
 	// start the broker
-	broker, clientUrl := mqtt.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-	err := broker.Serve()
-	require.NoError(t, err)
+	broker, clientUrl := startBroker(t)
 
 	// setup the handler
 	receivedMsgCh := make(chan struct{})
@@ -233,23 +214,28 @@ func publishMessage(t *testing.T, ctx context.Context, broker *server.Server, ms
 	require.NoError(t, err)
 }
 
-// startConnEventBroker starts a test broker that is closed at the end of the test,
-// once its clients have gone: the test broker can deadlock when it closes while a
-// client disconnects.
-func startConnEventBroker(t *testing.T) (*server.Server, *url.URL) {
+// startBroker starts a test broker that is closed at the end of the test.
+//
+// Close of the broker alone can hang for ever while a client connects or disconnects: it
+// calls Clients.GetByListener, which takes the same read lock twice (mochi-co/mqtt v2.2.13,
+// also mochi-mqtt/server v2.7.9). So the listeners are closed first, with GetAll, and are
+// not left to Close.
+func startBroker(t *testing.T) (*server.Server, *url.URL) {
 	t.Helper()
 	broker, clientUrl := mqtt.NewBroker(t)
 	require.NoError(t, broker.Serve())
 	t.Cleanup(func() {
-		assert.Eventually(t, func() bool { return atomic.LoadInt64(&broker.Info.ClientsConnected) == 0 },
-			10*time.Second, time.Millisecond, "clients are still connected to the test broker")
-		closed := make(chan error, 1)
-		go func() { closed <- broker.Close() }()
-		select {
-		case <-closed:
-		case <-time.After(10 * time.Second):
-			t.Error("the test broker did not close")
+		var ids []string
+		broker.Listeners.CloseAll(func(id string) {
+			ids = append(ids, id)
+			for _, cl := range broker.Clients.GetAll() {
+				_ = broker.DisconnectClient(cl, packets.ErrServerShuttingDown)
+			}
+		})
+		for _, id := range ids {
+			broker.Listeners.Delete(id)
 		}
+		assert.NoError(t, broker.Close())
 	})
 	return broker, clientUrl
 }
@@ -269,7 +255,7 @@ func TestListenConnectionEventsReceivesTheEventsOfTheGateway(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	broker, clientUrl := startConnEventBroker(t)
+	broker, clientUrl := startBroker(t)
 
 	handled := make(chan *transport.ConnectionEvent, 16)
 	listener := mqtt.NewListener(mqtt.WithMqttBrokerUrl[mqtt.Listener](clientUrl))
