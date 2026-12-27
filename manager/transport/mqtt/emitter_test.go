@@ -26,14 +26,7 @@ func TestEmitterSendsOcpp201Message(t *testing.T) {
 	defer cancel()
 
 	// start the broker
-	broker, clientUrl := mqtt2.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-
-	err := broker.Serve()
-	require.NoError(t, err)
+	_, clientUrl := startBroker(t)
 
 	emitter := mqtt2.NewEmitter(
 		mqtt2.WithMqttBrokerUrl[mqtt2.Emitter](clientUrl),
@@ -65,7 +58,7 @@ func TestEmitterSendsOcpp201Message(t *testing.T) {
 		MessageId:      "1234",
 		RequestPayload: []byte(`{"requestedMessage":"Heartbeat"}`),
 	}
-	err = emitter.Emit(context.Background(), transport.OcppVersion201, "cs001", &msg)
+	err := emitter.Emit(context.Background(), transport.OcppVersion201, "cs001", &msg)
 	require.NoError(t, err)
 
 	// wait for success
@@ -82,14 +75,7 @@ func TestEmitterSendsOcpp16Message(t *testing.T) {
 	defer cancel()
 
 	// start the broker
-	broker, clientUrl := mqtt2.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-
-	err := broker.Serve()
-	require.NoError(t, err)
+	_, clientUrl := startBroker(t)
 
 	emitter := mqtt2.NewEmitter(
 		mqtt2.WithMqttBrokerUrl[mqtt2.Emitter](clientUrl),
@@ -121,7 +107,7 @@ func TestEmitterSendsOcpp16Message(t *testing.T) {
 		MessageId:      "1234",
 		RequestPayload: []byte(`{"requestedMessage":"Heartbeat"}`),
 	}
-	err = emitter.Emit(context.Background(), transport.OcppVersion16, "cs001", &msg)
+	err := emitter.Emit(context.Background(), transport.OcppVersion16, "cs001", &msg)
 	require.NoError(t, err)
 
 	// wait for success
@@ -147,14 +133,7 @@ func TestEmitterAddsCorrelationData(t *testing.T) {
 	defer cancel()
 
 	// start the broker
-	broker, clientUrl := mqtt2.NewBroker(t)
-	defer func() {
-		err := broker.Close()
-		assert.NoError(t, err)
-	}()
-
-	err := broker.Serve()
-	require.NoError(t, err)
+	_, clientUrl := startBroker(t)
 
 	emitter := mqtt2.NewEmitter(
 		mqtt2.WithMqttBrokerUrl[mqtt2.Emitter](clientUrl),
@@ -188,7 +167,7 @@ func TestEmitterAddsCorrelationData(t *testing.T) {
 		RequestPayload: []byte(`{"requestedMessage":"Heartbeat"}`),
 	}
 
-	err = emitter.Emit(ctx, transport.OcppVersion201, "cs001", &msg)
+	err := emitter.Emit(ctx, transport.OcppVersion201, "cs001", &msg)
 	require.NoError(t, err)
 
 	// wait for success
