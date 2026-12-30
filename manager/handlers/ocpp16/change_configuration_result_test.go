@@ -538,7 +538,7 @@ func TestChangeConfigurationHandlerKeepsNoAuthorizationKey(t *testing.T) {
 				traced[string(attribute.Key)] = attribute.Value.String()
 				assert.NotContains(t, attribute.Value.String(), password, string(attribute.Key))
 			}
-			assert.Equal(t, "***", traced["setting.value"])
+			assert.NotContains(t, traced, "setting.value")
 		})
 	}
 
