@@ -75,9 +75,6 @@ func fromPgText(t pgtype.Text) *string {
 
 // toPgTimestamp converts time.Time to pgtype.Timestamp (treats zero time as NULL)
 func toPgTimestamp(t time.Time) pgtype.Timestamp {
-	if t.IsZero() {
-		return pgtype.Timestamp{Valid: false}
-	}
 	return pgtype.Timestamp{Time: t, Valid: true}
 }
 

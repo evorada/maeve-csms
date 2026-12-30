@@ -240,14 +240,8 @@ func (s *Store) LookupChargeStationRuntimeDetails(ctx context.Context, chargeSta
 // ChargeStationInstallCertificatesStore implementation
 
 func (s *Store) UpdateChargeStationInstallCertificates(ctx context.Context, chargeStationId string, certificates *store.ChargeStationInstallCertificates) error {
-	// First, delete all existing certificates for this station
-	if err := s.writeQueries(ctx).DeleteChargeStationCertificates(ctx, chargeStationId); err != nil {
-		return fmt.Errorf("failed to delete existing certificates: %w", err)
-	}
-
-	// Then insert all new certificates
 	for _, cert := range certificates.Certificates {
-		params := AddChargeStationCertificateParams{
+		params := SetChargeStationCertificateParams{
 			ChargeStationID:               chargeStationId,
 			CertificateID:                 cert.CertificateId,
 			CertificateType:               string(cert.CertificateType),
@@ -256,9 +250,8 @@ func (s *Store) UpdateChargeStationInstallCertificates(ctx context.Context, char
 			SendAfter:                     toPgTimestamp(cert.SendAfter),
 		}
 
-		_, err := s.writeQueries(ctx).AddChargeStationCertificate(ctx, params)
-		if err != nil {
-			return fmt.Errorf("failed to add certificate: %w", err)
+		if err := s.writeQueries(ctx).SetChargeStationCertificate(ctx, params); err != nil {
+			return fmt.Errorf("failed to set certificate: %w", err)
 		}
 	}
 
@@ -324,8 +317,8 @@ func (s *Store) ListChargeStationInstallCertificates(ctx context.Context, pageSi
 		return nil, fmt.Errorf("failed to list charge station certificates: %w", err)
 	}
 
-	// Group certificates by charge station ID
-	certsByStation := make(map[string][]*store.ChargeStationInstallCertificate)
+	// the rows are in the order of the charge stations
+	var result []*store.ChargeStationInstallCertificates
 	for _, dbCert := range dbCertsList {
 		cert := &store.ChargeStationInstallCertificate{
 			CertificateType:               store.CertificateType(dbCert.CertificateType),
@@ -334,15 +327,11 @@ func (s *Store) ListChargeStationInstallCertificates(ctx context.Context, pageSi
 			CertificateInstallationStatus: store.CertificateInstallationStatus(dbCert.CertificateInstallationStatus),
 			SendAfter:                     fromPgTimestamp(dbCert.SendAfter),
 		}
-		certsByStation[dbCert.ChargeStationID] = append(certsByStation[dbCert.ChargeStationID], cert)
-	}
-
-	result := make([]*store.ChargeStationInstallCertificates, 0, len(certsByStation))
-	for csId, certs := range certsByStation {
-		result = append(result, &store.ChargeStationInstallCertificates{
-			ChargeStationId: csId,
-			Certificates:    certs,
-		})
+		if len(result) == 0 || result[len(result)-1].ChargeStationId != dbCert.ChargeStationID {
+			result = append(result, &store.ChargeStationInstallCertificates{ChargeStationId: dbCert.ChargeStationID})
+		}
+		station := result[len(result)-1]
+		station.Certificates = append(station.Certificates, cert)
 	}
 
 	return result, nil

@@ -1,0 +1,2 @@
+ALTER TABLE charge_station_certificates
+    DROP CONSTRAINT charge_station_certificates_station_certificate_unique;
