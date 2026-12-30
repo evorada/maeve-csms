@@ -117,6 +117,7 @@ type Querier interface {
 	// A location is deleted at most once; the stations at it have no location any more.
 	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error)
 	DeleteCertificate(ctx context.Context, arg DeleteCertificateParams) error
+	DeleteChargeStationCertificate(ctx context.Context, arg DeleteChargeStationCertificateParams) error
 	DeleteChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificates(ctx context.Context, chargeStationID string) error

@@ -146,6 +146,20 @@ func (q *Queries) CreatePendingChargeStation(ctx context.Context, arg CreatePend
 	return result.RowsAffected(), nil
 }
 
+const DeleteChargeStationCertificate = `-- name: DeleteChargeStationCertificate :exec
+DELETE FROM charge_station_certificates WHERE charge_station_id = $1 AND certificate_id = $2
+`
+
+type DeleteChargeStationCertificateParams struct {
+	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	CertificateID   string `db:"certificate_id" json:"certificate_id"`
+}
+
+func (q *Queries) DeleteChargeStationCertificate(ctx context.Context, arg DeleteChargeStationCertificateParams) error {
+	_, err := q.db.Exec(ctx, DeleteChargeStationCertificate, arg.ChargeStationID, arg.CertificateID)
+	return err
+}
+
 const DeleteChargeStationCertificateDeletion = `-- name: DeleteChargeStationCertificateDeletion :exec
 DELETE FROM charge_station_certificate_deletions WHERE charge_station_id = $1
 `

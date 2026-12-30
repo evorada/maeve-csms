@@ -477,6 +477,33 @@ func TestChargeStationInstallCertificatesStore_ReplaceExisting(t *testing.T) {
 	assert.Equal(t, "CERT002", foundCerts.Certificates[0].CertificateId)
 }
 
+func TestChargeStationInstallCertificatesStore_Delete(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Teardown(t)
+	ctx := context.Background()
+
+	for _, csId := range []string{"CS001", "CS002"} {
+		require.NoError(t, db.store.SetChargeStationAuth(ctx, csId, &store.ChargeStationAuth{Base64SHA256Password: "test"}))
+		require.NoError(t, db.store.UpdateChargeStationInstallCertificates(ctx, csId, &store.ChargeStationInstallCertificates{
+			Certificates: []*store.ChargeStationInstallCertificate{
+				{CertificateId: "CERT001", CertificateType: store.CertificateTypeV2G, CertificateInstallationStatus: store.CertificateInstallationPending, SendAfter: time.Now()},
+				{CertificateId: "CERT002", CertificateType: store.CertificateTypeCSMS, CertificateInstallationStatus: store.CertificateInstallationPending, SendAfter: time.Now()},
+			},
+		}))
+	}
+
+	require.NoError(t, db.store.DeleteChargeStationInstallCertificate(ctx, "CS001", "CERT001"))
+	require.NoError(t, db.store.DeleteChargeStationInstallCertificate(ctx, "CS001", "CERT001"), "again")
+
+	got, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS001")
+	require.NoError(t, err)
+	require.Len(t, got.Certificates, 1)
+	assert.Equal(t, "CERT002", got.Certificates[0].CertificateId)
+	other, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS002")
+	require.NoError(t, err)
+	assert.Len(t, other.Certificates, 2)
+}
+
 func TestChargeStationInstallCertificatesStore_List(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Teardown(t)

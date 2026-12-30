@@ -528,6 +528,31 @@ func (s *Store) LookupChargeStationInstallCertificates(_ context.Context, charge
 	return s.chargeStationInstallCertificates[chargeStationId], nil
 }
 
+func (s *Store) DeleteChargeStationInstallCertificate(_ context.Context, chargeStationId, certificateId string) error {
+	s.Lock()
+	defer s.Unlock()
+	held := s.chargeStationInstallCertificates[chargeStationId]
+	if held == nil {
+		return nil
+	}
+	// a new value: a caller of the lookup may still read the old one
+	var kept []*store.ChargeStationInstallCertificate
+	for _, c := range held.Certificates {
+		if c.CertificateId != certificateId {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.chargeStationInstallCertificates, chargeStationId)
+		return nil
+	}
+	s.chargeStationInstallCertificates[chargeStationId] = &store.ChargeStationInstallCertificates{
+		ChargeStationId: chargeStationId,
+		Certificates:    kept,
+	}
+	return nil
+}
+
 func (s *Store) ListChargeStationInstallCertificates(_ context.Context, pageSize int, previousChargeStationId string) ([]*store.ChargeStationInstallCertificates, error) {
 	s.Lock()
 	defer s.Unlock()

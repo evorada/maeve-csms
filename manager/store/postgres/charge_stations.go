@@ -295,6 +295,17 @@ func (s *Store) LookupChargeStationInstallCertificates(ctx context.Context, char
 	}, nil
 }
 
+func (s *Store) DeleteChargeStationInstallCertificate(ctx context.Context, chargeStationId, certificateId string) error {
+	err := s.writeQueries(ctx).DeleteChargeStationCertificate(ctx, DeleteChargeStationCertificateParams{
+		ChargeStationID: chargeStationId,
+		CertificateID:   certificateId,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to delete charge station certificate: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) ListChargeStationInstallCertificates(ctx context.Context, pageSize int, previousChargeStationId string) ([]*store.ChargeStationInstallCertificates, error) {
 	if previousChargeStationId == "" {
 		previousChargeStationId = ""

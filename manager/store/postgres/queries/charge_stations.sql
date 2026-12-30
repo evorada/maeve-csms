@@ -107,6 +107,9 @@ RETURNING *;
 -- name: DeleteChargeStationCertificates :exec
 DELETE FROM charge_station_certificates WHERE charge_station_id = $1;
 
+-- name: DeleteChargeStationCertificate :exec
+DELETE FROM charge_station_certificates WHERE charge_station_id = $1 AND certificate_id = $2;
+
 -- name: ListChargeStationCertificates :many
 SELECT DISTINCT ON (charge_station_id) charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after, created_at
 FROM charge_station_certificates
