@@ -4,12 +4,11 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/thoughtworks/maeve-csms/manager/store"
 )
 
 // SetCertificate stores a PEM certificate of the org in the database
@@ -19,9 +18,10 @@ func (s *Store) SetCertificate(ctx context.Context, orgId, pemCertificate string
 		return fmt.Errorf("failed to set certificate: invalid org id %q: %w", orgId, err)
 	}
 
-	// Calculate certificate hash
-	hash := sha256.Sum256([]byte(pemCertificate))
-	certificateHash := hex.EncodeToString(hash[:])
+	certificateHash, err := store.CertificateHash(pemCertificate)
+	if err != nil {
+		return fmt.Errorf("failed to set certificate: %w", err)
+	}
 
 	params := SetCertificateParams{
 		CertificateHash: certificateHash,
