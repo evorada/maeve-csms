@@ -439,7 +439,7 @@ func (p *TenantLocalChargeStationCertificateProvider) record(ctx context.Context
 			return err
 		}
 		if p.Certs != nil {
-			return p.Certs.SetCertificate(ctx, leafPem)
+			return p.Certs.SetCertificate(ctx, issued.OrgId, leafPem)
 		}
 		return nil
 	}

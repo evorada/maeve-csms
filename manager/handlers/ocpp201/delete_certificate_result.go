@@ -9,6 +9,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/ocpp"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/slog"
@@ -16,6 +17,7 @@ import (
 
 type DeleteCertificateResultHandler struct {
 	Store store.CertificateStore
+	Orgs  tenancy.StationOrgResolver
 }
 
 func (h DeleteCertificateResultHandler) HandleCallResult(ctx context.Context, chargeStationId string, request ocpp.Request, response ocpp.Response, state any) error {
@@ -39,7 +41,11 @@ func (h DeleteCertificateResultHandler) HandleCallResult(ctx context.Context, ch
 		return nil
 	}
 
-	if err := h.Store.DeleteCertificate(ctx, certificateHash); err != nil {
+	orgId, err := deviceModelOrg(ctx, h.Orgs, chargeStationId)
+	if err != nil {
+		return fmt.Errorf("find the org of the certificate %s: %w", certificateHash, err)
+	}
+	if err := h.Store.DeleteCertificate(ctx, []string{orgId}, certificateHash); err != nil {
 		return fmt.Errorf("delete certificate %s from store: %w", certificateHash, err)
 	}
 

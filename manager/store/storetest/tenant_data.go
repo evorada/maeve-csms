@@ -587,6 +587,8 @@ func newTenantDataFixture(t *testing.T, s store.Engine, pki *trustPKI, orgId, ma
 		PendingBase64SHA256Password: f.secret("PENDING-PASSWORD-HASH"),
 		OrgId:                       orgId,
 	}))
+	// the same certificate for every org
+	require.NoError(t, s.SetCertificate(ctx, orgId, pki.root.Pem))
 	require.NoError(t, s.UpdateChargeStationSettings(ctx, f.station, &store.ChargeStationSettings{
 		ChargeStationId: f.station,
 		Settings: map[string]*store.ChargeStationSetting{

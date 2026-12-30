@@ -73,11 +73,11 @@ type tlCerts struct {
 	failSet error
 }
 
-func (s *tlCerts) SetCertificate(ctx context.Context, pemCertificate string) error {
+func (s *tlCerts) SetCertificate(ctx context.Context, orgId, pemCertificate string) error {
 	if s.failSet != nil {
 		return s.failSet
 	}
-	return s.CertificateStore.SetCertificate(ctx, pemCertificate)
+	return s.CertificateStore.SetCertificate(ctx, orgId, pemCertificate)
 }
 
 // tlCAs gives the CA of an org through change, which may alter it.
@@ -278,12 +278,12 @@ func (f *tlFixture) issuedEvents(t *testing.T) []events.PkiCertificateIssuedData
 	return payloads
 }
 
-// legacyCertificate returns the certificate of the certificate table with the hash of
+// legacyCertificate returns the certificate of the org in the certificate table with the hash of
 // cert, which the gateway looks up when a proxy in front of it terminates TLS.
-func (f *tlFixture) legacyCertificate(t *testing.T, cert *x509.Certificate) string {
+func (f *tlFixture) legacyCertificate(t *testing.T, orgId string, cert *x509.Certificate) string {
 	t.Helper()
 	hash := sha256.Sum256(cert.Raw)
-	stored, err := f.store.LookupCertificate(context.Background(), base64.RawURLEncoding.EncodeToString(hash[:]))
+	stored, err := f.store.LookupCertificateForOrgs(context.Background(), []string{orgId}, base64.RawURLEncoding.EncodeToString(hash[:]))
 	require.NoError(t, err)
 	return stored
 }
@@ -415,7 +415,7 @@ func TestTenantLocalSignsTheFirstRequestOfAnOrgWithANewCA(t *testing.T) {
 	}}, f.issuedEvents(t))
 
 	// the certificate table that the gateway looks a hash up in
-	assert.Equal(t, store.EncodeCertificatePEM(leaf), f.legacyCertificate(t, leaf))
+	assert.Equal(t, store.EncodeCertificatePEM(leaf), f.legacyCertificate(t, tlOrgA, leaf))
 
 	// a second request is signed by the same CA, with another serial number
 	second := f.mustSign(t, tlStationA, stationCSR(t, "CP001", "Acme"))

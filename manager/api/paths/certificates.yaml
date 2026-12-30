@@ -318,7 +318,7 @@ paths:
       description: 'Lookup a client certificate that has been uploaded to the CSMS
         using a base64 encoded SHA-256 hash
 
-        of the DER bytes.
+        of the DER bytes. A certificate of an org outside the scope of the caller is not found.
 
         '
       operationId: lookupCertificate
@@ -365,7 +365,9 @@ paths:
       summary: Delete a certificate
       description: 'Deletes a client certificate that has been uploaded to the CSMS using a base64 encoded SHA-256 hash
 
-        of the DER bytes.
+        of the DER bytes. A certificate of an org outside the scope of the caller is answered like one
+
+        that does not exist, and is not deleted.
 
         '
       operationId: deleteCertificate

@@ -10,24 +10,37 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/handlers/ocpp201"
 	types "github.com/thoughtworks/maeve-csms/manager/ocpp/ocpp201"
+	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"github.com/thoughtworks/maeve-csms/manager/testutil"
+	"k8s.io/utils/clock"
 )
 
 type mockCertificateStore struct {
+	deleteOrgIds     []string
 	deleteCalledWith string
 	deleteErr        error
 }
 
-func (m *mockCertificateStore) SetCertificate(_ context.Context, _ string) error { return nil }
+func (m *mockCertificateStore) SetCertificate(_ context.Context, _, _ string) error { return nil }
 func (m *mockCertificateStore) LookupCertificate(_ context.Context, _ string) (string, error) {
 	return "", nil
 }
-func (m *mockCertificateStore) DeleteCertificate(_ context.Context, certificateHash string) error {
+func (m *mockCertificateStore) LookupCertificateForOrgs(_ context.Context, _ []string, _ string) (string, error) {
+	return "", nil
+}
+func (m *mockCertificateStore) DeleteCertificate(_ context.Context, orgIds []string, certificateHash string) error {
+	m.deleteOrgIds = orgIds
 	m.deleteCalledWith = certificateHash
 	return m.deleteErr
 }
 
 func TestDeleteCertificateResultHandler(t *testing.T) {
+	const orgId = "0193b2c4-0000-7000-8000-0000000000a1"
+	engine := inmemory.NewStore(clock.RealClock{})
+	require.NoError(t, engine.SetChargeStationAuth(context.Background(), "cs001", &store.ChargeStationAuth{OrgId: orgId}))
+
 	certificateHashData := types.CertificateHashDataType{
 		HashAlgorithm:  types.HashAlgorithmEnumTypeSHA256,
 		IssuerKeyHash:  "ABC123",
@@ -37,7 +50,7 @@ func TestDeleteCertificateResultHandler(t *testing.T) {
 
 	t.Run("stores deletion on accepted status", func(t *testing.T) {
 		store := &mockCertificateStore{}
-		handler := ocpp201.DeleteCertificateResultHandler{Store: store}
+		handler := ocpp201.DeleteCertificateResultHandler{Store: store, Orgs: &tenancy.Resolver{Stations: engine}}
 
 		tracer, exporter := testutil.GetTracer()
 		ctx := context.Background()
@@ -54,6 +67,7 @@ func TestDeleteCertificateResultHandler(t *testing.T) {
 		}()
 
 		require.Equal(t, "SHA256:ABCDEF:ABC123:12345678", store.deleteCalledWith)
+		require.Equal(t, []string{orgId}, store.deleteOrgIds)
 		testutil.AssertSpan(t, &exporter.GetSpans()[0], "test", map[string]any{
 			"delete_certificate.serial_number":    "12345678",
 			"delete_certificate.status":           "Accepted",
@@ -63,7 +77,7 @@ func TestDeleteCertificateResultHandler(t *testing.T) {
 
 	t.Run("does not delete when request was not accepted", func(t *testing.T) {
 		store := &mockCertificateStore{}
-		handler := ocpp201.DeleteCertificateResultHandler{Store: store}
+		handler := ocpp201.DeleteCertificateResultHandler{Store: store, Orgs: &tenancy.Resolver{Stations: engine}}
 
 		err := handler.HandleCallResult(context.Background(), "cs001",
 			&types.DeleteCertificateRequestJson{CertificateHashData: certificateHashData},
@@ -75,7 +89,7 @@ func TestDeleteCertificateResultHandler(t *testing.T) {
 
 	t.Run("returns store deletion error", func(t *testing.T) {
 		store := &mockCertificateStore{deleteErr: errors.New("delete failed")}
-		handler := ocpp201.DeleteCertificateResultHandler{Store: store}
+		handler := ocpp201.DeleteCertificateResultHandler{Store: store, Orgs: &tenancy.Resolver{Stations: engine}}
 
 		err := handler.HandleCallResult(context.Background(), "cs001",
 			&types.DeleteCertificateRequestJson{CertificateHashData: certificateHashData},

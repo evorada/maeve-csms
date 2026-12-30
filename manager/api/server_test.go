@@ -397,7 +397,7 @@ func TestDeleteCertificate(t *testing.T) {
 		Bytes: cert.Raw,
 	})
 
-	err := engine.SetCertificate(context.Background(), string(pemCert))
+	err := engine.SetCertificate(context.Background(), testOrgId, string(pemCert))
 	require.NoError(t, err)
 
 	b64Hash := getCertificateHash(cert)
@@ -427,7 +427,7 @@ func TestLookupCertificate(t *testing.T) {
 		Bytes: cert.Raw,
 	})
 
-	err := engine.SetCertificate(context.Background(), string(pemCert))
+	err := engine.SetCertificate(context.Background(), testOrgId, string(pemCert))
 	require.NoError(t, err)
 
 	b64Hash := getCertificateHash(cert)

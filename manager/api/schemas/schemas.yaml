@@ -518,6 +518,11 @@ components:
         certificate:
           type: string
           description: The PEM encoded certificate with newlines replaced by `\n`
+        orgId:
+          type: string
+          format: uuid
+          writeOnly: true
+          description: The org of the certificate; the org of the caller when left out, or an org in its scope
     Registration:
       type: object
       description: Defines the initial connection details for the OCPI registration

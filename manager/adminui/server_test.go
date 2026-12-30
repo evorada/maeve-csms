@@ -25,6 +25,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"k8s.io/utils/clock"
 )
 
@@ -39,6 +40,7 @@ func TestConnectWithUnsecuredAuth(t *testing.T) {
 	engine := inmemory.NewStore(clock.RealClock{})
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             engine,
+		Orgs:              &tenancy.Resolver{Stations: engine},
 		CertificateReader: services.StringSource{Data: caCert},
 		PrivateKeyReader:  services.StringSource{Data: caKey},
 	}
@@ -85,6 +87,7 @@ func TestConnectWithBasicAuth(t *testing.T) {
 	engine := inmemory.NewStore(clock.RealClock{})
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             engine,
+		Orgs:              &tenancy.Resolver{Stations: engine},
 		CertificateReader: services.StringSource{Data: caCert},
 		PrivateKeyReader:  services.StringSource{Data: caKey},
 	}
@@ -131,6 +134,7 @@ func TestConnectWithMTLS(t *testing.T) {
 	engine := inmemory.NewStore(clock.RealClock{})
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             engine,
+		Orgs:              &tenancy.Resolver{Stations: engine},
 		CertificateReader: services.StringSource{Data: caCert},
 		PrivateKeyReader:  services.StringSource{Data: caKey},
 	}

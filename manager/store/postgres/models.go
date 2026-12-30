@@ -130,6 +130,7 @@ type Certificate struct {
 	CertificateType string           `db:"certificate_type" json:"certificate_type"`
 	CertificateData string           `db:"certificate_data" json:"certificate_data"`
 	CreatedAt       pgtype.Timestamp `db:"created_at" json:"created_at"`
+	OrgID           pgtype.UUID      `db:"org_id" json:"org_id"`
 }
 
 type ChargeStation struct {
