@@ -16,7 +16,7 @@ import (
 // transaction or, without a transaction, to the org that owned the charge station when
 // it was received. The total counts those only.
 func (s *Server) GetMeterValues(w http.ResponseWriter, r *http.Request, csId string, params GetMeterValuesParams) {
-	orgIds, ok := s.sessionOrgIds(w, r)
+	orgIds, ok := s.callerStationOrgIds(w, r)
 	if !ok {
 		return
 	}
