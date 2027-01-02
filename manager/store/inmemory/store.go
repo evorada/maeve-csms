@@ -4,10 +4,6 @@ package inmemory
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/pem"
 	"fmt"
 	"math"
 	"sort"
@@ -1234,7 +1230,7 @@ func (s *Store) SetCertificate(_ context.Context, orgId, pemCertificate string) 
 	s.Lock()
 	defer s.Unlock()
 
-	b64Hash, err := getPEMCertificateHash(pemCertificate)
+	b64Hash, err := store.CertificateHash(pemCertificate)
 	if err != nil {
 		return err
 	}
@@ -1242,28 +1238,6 @@ func (s *Store) SetCertificate(_ context.Context, orgId, pemCertificate string) 
 	s.certificates[certificateKey{orgId: orgId, hash: b64Hash}] = pemCertificate
 
 	return nil
-}
-
-func getPEMCertificateHash(pemCertificate string) (string, error) {
-	var cert *x509.Certificate
-	block, _ := pem.Decode([]byte(pemCertificate))
-	if block != nil {
-		if block.Type == "CERTIFICATE" {
-			var err error
-			cert, err = x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				return "", err
-			}
-		} else {
-			return "", fmt.Errorf("pem block does not contain certificate, but %s", block.Type)
-		}
-	} else {
-		return "", fmt.Errorf("pem block not found")
-	}
-
-	hash := sha256.Sum256(cert.Raw)
-	b64Hash := base64.RawURLEncoding.EncodeToString(hash[:])
-	return b64Hash, nil
 }
 
 func (s *Store) LookupCertificate(_ context.Context, certificateHash string) (string, error) {

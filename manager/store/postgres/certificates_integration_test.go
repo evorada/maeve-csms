@@ -6,21 +6,40 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
+	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// testCertificate returns a certificate as PEM and the hash that the API and the gateway
+// ask for it with: the base64url encoded SHA-256 hash of its DER bytes.
+func testCertificate(t *testing.T) (pemCertificate, hash string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	sum := sha256.Sum256(der)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
 func TestCertificate_SetLookupAndDeleteForOrgs(t *testing.T) {
 	defer truncateAll(t)
 	ctx := context.Background()
 
-	pem := "-----BEGIN CERTIFICATE-----\nTESTDATA\n-----END CERTIFICATE-----"
-	sum := sha256.Sum256([]byte(pem))
-	hash := hex.EncodeToString(sum[:])
+	pem, hash := testCertificate(t)
 	lookup := func(orgIds ...string) string {
 		t.Helper()
 		got, err := testStore.LookupCertificateForOrgs(ctx, orgIds, hash)
@@ -52,6 +71,12 @@ func TestCertificate_SetLookupAndDeleteForOrgs(t *testing.T) {
 	got, err = testStore.LookupCertificate(ctx, hash)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestCertificate_SetWithoutACertificate(t *testing.T) {
+	defer truncateAll(t)
+
+	require.Error(t, testStore.SetCertificate(context.Background(), testOrgA, "not a certificate"))
 }
 
 func TestCertificate_LookupNotFound(t *testing.T) {
@@ -88,4 +113,63 @@ func TestMigration_CertificatesPerOrg(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM certificates WHERE certificate_hash = 'h1'`).Scan(&count))
 	assert.Equal(t, 1, count)
 	migrateTo(t, migrationConnString, 80)
+}
+
+// Migration 000081 keys the certificates by the hash that they are looked up with. What is
+// not a certificate keeps its hash, and of two rows of an org with one certificate one stays.
+func TestMigration_CertificateHashOfDER(t *testing.T) {
+	ctx := context.Background()
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000081")
+	hashes := func() map[string]string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT org_id::text || ' ' || certificate_hash, certificate_data FROM certificates`)
+		require.NoError(t, err)
+		defer rows.Close()
+		result := map[string]string{}
+		for rows.Next() {
+			var key, data string
+			require.NoError(t, rows.Scan(&key, &data))
+			result[key] = data
+		}
+		require.NoError(t, rows.Err())
+		return result
+	}
+	textHash := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
+	}
+	one, oneHash := testCertificate(t)
+	two, twoHash := testCertificate(t)
+	twoCRLF := strings.ReplaceAll(two, "\n", "\r\n")
+	twoWithChain := two + one
+	broken := "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----"
+
+	migrateTo(t, migrationConnString, 80)
+	for _, c := range []struct{ orgId, data string }{
+		{testOrgA, one}, {testOrgB, one}, {testOrgA, twoCRLF}, {testOrgA, two}, {testOrgB, twoWithChain},
+		{testOrgA, broken}, {testOrgA, "none"},
+	} {
+		_, err := pool.Exec(ctx, `INSERT INTO certificates (certificate_hash, certificate_type, certificate_data, org_id) VALUES ($1, 'PEM', $2, $3)`,
+			textHash(c.data), c.data, c.orgId)
+		require.NoError(t, err)
+	}
+
+	migrateTo(t, migrationConnString, 81)
+	got := hashes()
+	assert.Len(t, got, 6)
+	assert.Equal(t, one, got[testOrgA+" "+oneHash])
+	assert.Equal(t, one, got[testOrgB+" "+oneHash])
+	assert.Contains(t, []string{two, twoCRLF}, got[testOrgA+" "+twoHash])
+	assert.Equal(t, twoWithChain, got[testOrgB+" "+twoHash])
+	assert.Equal(t, broken, got[testOrgA+" "+textHash(broken)])
+	assert.Equal(t, "none", got[testOrgA+" "+textHash("none")])
+
+	migrateTo(t, migrationConnString, 80)
+	down := hashes()
+	assert.Len(t, down, 6)
+	for key, data := range down {
+		assert.True(t, strings.HasSuffix(key, " "+textHash(data)), key)
+	}
+	migrateTo(t, migrationConnString, 81)
+	assert.Equal(t, got, hashes())
 }

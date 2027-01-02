@@ -362,7 +362,8 @@ func (c CertificateHashDataRequest) Bind(_ *http.Request) error {
 // Render implementations
 
 func (t Certificate) Bind(r *http.Request) error {
-	return nil
+	_, err := store.CertificateHash(t.Certificate)
+	return err
 }
 
 func (t Certificate) Render(w http.ResponseWriter, r *http.Request) error {

@@ -464,6 +464,12 @@ func TestCertificatesBelongToAnOrg(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+func TestUploadWithoutACertificate(t *testing.T) {
+	r := newMultiTenant(t).router(t)
+
+	assert.Equal(t, http.StatusBadRequest, uploadCertificate(t, r, callerOfA(), "", "not a certificate").Code)
+}
+
 func TestUploadCertificateForAnotherOrg(t *testing.T) {
 	m := newMultiTenant(t)
 	r := m.router(t)
