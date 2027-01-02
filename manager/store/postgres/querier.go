@@ -116,7 +116,7 @@ type Querier interface {
 	DeleteAssetEvse(ctx context.Context, id pgtype.UUID) error
 	// A location is deleted at most once; the stations at it have no location any more.
 	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error)
-	DeleteCertificate(ctx context.Context, certificateHash string) error
+	DeleteCertificate(ctx context.Context, arg DeleteCertificateParams) error
 	DeleteChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificates(ctx context.Context, chargeStationID string) error
@@ -229,6 +229,7 @@ type Querier interface {
 	GetCdr(ctx context.Context, id pgtype.UUID) (Cdr, error)
 	GetCdrByOcpiId(ctx context.Context, ocpiID string) (Cdr, error)
 	GetCertificate(ctx context.Context, certificateHash string) (Certificate, error)
+	GetCertificateForOrgs(ctx context.Context, arg GetCertificateForOrgsParams) (Certificate, error)
 	// Auth
 	GetChargeStationAuth(ctx context.Context, chargeStationID string) (ChargeStation, error)
 	// Certificates

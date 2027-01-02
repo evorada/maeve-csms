@@ -149,6 +149,9 @@ var tenantPurgers = map[string]func(o tenantDataOrg, limit int) int64{
 	"locations": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.locations, limit, func(_ string, l *store.Location) bool { return o.is(l.OrgId) }, nil)
 	},
+	"certificates": func(o tenantDataOrg, limit int) int64 {
+		return purgeEntries(o.s.certificates, limit, func(key certificateKey, _ string) bool { return o.is(key.orgId) }, nil)
+	},
 	"issued_station_certificates": func(o tenantDataOrg, limit int) int64 {
 		return purgeEntries(o.s.issuedCertificates, limit, func(_ issuedCertificateKey, c *store.IssuedCertificate) bool { return o.is(c.OrgId) }, nil)
 	},

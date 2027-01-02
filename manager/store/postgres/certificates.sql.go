@@ -7,20 +7,27 @@ package postgres
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const DeleteCertificate = `-- name: DeleteCertificate :exec
 DELETE FROM certificates
-WHERE certificate_hash = $1
+WHERE certificate_hash = $1 AND org_id = ANY($2::uuid[])
 `
 
-func (q *Queries) DeleteCertificate(ctx context.Context, certificateHash string) error {
-	_, err := q.db.Exec(ctx, DeleteCertificate, certificateHash)
+type DeleteCertificateParams struct {
+	CertificateHash string        `db:"certificate_hash" json:"certificate_hash"`
+	OrgIds          []pgtype.UUID `db:"org_ids" json:"org_ids"`
+}
+
+func (q *Queries) DeleteCertificate(ctx context.Context, arg DeleteCertificateParams) error {
+	_, err := q.db.Exec(ctx, DeleteCertificate, arg.CertificateHash, arg.OrgIds)
 	return err
 }
 
 const GetCertificate = `-- name: GetCertificate :one
-SELECT certificate_hash, certificate_type, certificate_data, created_at FROM certificates
+SELECT certificate_hash, certificate_type, certificate_data, created_at, org_id FROM certificates
 WHERE certificate_hash = $1
 LIMIT 1
 `
@@ -33,12 +40,37 @@ func (q *Queries) GetCertificate(ctx context.Context, certificateHash string) (C
 		&i.CertificateType,
 		&i.CertificateData,
 		&i.CreatedAt,
+		&i.OrgID,
+	)
+	return i, err
+}
+
+const GetCertificateForOrgs = `-- name: GetCertificateForOrgs :one
+SELECT certificate_hash, certificate_type, certificate_data, created_at, org_id FROM certificates
+WHERE certificate_hash = $1 AND org_id = ANY($2::uuid[])
+LIMIT 1
+`
+
+type GetCertificateForOrgsParams struct {
+	CertificateHash string        `db:"certificate_hash" json:"certificate_hash"`
+	OrgIds          []pgtype.UUID `db:"org_ids" json:"org_ids"`
+}
+
+func (q *Queries) GetCertificateForOrgs(ctx context.Context, arg GetCertificateForOrgsParams) (Certificate, error) {
+	row := q.db.QueryRow(ctx, GetCertificateForOrgs, arg.CertificateHash, arg.OrgIds)
+	var i Certificate
+	err := row.Scan(
+		&i.CertificateHash,
+		&i.CertificateType,
+		&i.CertificateData,
+		&i.CreatedAt,
+		&i.OrgID,
 	)
 	return i, err
 }
 
 const ListCertificates = `-- name: ListCertificates :many
-SELECT certificate_hash, certificate_type, certificate_data, created_at FROM certificates
+SELECT certificate_hash, certificate_type, certificate_data, created_at, org_id FROM certificates
 ORDER BY created_at DESC
 `
 
@@ -56,6 +88,7 @@ func (q *Queries) ListCertificates(ctx context.Context) ([]Certificate, error) {
 			&i.CertificateType,
 			&i.CertificateData,
 			&i.CreatedAt,
+			&i.OrgID,
 		); err != nil {
 			return nil, err
 		}
@@ -71,28 +104,36 @@ const SetCertificate = `-- name: SetCertificate :one
 INSERT INTO certificates (
     certificate_hash,
     certificate_type,
-    certificate_data
-) VALUES ($1, $2, $3)
-ON CONFLICT (certificate_hash) DO UPDATE
+    certificate_data,
+    org_id
+) VALUES ($1, $2, $3, $4)
+ON CONFLICT (certificate_hash, org_id) DO UPDATE
 SET certificate_type = EXCLUDED.certificate_type,
     certificate_data = EXCLUDED.certificate_data
-RETURNING certificate_hash, certificate_type, certificate_data, created_at
+RETURNING certificate_hash, certificate_type, certificate_data, created_at, org_id
 `
 
 type SetCertificateParams struct {
-	CertificateHash string `db:"certificate_hash" json:"certificate_hash"`
-	CertificateType string `db:"certificate_type" json:"certificate_type"`
-	CertificateData string `db:"certificate_data" json:"certificate_data"`
+	CertificateHash string      `db:"certificate_hash" json:"certificate_hash"`
+	CertificateType string      `db:"certificate_type" json:"certificate_type"`
+	CertificateData string      `db:"certificate_data" json:"certificate_data"`
+	OrgID           pgtype.UUID `db:"org_id" json:"org_id"`
 }
 
 func (q *Queries) SetCertificate(ctx context.Context, arg SetCertificateParams) (Certificate, error) {
-	row := q.db.QueryRow(ctx, SetCertificate, arg.CertificateHash, arg.CertificateType, arg.CertificateData)
+	row := q.db.QueryRow(ctx, SetCertificate,
+		arg.CertificateHash,
+		arg.CertificateType,
+		arg.CertificateData,
+		arg.OrgID,
+	)
 	var i Certificate
 	err := row.Scan(
 		&i.CertificateHash,
 		&i.CertificateType,
 		&i.CertificateData,
 		&i.CreatedAt,
+		&i.OrgID,
 	)
 	return i, err
 }

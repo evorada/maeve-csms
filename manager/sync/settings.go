@@ -62,7 +62,6 @@ func SyncSettingsOnce(ctx context.Context, engine store.Engine, clock clock.Pass
 				if setting.Status == store.ChargeStationSettingStatusPending && clock.Now().After(setting.SendAfter) {
 					slog.Info("updating charge station settings", slog.String("chargeStationId", csId),
 						slog.String("key", name),
-						slog.String("value", setting.Value),
 						slog.String("OcppVersion", details.OcppVersion))
 					err = engine.UpdateChargeStationSettings(ctx, csId, &store.ChargeStationSettings{
 						Settings: map[string]*store.ChargeStationSetting{
@@ -80,7 +79,7 @@ func SyncSettingsOnce(ctx context.Context, engine store.Engine, clock clock.Pass
 					err := v16CallMaker.Send(ctx, csId, req)
 					if err != nil {
 						slog.Error("send change configuration request", slog.String("err", err.Error()),
-							slog.String("chargeStationId", csId), slog.String("key", name), slog.String("value", setting.Value))
+							slog.String("chargeStationId", csId), slog.String("key", name))
 					}
 				}
 			}
@@ -89,7 +88,6 @@ func SyncSettingsOnce(ctx context.Context, engine store.Engine, clock clock.Pass
 			for name, setting := range pendingSetting.Settings {
 				slog.Info("updating charge station settings", slog.String("chargeStationId", csId),
 					slog.String("key", name),
-					slog.String("value", setting.Value),
 					slog.String("OcppVersion", details.OcppVersion))
 				if setting.Status == store.ChargeStationSettingStatusPending && clock.Now().After(setting.SendAfter) {
 					err = engine.UpdateChargeStationSettings(ctx, csId, &store.ChargeStationSettings{

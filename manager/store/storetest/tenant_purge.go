@@ -389,7 +389,7 @@ func TestTenantPurgeStore(t *testing.T, newStore func(t *testing.T) store.Engine
 		beginTestPurge(t, s, orgA)
 		before := countTenantRows(t, s, orgA)
 
-		for _, table := range []string{"cdrs", "tenant_hostnames", "tenants", "certificates", "platform_issuing_cas", "schema_migrations",
+		for _, table := range []string{"cdrs", "tenant_hostnames", "tenants", "platform_issuing_cas", "schema_migrations",
 			"no_such_table", "tokens; DELETE FROM tokens", ""} {
 			_, err := s.PurgeTenantTable(ctx, orgA, table, 10)
 			assert.Error(t, err, table)

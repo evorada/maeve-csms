@@ -44,7 +44,7 @@ type Store struct {
 	tokenSeq                         uint64
 	transactions                     map[string]*store.Transaction
 	ocpp16TransactionSeq             int
-	certificates                     map[string]string
+	certificates                     map[certificateKey]string
 	registrations                    map[string]*store.OcpiRegistration
 	partyDetails                     map[string]*store.OcpiParty
 	locations                        map[string]*store.Location
@@ -186,7 +186,7 @@ func NewStore(clock clock.PassiveClock, opts ...Option) *Store {
 		remoteStopTransactionRequests:    make(map[string]*store.RemoteStopTransactionRequest),
 		tokens:                           make(map[string]*tokenEntry),
 		transactions:                     make(map[string]*store.Transaction),
-		certificates:                     make(map[string]string),
+		certificates:                     make(map[certificateKey]string),
 		registrations:                    make(map[string]*store.OcpiRegistration),
 		partyDetails:                     make(map[string]*store.OcpiParty),
 		locations:                        make(map[string]*store.Location),
@@ -1224,7 +1224,13 @@ func (s *Store) ListRemoteStopTransactionRequests(_ context.Context, pageSize in
 	return result, nil
 }
 
-func (s *Store) SetCertificate(_ context.Context, pemCertificate string) error {
+// certificateKey is the key of a certificate: each org has its own.
+type certificateKey struct {
+	orgId string
+	hash  string
+}
+
+func (s *Store) SetCertificate(_ context.Context, orgId, pemCertificate string) error {
 	s.Lock()
 	defer s.Unlock()
 
@@ -1233,7 +1239,7 @@ func (s *Store) SetCertificate(_ context.Context, pemCertificate string) error {
 		return err
 	}
 
-	s.certificates[b64Hash] = pemCertificate
+	s.certificates[certificateKey{orgId: orgId, hash: b64Hash}] = pemCertificate
 
 	return nil
 }
@@ -1264,14 +1270,33 @@ func (s *Store) LookupCertificate(_ context.Context, certificateHash string) (st
 	s.Lock()
 	defer s.Unlock()
 
-	return s.certificates[certificateHash], nil
+	for key, pemCertificate := range s.certificates {
+		if key.hash == certificateHash {
+			return pemCertificate, nil
+		}
+	}
+	return "", nil
 }
 
-func (s *Store) DeleteCertificate(_ context.Context, certificateHash string) error {
+func (s *Store) LookupCertificateForOrgs(_ context.Context, orgIds []string, certificateHash string) (string, error) {
 	s.Lock()
 	defer s.Unlock()
 
-	delete(s.certificates, certificateHash)
+	for _, orgId := range orgIds {
+		if pemCertificate, found := s.certificates[certificateKey{orgId: orgId, hash: certificateHash}]; found {
+			return pemCertificate, nil
+		}
+	}
+	return "", nil
+}
+
+func (s *Store) DeleteCertificate(_ context.Context, orgIds []string, certificateHash string) error {
+	s.Lock()
+	defer s.Unlock()
+
+	for _, orgId := range orgIds {
+		delete(s.certificates, certificateKey{orgId: orgId, hash: certificateHash})
+	}
 
 	return nil
 }

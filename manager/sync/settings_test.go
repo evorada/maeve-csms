@@ -3,7 +3,9 @@
 package sync_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/thoughtworks/maeve-csms/manager/store"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
 	"github.com/thoughtworks/maeve-csms/manager/sync"
+	"golang.org/x/exp/slog"
 	"k8s.io/utils/clock"
 )
 
@@ -366,5 +369,43 @@ func TestSyncSettingsWithManyChargeStations(t *testing.T) {
 	assert.Len(t, settings.Settings, 1)
 	for _, v := range settings.Settings {
 		assert.Equal(t, store.ChargeStationSettingStatusAccepted, v.Status)
+	}
+}
+
+// A setting can be the password of the charge station: no log line has the value of one,
+// also when sending it fails.
+func TestSyncSettingsLogsNoValue(t *testing.T) {
+	const password = "0123456789abcdef0123456789abcdef01234567"
+
+	for version, name := range map[string]string{
+		"1.6":   "AuthorizationKey",
+		"2.0.1": "SecurityCtrlr/BasicAuthPassword",
+	} {
+		t.Run(version, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			ctx := context.Background()
+			engine := inmemory.NewStore(clock.RealClock{})
+			require.NoError(t, engine.SetChargeStationRuntimeDetails(ctx, "cs001", &store.ChargeStationRuntimeDetails{OcppVersion: version}))
+			require.NoError(t, engine.UpdateChargeStationSettings(ctx, "cs001", &store.ChargeStationSettings{
+				Settings: map[string]*store.ChargeStationSetting{
+					name: {Value: password, Status: store.ChargeStationSettingStatusPending},
+				},
+			}))
+			callMaker := &mockCallMaker{engine: engine, updateFn: func(context.Context, store.Engine, string, ocpp.Request) error {
+				return errors.New("not connected")
+			}}
+
+			sync.SyncSettingsOnce(ctx, engine, clock.RealClock{}, callMaker, callMaker, "", time.Minute)
+
+			require.Len(t, callMaker.callEvents, 1)
+			assert.Contains(t, logs.String(), "cs001")
+			assert.Contains(t, logs.String(), name)
+			assert.Contains(t, logs.String(), "not connected")
+			assert.NotContains(t, logs.String(), password)
+		})
 	}
 }

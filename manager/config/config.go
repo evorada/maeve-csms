@@ -1213,6 +1213,7 @@ func getChargeStationCertProvider(ctx context.Context, cfg *ChargeStationCertPro
 
 		chargeStationCertProvider = &services.LocalChargeStationCertificateProvider{
 			Store:             engine,
+			Orgs:              deps.resolver,
 			CertificateReader: certificateSource,
 			PrivateKeyReader:  privateKeySource,
 		}

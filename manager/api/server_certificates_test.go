@@ -417,3 +417,84 @@ func TestInstallCertificatesNeedsThePermissionToWriteStations(t *testing.T) {
 		assert.Equal(t, 1, f.storedCommands(t))
 	})
 }
+
+// certificateOf asks for a certificate as the caller and returns the code of the answer.
+func certificateOf(t *testing.T, r http.Handler, p *tenancy.Principal, method, hash string) int {
+	t.Helper()
+	return serve(r, as(p, method, "/certificate/"+hash, "")).Code
+}
+
+func uploadCertificate(t *testing.T, r http.Handler, p *tenancy.Principal, orgId, pemCert string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]string{"certificate": pemCert}
+	if orgId != "" {
+		body["orgId"] = orgId
+	}
+	return inSpec(t, r, as(p, http.MethodPost, "/certificate", jsonBody(t, body)))
+}
+
+// An org neither reads nor deletes the certificate of another one, and the answers are
+// those for a certificate that does not exist. The gateway keeps finding it.
+func TestCertificatesBelongToAnOrg(t *testing.T) {
+	ctx := context.Background()
+	m := newMultiTenant(t)
+	r := m.router(t)
+	cert := generateCertificate(t)
+	pemCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	hash := getCertificateHash(cert)
+
+	require.Equal(t, http.StatusCreated, uploadCertificate(t, r, callerOfA(), "", pemCert).Code)
+
+	assert.Equal(t, http.StatusNotFound, certificateOf(t, r, callerOfB(), http.MethodGet, hash))
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, callerOfB(), http.MethodDelete, hash))
+	assert.Equal(t, http.StatusOK, certificateOf(t, r, callerOfA(), http.MethodGet, hash))
+
+	// not when B has the same certificate either
+	require.Equal(t, http.StatusCreated, uploadCertificate(t, r, callerOfB(), "", pemCert).Code)
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, callerOfB(), http.MethodDelete, hash))
+	assert.Equal(t, http.StatusNotFound, certificateOf(t, r, callerOfB(), http.MethodGet, hash))
+	assert.Equal(t, http.StatusOK, certificateOf(t, r, callerOfA(), http.MethodGet, hash))
+	got, err := m.engine.LookupCertificate(ctx, hash)
+	require.NoError(t, err)
+	assert.Equal(t, pemCert, got)
+
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, callerOfA(), http.MethodDelete, hash))
+	got, err = m.engine.LookupCertificate(ctx, hash)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestUploadCertificateForAnotherOrg(t *testing.T) {
+	m := newMultiTenant(t)
+	r := m.router(t)
+	cert := generateCertificate(t)
+	pemCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	hash := getCertificateHash(cert)
+	partner := callerOf(orgPartner, tenancy.OrgScopeSubtree)
+
+	assert.Equal(t, http.StatusNotFound, uploadCertificate(t, r, callerOfB(), orgA, pemCert).Code, "an org outside the scope")
+	assert.Equal(t, http.StatusBadRequest, uploadCertificate(t, r, partner, "", pemCert).Code, "a caller whose own org is no tenant names the org")
+	require.Equal(t, http.StatusCreated, uploadCertificate(t, r, partner, orgA, pemCert).Code)
+
+	assert.Equal(t, http.StatusOK, certificateOf(t, r, callerOfA(), http.MethodGet, hash))
+	assert.Equal(t, http.StatusNotFound, certificateOf(t, r, callerOfB(), http.MethodGet, hash))
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, partner, http.MethodDelete, hash))
+	assert.Equal(t, http.StatusNotFound, certificateOf(t, r, callerOfA(), http.MethodGet, hash))
+}
+
+// The certificates from before they had an org are out of reach of the tenants; the
+// default org has them.
+func TestCertificatesWithoutAnOrg(t *testing.T) {
+	m := newMultiTenant(t)
+	r := m.router(t)
+	cert := generateCertificate(t)
+	pemCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	hash := getCertificateHash(cert)
+	require.NoError(t, m.engine.SetCertificate(context.Background(), store.LegacyOrgId, pemCert))
+
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, callerOfA(), http.MethodDelete, hash))
+	defaultCaller := callerOf(testOrgId, tenancy.OrgScopeSelf)
+	assert.Equal(t, http.StatusOK, certificateOf(t, r, defaultCaller, http.MethodGet, hash))
+	assert.Equal(t, http.StatusNoContent, certificateOf(t, r, defaultCaller, http.MethodDelete, hash))
+	assert.Equal(t, http.StatusNotFound, certificateOf(t, r, defaultCaller, http.MethodGet, hash))
+}

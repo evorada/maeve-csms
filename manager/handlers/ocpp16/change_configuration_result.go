@@ -39,8 +39,8 @@ func (c ChangeConfigurationResultHandler) HandleCallError(ctx context.Context, c
 }
 
 // secretConfigurationKeys are the configuration keys whose values are secrets: the
-// password of the station (security profiles 1 and 2). Their values are neither stored
-// nor traced.
+// password of the station (security profiles 1 and 2). Their values are not stored. No
+// value is traced.
 var secretConfigurationKeys = map[string]bool{
 	"AuthorizationKey": true,
 }
@@ -56,7 +56,6 @@ func (c ChangeConfigurationResultHandler) updateSetting(ctx context.Context, cha
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(
 		attribute.String("setting.key", req.Key),
-		attribute.String("setting.value", value),
 		attribute.String("setting.status", string(status)))
 
 	err := c.SettingsStore.UpdateChargeStationSettings(ctx, chargeStationId, &store.ChargeStationSettings{

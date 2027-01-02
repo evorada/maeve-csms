@@ -29,7 +29,7 @@ func TestSetAndLookupAndDeleteCertificate(t *testing.T) {
 
 	store := inmemory.NewStore(clock.RealClock{})
 
-	err := store.SetCertificate(context.Background(), pemCertificate)
+	err := store.SetCertificate(context.Background(), "org-a", pemCertificate)
 	require.NoError(t, err)
 
 	hash := sha256.Sum256(cert.Raw)
@@ -40,7 +40,7 @@ func TestSetAndLookupAndDeleteCertificate(t *testing.T) {
 
 	assert.Equal(t, pemCertificate, got)
 
-	err = store.DeleteCertificate(context.Background(), b64Hash)
+	err = store.DeleteCertificate(context.Background(), []string{"org-a"}, b64Hash)
 	require.NoError(t, err)
 
 	got, err = store.LookupCertificate(context.Background(), b64Hash)

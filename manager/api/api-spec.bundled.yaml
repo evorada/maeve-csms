@@ -2667,7 +2667,7 @@ paths:
       summary: Lookup a certificate
       description: |
         Lookup a client certificate that has been uploaded to the CSMS using a base64 encoded SHA-256 hash
-        of the DER bytes.
+        of the DER bytes. A certificate of an org outside the scope of the caller is not found.
       operationId: lookupCertificate
       x-permission: cpms.station.read
       parameters:
@@ -2712,7 +2712,8 @@ paths:
       summary: Delete a certificate
       description: |
         Deletes a client certificate that has been uploaded to the CSMS using a base64 encoded SHA-256 hash
-        of the DER bytes.
+        of the DER bytes. A certificate of an org outside the scope of the caller is answered like one
+        that does not exist, and is not deleted.
       operationId: deleteCertificate
       x-permission: cpms.certificate.write
       parameters:
@@ -12017,6 +12018,11 @@ components:
         certificate:
           type: string
           description: The PEM encoded certificate with newlines replaced by `\n`
+        orgId:
+          type: string
+          format: uuid
+          writeOnly: true
+          description: The org of the certificate; the org of the caller when left out, or an org in its scope
     Registration:
       type: object
       description: Defines the initial connection details for the OCPI registration process

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thoughtworks/maeve-csms/manager/services"
 	"github.com/thoughtworks/maeve-csms/manager/store/inmemory"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.mozilla.org/pkcs7"
 	"k8s.io/utils/clock"
 )
@@ -201,6 +202,7 @@ func TestLocalChargeStationCertificateProvider(t *testing.T) {
 
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             store,
+		Orgs:              &tenancy.Resolver{Stations: store},
 		CertificateReader: services.StringSource{Data: string(pemCertificate)},
 		PrivateKeyReader:  services.StringSource{Data: string(pemPrivateKey)},
 	}
@@ -283,6 +285,7 @@ func TestLocalChargeStationCertificateProviderWithRSAKey(t *testing.T) {
 
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             store,
+		Orgs:              &tenancy.Resolver{Stations: store},
 		CertificateReader: services.StringSource{Data: string(pemCertificate)},
 		PrivateKeyReader:  services.StringSource{Data: string(pemPrivateKey)},
 	}
@@ -334,6 +337,7 @@ func TestLocalChargeStationCertificateProviderWithECKey(t *testing.T) {
 
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             store,
+		Orgs:              &tenancy.Resolver{Stations: store},
 		CertificateReader: services.StringSource{Data: string(pemCertificate)},
 		PrivateKeyReader:  services.StringSource{Data: string(pemPrivateKey)},
 	}
@@ -385,6 +389,7 @@ func TestLocalChargeStationCertificateIsAddedToStore(t *testing.T) {
 
 	certificateProvider := &services.LocalChargeStationCertificateProvider{
 		Store:             store,
+		Orgs:              &tenancy.Resolver{Stations: store},
 		CertificateReader: services.StringSource{Data: string(pemCertificate)},
 		PrivateKeyReader:  services.StringSource{Data: string(pemPrivateKey)},
 	}

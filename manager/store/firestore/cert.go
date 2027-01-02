@@ -18,7 +18,9 @@ type certificate struct {
 	PemCertificate string `firestore:"pem"`
 }
 
-func (s *Store) SetCertificate(ctx context.Context, pemCertificate string) error {
+// SetCertificate ignores the org: Firestore is single-tenant, it stores one certificate
+// for each hash.
+func (s *Store) SetCertificate(ctx context.Context, _, pemCertificate string) error {
 	certificateHash, err := getPEMCertificateHash(pemCertificate)
 	if err != nil {
 		return err
@@ -71,7 +73,13 @@ func (s *Store) LookupCertificate(ctx context.Context, certificateHash string) (
 	return cert.PemCertificate, nil
 }
 
-func (s *Store) DeleteCertificate(ctx context.Context, certificateHash string) error {
+// LookupCertificateForOrgs ignores orgIds: Firestore is single-tenant.
+func (s *Store) LookupCertificateForOrgs(ctx context.Context, _ []string, certificateHash string) (string, error) {
+	return s.LookupCertificate(ctx, certificateHash)
+}
+
+// DeleteCertificate ignores orgIds: Firestore is single-tenant.
+func (s *Store) DeleteCertificate(ctx context.Context, _ []string, certificateHash string) error {
 	csRef := s.client.Doc(fmt.Sprintf("Certificate/%s", certificateHash))
 	_, err := csRef.Delete(ctx)
 	if err != nil {

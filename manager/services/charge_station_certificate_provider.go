@@ -21,6 +21,7 @@ import (
 
 	"github.com/thoughtworks/maeve-csms/manager/pki"
 	"github.com/thoughtworks/maeve-csms/manager/store"
+	"github.com/thoughtworks/maeve-csms/manager/tenancy"
 	"go.mozilla.org/pkcs7"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.19.0"
@@ -252,7 +253,9 @@ func (n DefaultChargeStationCertificateProvider) ProvideCertificate(context.Cont
 
 // LocalChargeStationCertificateProvider issues CSO certificates using local data
 type LocalChargeStationCertificateProvider struct {
-	Store             store.CertificateStore
+	Store store.CertificateStore
+	// Orgs gives the org that a certificate is stored for: the org of the charge station.
+	Orgs              tenancy.StationOrgResolver
 	CertificateReader LocalSource
 	PrivateKeyReader  LocalSource
 }
@@ -326,7 +329,11 @@ func (l *LocalChargeStationCertificateProvider) ProvideCertificate(ctx context.C
 		Bytes: signedCert,
 	}))
 
-	err = l.Store.SetCertificate(ctx, pemSignedCert)
+	orgId, err := l.Orgs.OrgIdForStation(ctx, csId)
+	if err != nil {
+		return "", fmt.Errorf("finding the org of charge station %s: %w", csId, err)
+	}
+	err = l.Store.SetCertificate(ctx, orgId, pemSignedCert)
 	if err != nil {
 		return "", fmt.Errorf("adding certificate to store: %w", err)
 	}

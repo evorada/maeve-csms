@@ -926,7 +926,7 @@ var TenantDataExcludedTables = map[string]string{
 	"file_credentials": "the user names and the password hashes of the file transfers of charge stations",
 	"tenant_data_jobs": "the jobs that make the exports; they are read through the control plane",
 
-	"certificates":         "the certificates of the ISO 15118 contracts, shared by all orgs",
+	"certificates":         "the client certificates that the gateway looks up behind a proxy that terminates TLS: what the manager issued is exported as station_certificates",
 	"platform_issuing_cas": excludePlatform,
 	"schema_migrations":    excludePlatform,
 

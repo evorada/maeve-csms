@@ -362,7 +362,7 @@ func TestPurgeDeletesEveryRowOfTheOrgAndNoRowOfAnother(t *testing.T) {
 			platform[table] = tableRows(t, `SELECT to_jsonb(t)::text FROM `+table+` t`)
 		}
 	}
-	assert.ElementsMatch(t, []string{"certificates", "platform_issuing_cas", "schema_migrations"}, slices.Collect(maps.Keys(platform)),
+	assert.ElementsMatch(t, []string{"platform_issuing_cas", "schema_migrations"}, slices.Collect(maps.Keys(platform)),
 		"the tables whose rows belong to no org")
 	legacyB := tableRows(t, `SELECT to_jsonb(t)::text FROM transactions t WHERE t.charge_station_id = 'markb.GONE'
 		UNION ALL SELECT to_jsonb(m)::text FROM meter_values m WHERE m.charge_station_id = 'markb.GONE'

@@ -65,7 +65,6 @@ const ocpiDeletedWithConnection = "deleted with their OCPI connection through ON
 // TenantPurgeKept are the tables that a purge deletes nothing from, with the reason.
 var TenantPurgeKept = map[string]string{
 	"tenants":              "the row of the tenant is what is left of it: the org id, the place in the tree, the slug and the org key are never given to another tenant, and the org key says whose a station key is",
-	"certificates":         "the certificates of the ISO 15118 contracts, shared by all orgs: no row belongs to an org",
 	"platform_issuing_cas": "the issuing CAs of the platform: no row belongs to an org",
 	"schema_migrations":    "the version of the schema: no row belongs to an org",
 }
@@ -97,6 +96,7 @@ var tenantPurgeOrder = []TenantPurgeTable{
 	{Table: "ocpi_parties", Owner: TenantDataOwnerOrg},
 	{Table: "locations", Owner: TenantDataOwnerOrg},
 
+	{Table: "certificates", Owner: TenantDataOwnerOrg},
 	// the certificates of the stations refer to the CA that issued them
 	{Table: "issued_station_certificates", Owner: TenantDataOwnerOrg},
 	{Table: "tenant_trust_anchors", Owner: TenantDataOwnerOrg},
