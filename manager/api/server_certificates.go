@@ -288,22 +288,6 @@ func (s *Server) DeleteChargeStationCertificate(w http.ResponseWriter, r *http.R
 	_ = render.Render(w, r, resp)
 }
 
-// certificateOrgIds returns the orgs whose client certificates the caller may reach: as
-// for the charge stations, those of no org belong to the default org. When the scope
-// cannot be read the request is answered and false is reported.
-func (s *Server) certificateOrgIds(w http.ResponseWriter, r *http.Request) ([]string, bool) {
-	p, ok := s.caller(w, r)
-	if !ok {
-		return nil, false
-	}
-	orgIds, err := s.stationOrgIds(r.Context(), p)
-	if err != nil {
-		renderScopeError(w, r, err)
-		return nil, false
-	}
-	return orgIds, true
-}
-
 func (s *Server) UploadCertificate(w http.ResponseWriter, r *http.Request) {
 	req := new(Certificate)
 	if err := render.Bind(r, req); err != nil {
@@ -329,7 +313,7 @@ func (s *Server) UploadCertificate(w http.ResponseWriter, r *http.Request) {
 // DeleteCertificate deletes the certificate of the orgs in the scope of the caller. The
 // certificate of another org is answered like one that does not exist, and stays.
 func (s *Server) DeleteCertificate(w http.ResponseWriter, r *http.Request, certificateHash string) {
-	orgIds, ok := s.certificateOrgIds(w, r)
+	orgIds, ok := s.callerStationOrgIds(w, r)
 	if !ok {
 		return
 	}
@@ -343,7 +327,7 @@ func (s *Server) DeleteCertificate(w http.ResponseWriter, r *http.Request, certi
 }
 
 func (s *Server) LookupCertificate(w http.ResponseWriter, r *http.Request, certificateHash string) {
-	orgIds, ok := s.certificateOrgIds(w, r)
+	orgIds, ok := s.callerStationOrgIds(w, r)
 	if !ok {
 		return
 	}
