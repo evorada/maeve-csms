@@ -35,7 +35,7 @@ The API is described by an OpenAPI spec that is split over several files:
    every operation, so add the new one there. An operation on a charge station has the station key as the path
    parameter `csId` (`/cs/{csId}/...`): `api.AuthzMiddleware` answers `404` for a charge station outside the
    scope of the caller before the operation runs. An operation that reads the sessions of a charge station (its
-   transactions and meter values) also narrows them to the orgs of the caller (`Server.sessionOrgIds`): a
+   transactions and meter values) also narrows them to the orgs of the caller (`Server.callerStationOrgIds`): a
    session keeps the org that owned the charge station when it started, so a charge station that was
    transferred has sessions of an org that its new owner may not reach. Any other operation scopes what it
    reads and writes itself, with the `tenancy.Scoper` of the server. A request with a token whose path or query

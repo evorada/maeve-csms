@@ -93,7 +93,8 @@ func (s *Server) lookupStation(ctx context.Context, stationKey string) (*store.C
 // stationOrgIds returns the orgs whose charge stations the caller may list: the orgs in
 // its scope and, with the default org, the legacy org, whose charge stations belong to
 // the default org (tenancy.StationOrgId). They are also the orgs of what takes its org
-// from a charge station, the transactions and the meter values (Server.sessionOrgIds).
+// from a charge station, the transactions and the meter values, and of the client
+// certificates (Server.callerStationOrgIds).
 func (s *Server) stationOrgIds(ctx context.Context, p *tenancy.Principal) ([]string, error) {
 	orgIds, err := s.scoper.OrgIds(ctx, p)
 	if err != nil {
@@ -104,6 +105,29 @@ func (s *Server) stationOrgIds(ctx context.Context, p *tenancy.Principal) ([]str
 		return append(slices.Clone(orgIds), store.LegacyOrgId), nil
 	}
 	return orgIds, nil
+}
+
+// callerStationOrgIds returns the orgs of the caller of the request, as stationOrgIds
+// does. They are the orgs whose sessions (transactions and meter values) the caller may
+// read in the history of a charge station: a session stays with the org that owned the
+// charge station when it started, so a charge station that was transferred has sessions
+// of an org that its new owner may not reach (AuthzMiddleware has checked that the
+// caller may reach the charge station as it is owned now). They are also the orgs whose
+// client certificates the caller may read and delete.
+//
+// Without a caller, or when its scope cannot be resolved, the request is answered and
+// false is reported.
+func (s *Server) callerStationOrgIds(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+	p, ok := s.caller(w, r)
+	if !ok {
+		return nil, false
+	}
+	orgIds, err := s.stationOrgIds(r.Context(), p)
+	if err != nil {
+		renderScopeError(w, r, err)
+		return nil, false
+	}
+	return orgIds, true
 }
 
 // stationOwner returns the org that owns the charge station: the org of its record, or
