@@ -30,6 +30,9 @@ func SyncCertificates(ctx context.Context, engine store.Engine, clock clock.Pass
 // SyncCertificatesOnce sends the pending certificates of the next page of charge stations
 // after the charge station after, and returns where the next pass starts (as
 // SyncSettingsOnce does). A certificate that is sent is not sent again before retryAfter.
+// Only a Pending certificate is sent: one that the charge station refused (Rejected)
+// stays refused, one that it failed to install is Pending again
+// (InstallCertificateResultHandler).
 func SyncCertificatesOnce(ctx context.Context, engine store.Engine, clock clock.PassiveClock, v16CallMaker, v201CallMaker handlers.CallMaker, after string, retryAfter time.Duration) (next string) {
 	slog.Info("checking for pending charge station certificates changes")
 	certificateInstallations, err := engine.ListChargeStationInstallCertificates(ctx, 50, after)
@@ -61,7 +64,7 @@ func SyncCertificatesOnce(ctx context.Context, engine store.Engine, clock clock.
 
 		csId := pendingCertificateInstallation.ChargeStationId
 		for _, certificate := range pendingCertificateInstallation.Certificates {
-			if certificate.CertificateInstallationStatus != store.CertificateInstallationAccepted && clock.Now().After(certificate.SendAfter) {
+			if certificate.CertificateInstallationStatus == store.CertificateInstallationPending && clock.Now().After(certificate.SendAfter) {
 				slog.Info("updating charge station certificates", slog.String("chargeStationId", csId),
 					slog.String("certificate", certificate.CertificateId),
 					slog.String("OcppVersion", details.OcppVersion))
@@ -125,7 +128,7 @@ func filterPendingCertificatesInstallations(certificateInstallations []*store.Ch
 	var pendingCertificateInstallations []*store.ChargeStationInstallCertificates
 	for _, certificateInstallation := range certificateInstallations {
 		for _, certificate := range certificateInstallation.Certificates {
-			if certificate.CertificateInstallationStatus != store.CertificateInstallationAccepted {
+			if certificate.CertificateInstallationStatus == store.CertificateInstallationPending {
 				pendingCertificateInstallations = append(pendingCertificateInstallations, certificateInstallation)
 				break
 			}

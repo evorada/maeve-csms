@@ -181,11 +181,10 @@ func TestSyncCertificates(t *testing.T) {
 	assert.Equal(t, v16CallMaker.callEvents[1].chargeStationId, "cs001")
 	assert.IsType(t, &ocpp201.InstallCertificateRequestJson{}, v16CallMaker.callEvents[1].request)
 
-	require.Len(t, v201CallMaker.callEvents, 3)
+	// cs003 refused its certificate: it is not sent again
+	require.Len(t, v201CallMaker.callEvents, 2)
 	assert.Equal(t, v201CallMaker.callEvents[0].chargeStationId, "cs002")
 	assert.IsType(t, &ocpp201.CertificateSignedRequestJson{}, v201CallMaker.callEvents[0].request)
 	assert.Equal(t, v201CallMaker.callEvents[1].chargeStationId, "cs002")
 	assert.IsType(t, &ocpp201.InstallCertificateRequestJson{}, v201CallMaker.callEvents[1].request)
-	assert.Equal(t, v201CallMaker.callEvents[2].chargeStationId, "cs003")
-	assert.IsType(t, &ocpp201.InstallCertificateRequestJson{}, v201CallMaker.callEvents[2].request)
 }
