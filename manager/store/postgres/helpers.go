@@ -73,11 +73,9 @@ func fromPgText(t pgtype.Text) *string {
 	return &t.String
 }
 
-// toPgTimestamp converts time.Time to pgtype.Timestamp (treats zero time as NULL)
+// toPgTimestamp converts time.Time to pgtype.Timestamp. The zero time is stored as the
+// year 1, not as NULL: the columns are NOT NULL, and it is read back as the zero time.
 func toPgTimestamp(t time.Time) pgtype.Timestamp {
-	if t.IsZero() {
-		return pgtype.Timestamp{Valid: false}
-	}
 	return pgtype.Timestamp{Time: t, Valid: true}
 }
 

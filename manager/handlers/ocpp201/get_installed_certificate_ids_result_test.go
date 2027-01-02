@@ -32,6 +32,10 @@ func (s *testInstalledCertificateStore) ListChargeStationInstallCertificates(_ c
 	return nil, nil
 }
 
+func (s *testInstalledCertificateStore) DeleteChargeStationInstallCertificate(_ context.Context, _, _ string) error {
+	return nil
+}
+
 func TestGetInstalledCertificateIdsResultHandler(t *testing.T) {
 	certStore := &testInstalledCertificateStore{}
 	handler := ocpp201.GetInstalledCertificateIdsResultHandler{Store: certStore}

@@ -302,6 +302,12 @@ func TestUpdateAndLookupChargeStationInstallCertificates(t *testing.T) {
 			t.Errorf("unexpected certificate id: %s", cert.CertificateId)
 		}
 	}
+
+	require.NoError(t, installCertsStore.DeleteChargeStationInstallCertificate(ctx, "cs001", "v2g001"))
+	require.NoError(t, installCertsStore.DeleteChargeStationInstallCertificate(ctx, "no-such-station", "v2g001"))
+	got, err = installCertsStore.LookupChargeStationInstallCertificates(ctx, "cs001")
+	require.NoError(t, err)
+	assert.Len(t, got.Certificates, 2)
 }
 
 func TestListChargeStationInstallCertificates(t *testing.T) {

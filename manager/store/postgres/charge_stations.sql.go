@@ -11,44 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const AddChargeStationCertificate = `-- name: AddChargeStationCertificate :one
-INSERT INTO charge_station_certificates (charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, charge_station_id, certificate_type, certificate, created_at, certificate_id, certificate_installation_status, send_after
-`
-
-type AddChargeStationCertificateParams struct {
-	ChargeStationID               string           `db:"charge_station_id" json:"charge_station_id"`
-	CertificateID                 string           `db:"certificate_id" json:"certificate_id"`
-	CertificateType               string           `db:"certificate_type" json:"certificate_type"`
-	Certificate                   string           `db:"certificate" json:"certificate"`
-	CertificateInstallationStatus string           `db:"certificate_installation_status" json:"certificate_installation_status"`
-	SendAfter                     pgtype.Timestamp `db:"send_after" json:"send_after"`
-}
-
-func (q *Queries) AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error) {
-	row := q.db.QueryRow(ctx, AddChargeStationCertificate,
-		arg.ChargeStationID,
-		arg.CertificateID,
-		arg.CertificateType,
-		arg.Certificate,
-		arg.CertificateInstallationStatus,
-		arg.SendAfter,
-	)
-	var i ChargeStationCertificate
-	err := row.Scan(
-		&i.ID,
-		&i.ChargeStationID,
-		&i.CertificateType,
-		&i.Certificate,
-		&i.CreatedAt,
-		&i.CertificateID,
-		&i.CertificateInstallationStatus,
-		&i.SendAfter,
-	)
-	return i, err
-}
-
 const CompleteChargeStationApproval = `-- name: CompleteChargeStationApproval :exec
 UPDATE charge_stations
 SET location_id = $1::uuid,
@@ -146,6 +108,20 @@ func (q *Queries) CreatePendingChargeStation(ctx context.Context, arg CreatePend
 	return result.RowsAffected(), nil
 }
 
+const DeleteChargeStationCertificate = `-- name: DeleteChargeStationCertificate :exec
+DELETE FROM charge_station_certificates WHERE charge_station_id = $1 AND certificate_id = $2
+`
+
+type DeleteChargeStationCertificateParams struct {
+	ChargeStationID string `db:"charge_station_id" json:"charge_station_id"`
+	CertificateID   string `db:"certificate_id" json:"certificate_id"`
+}
+
+func (q *Queries) DeleteChargeStationCertificate(ctx context.Context, arg DeleteChargeStationCertificateParams) error {
+	_, err := q.db.Exec(ctx, DeleteChargeStationCertificate, arg.ChargeStationID, arg.CertificateID)
+	return err
+}
+
 const DeleteChargeStationCertificateDeletion = `-- name: DeleteChargeStationCertificateDeletion :exec
 DELETE FROM charge_station_certificate_deletions WHERE charge_station_id = $1
 `
@@ -161,15 +137,6 @@ DELETE FROM charge_station_certificate_queries WHERE charge_station_id = $1
 
 func (q *Queries) DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error {
 	_, err := q.db.Exec(ctx, DeleteChargeStationCertificateQuery, chargeStationID)
-	return err
-}
-
-const DeleteChargeStationCertificates = `-- name: DeleteChargeStationCertificates :exec
-DELETE FROM charge_station_certificates WHERE charge_station_id = $1
-`
-
-func (q *Queries) DeleteChargeStationCertificates(ctx context.Context, chargeStationID string) error {
-	_, err := q.db.Exec(ctx, DeleteChargeStationCertificates, chargeStationID)
 	return err
 }
 
@@ -623,11 +590,14 @@ func (q *Queries) ListChargeStationCertificateQueries(ctx context.Context, arg L
 }
 
 const ListChargeStationCertificates = `-- name: ListChargeStationCertificates :many
-SELECT DISTINCT ON (charge_station_id) charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after, created_at
-FROM charge_station_certificates
-WHERE charge_station_id > $1
-ORDER BY charge_station_id ASC, created_at DESC
-LIMIT $2
+SELECT id, charge_station_id, certificate_type, certificate, created_at, certificate_id, certificate_installation_status, send_after FROM charge_station_certificates
+WHERE charge_station_id IN (
+    SELECT DISTINCT page.charge_station_id FROM charge_station_certificates page
+    WHERE page.charge_station_id > $1
+    ORDER BY page.charge_station_id
+    LIMIT $2
+)
+ORDER BY charge_station_id, created_at DESC, id DESC
 `
 
 type ListChargeStationCertificatesParams struct {
@@ -635,33 +605,24 @@ type ListChargeStationCertificatesParams struct {
 	Limit           int32  `db:"limit" json:"limit"`
 }
 
-type ListChargeStationCertificatesRow struct {
-	ChargeStationID               string           `db:"charge_station_id" json:"charge_station_id"`
-	CertificateID                 string           `db:"certificate_id" json:"certificate_id"`
-	CertificateType               string           `db:"certificate_type" json:"certificate_type"`
-	Certificate                   string           `db:"certificate" json:"certificate"`
-	CertificateInstallationStatus string           `db:"certificate_installation_status" json:"certificate_installation_status"`
-	SendAfter                     pgtype.Timestamp `db:"send_after" json:"send_after"`
-	CreatedAt                     pgtype.Timestamp `db:"created_at" json:"created_at"`
-}
-
-func (q *Queries) ListChargeStationCertificates(ctx context.Context, arg ListChargeStationCertificatesParams) ([]ListChargeStationCertificatesRow, error) {
+func (q *Queries) ListChargeStationCertificates(ctx context.Context, arg ListChargeStationCertificatesParams) ([]ChargeStationCertificate, error) {
 	rows, err := q.db.Query(ctx, ListChargeStationCertificates, arg.ChargeStationID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListChargeStationCertificatesRow{}
+	items := []ChargeStationCertificate{}
 	for rows.Next() {
-		var i ListChargeStationCertificatesRow
+		var i ChargeStationCertificate
 		if err := rows.Scan(
+			&i.ID,
 			&i.ChargeStationID,
-			&i.CertificateID,
 			&i.CertificateType,
 			&i.Certificate,
+			&i.CreatedAt,
+			&i.CertificateID,
 			&i.CertificateInstallationStatus,
 			&i.SendAfter,
-			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1152,6 +1113,39 @@ func (q *Queries) SetChargeStationAuth(ctx context.Context, arg SetChargeStation
 		&i.Ocpp16SecurityExtension,
 	)
 	return i, err
+}
+
+const SetChargeStationCertificate = `-- name: SetChargeStationCertificate :exec
+INSERT INTO charge_station_certificates (charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (charge_station_id, certificate_id) DO UPDATE
+SET certificate_type = EXCLUDED.certificate_type,
+    certificate = EXCLUDED.certificate,
+    certificate_installation_status = EXCLUDED.certificate_installation_status,
+    send_after = GREATEST(charge_station_certificates.send_after, EXCLUDED.send_after)
+`
+
+type SetChargeStationCertificateParams struct {
+	ChargeStationID               string           `db:"charge_station_id" json:"charge_station_id"`
+	CertificateID                 string           `db:"certificate_id" json:"certificate_id"`
+	CertificateType               string           `db:"certificate_type" json:"certificate_type"`
+	Certificate                   string           `db:"certificate" json:"certificate"`
+	CertificateInstallationStatus string           `db:"certificate_installation_status" json:"certificate_installation_status"`
+	SendAfter                     pgtype.Timestamp `db:"send_after" json:"send_after"`
+}
+
+// The time to send again only moves forward: a result without one leaves the time that the
+// sync set, so that a refused certificate is not sent again at every pass.
+func (q *Queries) SetChargeStationCertificate(ctx context.Context, arg SetChargeStationCertificateParams) error {
+	_, err := q.db.Exec(ctx, SetChargeStationCertificate,
+		arg.ChargeStationID,
+		arg.CertificateID,
+		arg.CertificateType,
+		arg.Certificate,
+		arg.CertificateInstallationStatus,
+		arg.SendAfter,
+	)
+	return err
 }
 
 const SetChargeStationCertificateDeletion = `-- name: SetChargeStationCertificateDeletion :one

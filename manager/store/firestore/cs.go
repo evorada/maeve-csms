@@ -236,6 +236,15 @@ func (s *Store) LookupChargeStationInstallCertificates(ctx context.Context, char
 	}, nil
 }
 
+func (s *Store) DeleteChargeStationInstallCertificate(ctx context.Context, chargeStationId, certificateId string) error {
+	csRef := s.client.Doc(fmt.Sprintf("ChargeStationInstallCertificates/%s", chargeStationId))
+	_, err := csRef.Update(ctx, []firestore.Update{{FieldPath: firestore.FieldPath{certificateId}, Value: firestore.Delete}})
+	if err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("delete charge station install certificate %s of %s: %w", certificateId, chargeStationId, err)
+	}
+	return nil
+}
+
 func (s *Store) ListChargeStationInstallCertificates(ctx context.Context, pageSize int, previousCsId string) ([]*store.ChargeStationInstallCertificates, error) {
 	var installCerts []*store.ChargeStationInstallCertificates
 	var docIt *firestore.DocumentIterator

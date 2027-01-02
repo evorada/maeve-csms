@@ -173,3 +173,26 @@ func TestMigration_CertificateHashOfDER(t *testing.T) {
 	migrateTo(t, migrationConnString, 81)
 	assert.Equal(t, got, hashes())
 }
+
+// Migration 000082 leaves the newest of the rows of a charge station with one certificate.
+func TestMigration_StationCertificateUnique(t *testing.T) {
+	ctx := context.Background()
+	migrationConnString, pool := migrationTestDatabase(t, "maeve_migration_000082")
+
+	migrateTo(t, migrationConnString, 81)
+	_, err := pool.Exec(ctx, `INSERT INTO charge_stations (charge_station_id, security_profile, base64_sha256_password, invalid_username_allowed, org_id)
+		VALUES ('cs1', 0, '', false, $1), ('cs2', 0, '', false, $1)`, testOrgA)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO charge_station_certificates (charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after)
+		VALUES ('cs1', 'a', 'V2G', 'old', 'Pending', NOW()), ('cs1', 'a', 'V2G', 'new', 'Pending', NOW()),
+		       ('cs1', 'b', 'V2G', 'b', 'Pending', NOW()), ('cs2', 'a', 'V2G', 'other', 'Pending', NOW())`)
+	require.NoError(t, err)
+
+	migrateTo(t, migrationConnString, 82)
+	var got string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT string_agg(certificate, ' ' ORDER BY id) FROM charge_station_certificates`).Scan(&got))
+	assert.Equal(t, "new b other", got)
+
+	migrateTo(t, migrationConnString, 81)
+	migrateTo(t, migrationConnString, 82)
+}

@@ -206,6 +206,25 @@ func TestListChargeStationSettingsReturnsDataInPages(t *testing.T) {
 	assert.Len(t, csIds, 25)
 }
 
+func TestDeleteChargeStationInstallCertificate(t *testing.T) {
+	ctx := context.Background()
+	engine := inmemory.NewStore(clock.RealClock{})
+	require.NoError(t, engine.DeleteChargeStationInstallCertificate(ctx, "cs001", "one"))
+	require.NoError(t, engine.UpdateChargeStationInstallCertificates(ctx, "cs001", &store.ChargeStationInstallCertificates{
+		Certificates: []*store.ChargeStationInstallCertificate{{CertificateId: "one"}, {CertificateId: "two"}},
+	}))
+
+	require.NoError(t, engine.DeleteChargeStationInstallCertificate(ctx, "cs001", "one"))
+	got, err := engine.LookupChargeStationInstallCertificates(ctx, "cs001")
+	require.NoError(t, err)
+	assert.Equal(t, []*store.ChargeStationInstallCertificate{{CertificateId: "two"}}, got.Certificates)
+
+	require.NoError(t, engine.DeleteChargeStationInstallCertificate(ctx, "cs001", "two"))
+	got, err = engine.LookupChargeStationInstallCertificates(ctx, "cs001")
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
 func TestUpdateChargeStationInstallCertificates(t *testing.T) {
 	now := time.Now()
 	engine := inmemory.NewStore(clockTest.NewFakePassiveClock(now))

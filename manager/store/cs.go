@@ -136,6 +136,9 @@ type ChargeStationInstallCertificatesStore interface {
 	UpdateChargeStationInstallCertificates(ctx context.Context, chargeStationId string, certificates *ChargeStationInstallCertificates) error
 	LookupChargeStationInstallCertificates(ctx context.Context, chargeStationId string) (*ChargeStationInstallCertificates, error)
 	ListChargeStationInstallCertificates(ctx context.Context, pageSize int, previousChargeStationId string) ([]*ChargeStationInstallCertificates, error)
+	// DeleteChargeStationInstallCertificate removes one certificate of the charge station;
+	// it is no error when there is none.
+	DeleteChargeStationInstallCertificate(ctx context.Context, chargeStationId, certificateId string) error
 }
 
 type TriggerStatus string

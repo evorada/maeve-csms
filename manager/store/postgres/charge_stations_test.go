@@ -421,60 +421,71 @@ func TestChargeStationInstallCertificatesStore_UpdateAndLookup(t *testing.T) {
 	assert.Nil(t, notFound)
 }
 
-func TestChargeStationInstallCertificatesStore_ReplaceExisting(t *testing.T) {
+// Most callers set no SendAfter, and each one names only the certificates that changed.
+func TestChargeStationInstallCertificatesStore_UpdateKeepsTheOthers(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Teardown(t)
+	ctx := context.Background()
+	require.NoError(t, db.store.SetChargeStationAuth(ctx, "CS001", &store.ChargeStationAuth{Base64SHA256Password: "test"}))
+	update := func(certificates ...*store.ChargeStationInstallCertificate) {
+		t.Helper()
+		require.NoError(t, db.store.UpdateChargeStationInstallCertificates(ctx, "CS001", &store.ChargeStationInstallCertificates{Certificates: certificates}))
+	}
+	held := func() map[string]*store.ChargeStationInstallCertificate {
+		t.Helper()
+		got, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS001")
+		require.NoError(t, err)
+		result := map[string]*store.ChargeStationInstallCertificate{}
+		for _, certificate := range got.Certificates {
+			result[certificate.CertificateId] = certificate
+		}
+		require.Len(t, result, len(got.Certificates), "one entry for each certificate")
+		return result
+	}
+	sendAfter := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
+	update(&store.ChargeStationInstallCertificate{CertificateId: "one", CertificateType: store.CertificateTypeChargeStation, CertificateData: "one", CertificateInstallationStatus: store.CertificateInstallationPending})
+	assert.True(t, held()["one"].SendAfter.IsZero(), "sent at the next pass of the sync")
+
+	update(&store.ChargeStationInstallCertificate{CertificateId: "two", CertificateType: store.CertificateTypeV2G, CertificateData: "two", CertificateInstallationStatus: store.CertificateInstallationAccepted})
+	assert.Len(t, held(), 2)
+
+	// the sync sent it, the charge station refused it: it is not sent again before SendAfter
+	update(&store.ChargeStationInstallCertificate{CertificateId: "one", CertificateType: store.CertificateTypeChargeStation, CertificateData: "one", CertificateInstallationStatus: store.CertificateInstallationPending, SendAfter: sendAfter})
+	update(&store.ChargeStationInstallCertificate{CertificateId: "one", CertificateType: store.CertificateTypeEVCC, CertificateData: "new", CertificateInstallationStatus: store.CertificateInstallationRejected})
+	got := held()
+	assert.Len(t, got, 2)
+	assert.Equal(t, &store.ChargeStationInstallCertificate{CertificateId: "one", CertificateType: store.CertificateTypeEVCC, CertificateData: "new", CertificateInstallationStatus: store.CertificateInstallationRejected, SendAfter: sendAfter}, got["one"])
+
+	update()
+	assert.Len(t, held(), 2)
+}
+
+func TestChargeStationInstallCertificatesStore_Delete(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Teardown(t)
 	ctx := context.Background()
 
-	// Create the charge station first (foreign key requirement)
-	auth := &store.ChargeStationAuth{
-		SecurityProfile:        store.TLSWithBasicAuth,
-		Base64SHA256Password:   "test",
-		InvalidUsernameAllowed: false,
-	}
-	err := db.store.SetChargeStationAuth(ctx, "CS001", auth)
-	require.NoError(t, err)
-
-	// Add initial certificates
-	certificates := &store.ChargeStationInstallCertificates{
-		ChargeStationId: "CS001",
-		Certificates: []*store.ChargeStationInstallCertificate{
-			{
-				CertificateType:               store.CertificateTypeV2G,
-				CertificateId:                 "CERT001",
-				CertificateData:               "-----BEGIN CERTIFICATE-----\nOLD...\n-----END CERTIFICATE-----",
-				CertificateInstallationStatus: store.CertificateInstallationPending,
-				SendAfter:                     time.Now(),
+	for _, csId := range []string{"CS001", "CS002"} {
+		require.NoError(t, db.store.SetChargeStationAuth(ctx, csId, &store.ChargeStationAuth{Base64SHA256Password: "test"}))
+		require.NoError(t, db.store.UpdateChargeStationInstallCertificates(ctx, csId, &store.ChargeStationInstallCertificates{
+			Certificates: []*store.ChargeStationInstallCertificate{
+				{CertificateId: "CERT001", CertificateType: store.CertificateTypeV2G, CertificateInstallationStatus: store.CertificateInstallationPending, SendAfter: time.Now()},
+				{CertificateId: "CERT002", CertificateType: store.CertificateTypeCSMS, CertificateInstallationStatus: store.CertificateInstallationPending, SendAfter: time.Now()},
 			},
-		},
+		}))
 	}
 
-	err = db.store.UpdateChargeStationInstallCertificates(ctx, "CS001", certificates)
-	require.NoError(t, err)
+	require.NoError(t, db.store.DeleteChargeStationInstallCertificate(ctx, "CS001", "CERT001"))
+	require.NoError(t, db.store.DeleteChargeStationInstallCertificate(ctx, "CS001", "CERT001"), "again")
 
-	// Replace with new certificate
-	newCertificates := &store.ChargeStationInstallCertificates{
-		ChargeStationId: "CS001",
-		Certificates: []*store.ChargeStationInstallCertificate{
-			{
-				CertificateType:               store.CertificateTypeCSMS,
-				CertificateId:                 "CERT002",
-				CertificateData:               "-----BEGIN CERTIFICATE-----\nNEW...\n-----END CERTIFICATE-----",
-				CertificateInstallationStatus: store.CertificateInstallationAccepted,
-				SendAfter:                     time.Now(),
-			},
-		},
-	}
-
-	err = db.store.UpdateChargeStationInstallCertificates(ctx, "CS001", newCertificates)
+	got, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS001")
 	require.NoError(t, err)
-
-	// Verify old certificate was replaced
-	foundCerts, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS001")
+	require.Len(t, got.Certificates, 1)
+	assert.Equal(t, "CERT002", got.Certificates[0].CertificateId)
+	other, err := db.store.LookupChargeStationInstallCertificates(ctx, "CS002")
 	require.NoError(t, err)
-	require.Len(t, foundCerts.Certificates, 1)
-	assert.Equal(t, "CERT002", foundCerts.Certificates[0].CertificateId)
+	assert.Len(t, other.Certificates, 2)
 }
 
 func TestChargeStationInstallCertificatesStore_List(t *testing.T) {
@@ -510,13 +521,43 @@ func TestChargeStationInstallCertificatesStore_List(t *testing.T) {
 		require.NoError(t, db.store.UpdateChargeStationInstallCertificates(ctx, csId, certificates))
 	}
 
-	// Test list
-	certsList, err := db.store.ListChargeStationInstallCertificates(ctx, 10, "")
-	require.NoError(t, err)
-	assert.Len(t, certsList, 3)
+	require.NoError(t, db.store.UpdateChargeStationInstallCertificates(ctx, "CS001", &store.ChargeStationInstallCertificates{
+		Certificates: []*store.ChargeStationInstallCertificate{{CertificateId: "MORE", CertificateType: store.CertificateTypeMO, CertificateInstallationStatus: store.CertificateInstallationPending}},
+	}))
+
+	// the page is one of charge stations, in order, each with all its certificates
+	list := func(pageSize int, after string) (result []string) {
+		t.Helper()
+		page, err := db.store.ListChargeStationInstallCertificates(ctx, pageSize, after)
+		require.NoError(t, err)
+		for _, station := range page {
+			result = append(result, fmt.Sprintf("%s %d", station.ChargeStationId, len(station.Certificates)))
+		}
+		return result
+	}
+	assert.Equal(t, []string{"CS001 2", "CS002 1", "CS003 1"}, list(10, ""))
+	assert.Equal(t, []string{"CS001 2", "CS002 1"}, list(2, ""))
+	assert.Equal(t, []string{"CS003 1"}, list(2, "CS002"))
+	assert.Empty(t, list(2, "CS003"))
 }
 
 // ChargeStationTriggerMessageStore Tests
+
+func TestChargeStationTriggerMessageStore_SetWithoutSendAfter(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Teardown(t)
+	ctx := context.Background()
+	require.NoError(t, db.store.SetChargeStationAuth(ctx, "CS001", &store.ChargeStationAuth{Base64SHA256Password: "test"}))
+
+	require.NoError(t, db.store.SetChargeStationTriggerMessage(ctx, "CS001", &store.ChargeStationTriggerMessage{
+		TriggerMessage: store.TriggerMessageBootNotification,
+		TriggerStatus:  store.TriggerStatusPending,
+	}))
+
+	got, err := db.store.LookupChargeStationTriggerMessage(ctx, "CS001")
+	require.NoError(t, err)
+	assert.True(t, got.SendAfter.IsZero())
+}
 
 func TestChargeStationTriggerMessageStore_SetAndLookup(t *testing.T) {
 	db := setupTestDB(t)

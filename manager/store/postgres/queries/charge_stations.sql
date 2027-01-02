@@ -91,10 +91,16 @@ SELECT * FROM charge_station_certificates
 WHERE charge_station_id = $1
 ORDER BY created_at DESC;
 
--- name: AddChargeStationCertificate :one
+-- name: SetChargeStationCertificate :exec
+-- The time to send again only moves forward: a result without one leaves the time that the
+-- sync set, so that a refused certificate is not sent again at every pass.
 INSERT INTO charge_station_certificates (charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING *;
+ON CONFLICT (charge_station_id, certificate_id) DO UPDATE
+SET certificate_type = EXCLUDED.certificate_type,
+    certificate = EXCLUDED.certificate,
+    certificate_installation_status = EXCLUDED.certificate_installation_status,
+    send_after = GREATEST(charge_station_certificates.send_after, EXCLUDED.send_after);
 
 -- name: UpdateChargeStationCertificate :one
 UPDATE charge_station_certificates
@@ -104,15 +110,18 @@ SET certificate = $3,
 WHERE charge_station_id = $1 AND certificate_id = $2
 RETURNING *;
 
--- name: DeleteChargeStationCertificates :exec
-DELETE FROM charge_station_certificates WHERE charge_station_id = $1;
+-- name: DeleteChargeStationCertificate :exec
+DELETE FROM charge_station_certificates WHERE charge_station_id = $1 AND certificate_id = $2;
 
 -- name: ListChargeStationCertificates :many
-SELECT DISTINCT ON (charge_station_id) charge_station_id, certificate_id, certificate_type, certificate, certificate_installation_status, send_after, created_at
-FROM charge_station_certificates
-WHERE charge_station_id > $1
-ORDER BY charge_station_id ASC, created_at DESC
-LIMIT $2;
+SELECT * FROM charge_station_certificates
+WHERE charge_station_id IN (
+    SELECT DISTINCT page.charge_station_id FROM charge_station_certificates page
+    WHERE page.charge_station_id > $1
+    ORDER BY page.charge_station_id
+    LIMIT $2
+)
+ORDER BY charge_station_id, created_at DESC, id DESC;
 
 -- Triggers
 -- name: GetChargeStationTrigger :one

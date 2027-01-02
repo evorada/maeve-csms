@@ -11,7 +11,6 @@ import (
 )
 
 type Querier interface {
-	AddChargeStationCertificate(ctx context.Context, arg AddChargeStationCertificateParams) (ChargeStationCertificate, error)
 	AddMeterValues(ctx context.Context, arg AddMeterValuesParams) error
 	// The last seqNo of a transaction only goes up: no row is changed when the transaction
 	// has the seqNo or a higher one already. The row that is changed stays locked until the
@@ -117,9 +116,9 @@ type Querier interface {
 	// A location is deleted at most once; the stations at it have no location any more.
 	DeleteAssetLocation(ctx context.Context, id pgtype.UUID) (int64, error)
 	DeleteCertificate(ctx context.Context, arg DeleteCertificateParams) error
+	DeleteChargeStationCertificate(ctx context.Context, arg DeleteChargeStationCertificateParams) error
 	DeleteChargeStationCertificateDeletion(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationCertificateQuery(ctx context.Context, chargeStationID string) error
-	DeleteChargeStationCertificates(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationChangeAvailability(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationClearCache(ctx context.Context, chargeStationID string) error
 	DeleteChargeStationDataTransfer(ctx context.Context, chargeStationID string) error
@@ -399,7 +398,7 @@ type Querier interface {
 	ListCertificates(ctx context.Context) ([]Certificate, error)
 	ListChargeStationCertificateDeletions(ctx context.Context, arg ListChargeStationCertificateDeletionsParams) ([]ChargeStationCertificateDeletion, error)
 	ListChargeStationCertificateQueries(ctx context.Context, arg ListChargeStationCertificateQueriesParams) ([]ChargeStationCertificateQuery, error)
-	ListChargeStationCertificates(ctx context.Context, arg ListChargeStationCertificatesParams) ([]ListChargeStationCertificatesRow, error)
+	ListChargeStationCertificates(ctx context.Context, arg ListChargeStationCertificatesParams) ([]ChargeStationCertificate, error)
 	ListChargeStationChangeAvailabilities(ctx context.Context, arg ListChargeStationChangeAvailabilitiesParams) ([]ChargeStationChangeAvailability, error)
 	ListChargeStationClearCaches(ctx context.Context, arg ListChargeStationClearCachesParams) ([]ChargeStationClearCache, error)
 	ListChargeStationDataTransfers(ctx context.Context, arg ListChargeStationDataTransfersParams) ([]ChargeStationDataTransfer, error)
@@ -654,6 +653,9 @@ type Querier interface {
 	// SetChargeStationAuth without an org (NULL) registers a new charge station in the
 	// legacy org and leaves the org of a charge station that is already there as it is.
 	SetChargeStationAuth(ctx context.Context, arg SetChargeStationAuthParams) (ChargeStation, error)
+	// The time to send again only moves forward: a result without one leaves the time that the
+	// sync set, so that a refused certificate is not sent again at every pass.
+	SetChargeStationCertificate(ctx context.Context, arg SetChargeStationCertificateParams) error
 	SetChargeStationCertificateDeletion(ctx context.Context, arg SetChargeStationCertificateDeletionParams) (ChargeStationCertificateDeletion, error)
 	SetChargeStationCertificateQuery(ctx context.Context, arg SetChargeStationCertificateQueryParams) (ChargeStationCertificateQuery, error)
 	SetChargeStationChangeAvailability(ctx context.Context, arg SetChargeStationChangeAvailabilityParams) (ChargeStationChangeAvailability, error)
